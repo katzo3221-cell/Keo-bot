@@ -1,7 +1,7 @@
 const { isOwner, findAnimal } = require('../../utils/helpers');
 const { resolveAdminTarget, parseAmount } = require('../../utils/adminHelper');
 const { getAnimalMeta, syncCollection, syncZooStats } = require('../../utils/huntingHelper');
-const { ITEM_RANKS, findItemById, receiveDroppedItem } = require('../../data/shopItems');
+const { CRATE_CODE, CRATE_EMOJI, findItemById, receiveDroppedItem } = require('../../data/shopItems');
 const { findRing } = require('../../data/rings');
 
 module.exports = [
@@ -92,7 +92,7 @@ module.exports = [
       await target.dbUser.save();
 
       return message.reply(
-        `🎁 **${target.username}** ထံသို့ **Lucky Crate (\`lc\`) +${count.toLocaleString()} လုံး** ထည့်ပေးပြီးပါပြီ! (စုစုပေါင်း: **${target.dbUser.boxes.toLocaleString()} လုံး**)`
+        `${CRATE_EMOJI} **${target.username}** ထံသို့ \`${CRATE_CODE}\` ${CRATE_EMOJI} **+${count.toLocaleString()}** ထည့်ပေးပြီးပါပြီ! (စုစုပေါင်း: **${target.dbUser.boxes.toLocaleString()}**)`
       );
     },
   },
@@ -122,12 +122,12 @@ module.exports = [
 
       const meta = getAnimalMeta(animal);
       return message.reply(
-        `🐾 **${target.username}** ထံသို့ ${meta.rankEmoji} ${animal.emoji} **${animal.name}** × **${qty}** ထည့်ပေးပြီးပါပြီ!`
+        `🐾 **${target.username}** ထံသို့ ${meta.rankEmoji} ${animal.emoji} (\`${animal.id}\`) × **${qty}** ထည့်ပေးပြီးပါပြီ!`
       );
     },
   },
 
-  // ၆။ Hunt Item တိုက်ရိုက်ထည့်ပေးခြင်း (Kadditem <@user/ID> <itemId>)
+  // ၆။ Hunt Item တိုက်ရိုက်ထည့်ပေးခြင်း (Kadditem <@user/ID> <011-037>)
   {
     names: ['additem', 'giveitem'],
     async execute(message, args) {
@@ -138,21 +138,20 @@ module.exports = [
       const target = await resolveAdminTarget(message, args[0]);
       const item = findItemById(args[1]);
       if (!target || !item) {
-        return message.reply('❌ အသုံးပြုပုံ: `Kadditem <@user/ID> <itemId>` (ဥပမာ - `Kadditem @user luck7`)');
+        return message.reply('❌ အသုံးပြုပုံ: `Kadditem <@user/ID> <011-037>` (ဥပမာ - `Kadditem @user 017`)');
       }
 
       const res = receiveDroppedItem(target.dbUser, item);
       await target.dbUser.save();
 
-      const rInfo = ITEM_RANKS[item.rank] || ITEM_RANKS[1];
       const note = res.equipped ? 'တိုက်ရိုက် တပ်ဆင်ပြီး' : 'အိတ် (Storage) ထဲ သိမ်းဆည်းပြီး';
       return message.reply(
-        `🎒 **${target.username}** ထံသို့ ${rInfo.emoji} **[R${item.rank}] ${item.name}** (\`${item.id}\`) ထည့်ပေးပြီးပါပြီ! *(${note})*`
+        `🎒 **${target.username}** ထံသို့ \`${item.code}\` ${item.emoji} ထည့်ပေးပြီးပါပြီ! *(${note})*`
       );
     },
   },
 
-  // ၇။ Marriage Ring တိုက်ရိုက်ထည့်ပေးခြင်း (Kaddring <@user/ID> <ringId> [qty])
+  // ၇။ Marriage Ring တိုက်ရိုက်ထည့်ပေးခြင်း (Kaddring <@user/ID> <041-045> [qty])
   {
     names: ['addring', 'givering'],
     async execute(message, args) {
@@ -165,7 +164,7 @@ module.exports = [
       const qty = args[2] !== undefined ? parseAmount(args[2]) : 1;
 
       if (!target || !ring || isNaN(qty)) {
-        return message.reply('❌ အသုံးပြုပုံ: `Kaddring <@user/ID> <ring1-5> [အရေအတွက်]`');
+        return message.reply('❌ အသုံးပြုပုံ: `Kaddring <@user/ID> <041-045> [အရေအတွက်]`');
       }
 
       target.dbUser.rings = target.dbUser.rings || {};
@@ -174,7 +173,7 @@ module.exports = [
       await target.dbUser.save();
 
       return message.reply(
-        `💍 **${target.username}** ထံသို့ ${ring.emoji} **${ring.name}** (${ring.mmName}) × **${qty}** ထည့်ပေးပြီးပါပြီ!`
+        `💍 **${target.username}** ထံသို့ \`${ring.code}\` ${ring.emoji} × **${qty}** ထည့်ပေးပြီးပါပြီ!`
       );
     },
   },

@@ -1,25 +1,36 @@
-const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+const {
+  EmbedBuilder,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  MessageFlags,
+} = require('discord.js');
 const { User, getUser, addProfileExp, updateQuestProgress } = require('../../models/User');
+const { CRATE_CODE, CRATE_EMOJI } = require('../../data/shopItems');
+
+const EPHEMERAL_FLAG = MessageFlags?.Ephemeral ?? 64;
+
+function formatHMS(ms) {
+  const totalSec = Math.max(0, Math.ceil(ms / 1000));
+  const h = Math.floor(totalSec / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  return `${h}H ${m}M ${s}S`;
+}
 
 module.exports = [
-  // ၁။ လက်ကျန်ငွေ စစ်ဆေးခြင်း (Kcash / Kbal)
+  // ၁။ လက်ကျန်ငွေ စစ်ဆေးခြင်း (Kcash / Kbal) — OwO Style Plain Text
   {
     names: ['cash', 'bal'],
     async execute(message, args, user) {
-      const cashEmbed = new EmbedBuilder()
-        .setColor('#FFD700')
-        .setAuthor({ name: `${message.author.username} ၏ ပိုက်ဆံအိတ်`, iconURL: message.author.displayAvatarURL() })
-        .setDescription(
-          `💰 လက်ကျန်ငွေ: **${(user.balance || 0).toLocaleString()} coins**\n` +
-          `🎁 Lucky Crates (\`lc\`): **${user.boxes || 0} လုံး**`
-        )
-        .setTimestamp();
-
-      return message.reply({ embeds: [cashEmbed] });
+      return message.reply(
+        `💰 | **${message.author.username}**, သင့်လက်ကျန်ငွေမှာ **${(user.balance || 0).toLocaleString()} coins** ဖြစ်ပါတယ်!\n` +
+        `\`${CRATE_CODE}\` ${CRATE_EMOJI} | **×${(user.boxes || 0).toLocaleString()}**`
+      );
     },
   },
 
-  // ၂။ နေ့စဉ် အခမဲ့ငွေ၊ Profile EXP နှင့် Lucky Crate (lc) ထုတ်ယူခြင်း (Kdaily)
+  // ၂။ နေ့စဉ် အခမဲ့ငွေ၊ Profile EXP နှင့် Crate ထုတ်ယူခြင်း (Kdaily) — OwO Daily Style
   {
     names: ['daily'],
     async execute(message, args, user) {
@@ -28,9 +39,10 @@ module.exports = [
 
       if (now - user.lastDaily < cooldown) {
         const remaining = cooldown - (now - user.lastDaily);
-        const hours = Math.floor(remaining / (1000 * 60 * 60));
-        const minutes = Math.floor((remaining % (1000 * 60 * 60)) / (1000 * 60));
-        return message.reply(`⏳ နေ့စဉ်ဆုကြေး ထုတ်ပြီးသား ဖြစ်ပါတယ်။ နောက်ထပ် **${hours} နာရီ ${minutes} မိနစ်** နေမှ ပြန်ထုတ်နိုင်ပါမယ်။`);
+        return message.reply(
+          `⏱️ | **${message.author.username}**, နေ့စဉ်ဆုကြေး ထုတ်ပြီးသား ဖြစ်ပါတယ်!\n` +
+          `⏱️ | နောက်တစ်ကြိမ် ထုတ်ယူနိုင်ရန်: **${formatHMS(remaining)}**`
+        );
       }
 
       if (user.lastDaily > 0 && now - user.lastDaily <= 48 * 60 * 60 * 1000) {
@@ -53,7 +65,7 @@ module.exports = [
       let streakBonusText = '';
       if (user.dailyStreak % 3 === 0) {
         dailyCrates += 1;
-        streakBonusText = ` *(🔥 ${user.dailyStreak} ရက်ဆက် Streak Bonus +1 အပါအဝင်)*`;
+        streakBonusText = ` *(🔥 Streak Bonus +1)*`;
       }
 
       user.boxes = (user.boxes || 0) + dailyCrates;
@@ -65,8 +77,10 @@ module.exports = [
 
       const maxNote = reward >= MAX_DAILY ? ' *(MAX)*' : '';
       return message.reply(
-        `🎁 **Profile Lv.${currentLevel}** | 🔥 Streak: **${user.dailyStreak} ရက်** — နေ့စဉ်ဆုကြေး **${reward.toLocaleString()} coins**${maxNote} နှင့် **+${expRes.addedExp} Profile EXP** ရရှိပါပြီ!\n` +
-        `🎁 **Daily Lucky Crate (\`lc\`):** **+${dailyCrates} လုံး** ရရှိပါတယ်!${streakBonusText} *(\`Kopen lc\` ဖြင့် ဖွင့်ပါ)*${expRes.levelUpText}`
+        `💰 | **${message.author.username}**, နေ့စဉ်ဆုကြေး **${reward.toLocaleString()} coins**${maxNote} \`(+${expRes.addedExp} EXP)\` ရရှိပါပြီ!\n` +
+        `🔥 | Daily Streak: **${user.dailyStreak} ရက်**\n` +
+        `${CRATE_EMOJI} | \`${CRATE_CODE}\` **+${dailyCrates} လုံး** ရရှိပါတယ်!${streakBonusText} *(\`Kopen ${CRATE_CODE}\`)*\n` +
+        `⏱️ | နောက်တစ်ကြိမ် ထုတ်ယူနိုင်ရန်: **24H 0M 0S**${expRes.levelUpText}`
       );
     },
   },
@@ -158,7 +172,10 @@ module.exports = [
       collector.on('collect', async (i) => {
         try {
           if (i.user.id !== message.author.id) {
-            return i.reply({ content: '❌ ဒါက သင့်ရဲ့ ငွေလွှဲမှု မဟုတ်ပါဘူး!', ephemeral: true });
+            return i.reply({
+              content: '❌ ဒါက သင့်ရဲ့ ငွေလွှဲမှု မဟုတ်ပါဘူး!',
+              flags: EPHEMERAL_FLAG,
+            });
           }
           if (handled) return;
           handled = true;
@@ -174,10 +191,8 @@ module.exports = [
           if (i.customId === 'give_confirm') {
             collector.stop('confirmed');
 
-            // လက်ခံမည့်သူ Account ရှိပြီးသားဖြစ်စေရန် ကြိုတင်စစ်ဆေးခြင်း
             await getUser(target.id, target.username);
 
-            // Atomic Update ဖြင့် ငွေနုတ်ခြင်း (Race Condition ကာကွယ်ရန်)
             const deducted = await User.findOneAndUpdate(
               { userId: message.author.id, balance: { $gte: amount } },
               { $inc: { balance: -amount } },
@@ -197,7 +212,6 @@ module.exports = [
                 { $inc: { balance: amount }, $set: { username: target.username } }
               );
             } catch (transferErr) {
-              // တစ်ဖက်ထံ ထည့်မရပါက ပေးပို့သူထံ ငွေပြန်အမ်းခြင်း (Rollback)
               await User.updateOne(
                 { userId: message.author.id },
                 { $inc: { balance: amount } }

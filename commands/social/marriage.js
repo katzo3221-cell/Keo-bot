@@ -1,12 +1,20 @@
-const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+const {
+  EmbedBuilder,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  MessageFlags,
+} = require('discord.js');
 const { getUser } = require('../../models/User');
 const { RINGS, findRing } = require('../../data/rings');
+
+const EPHEMERAL_FLAG = MessageFlags?.Ephemeral ?? 64;
 
 // တစ်ချိန်တည်း လက်ထပ်ခွင့်တောင်းမှု ထပ်မဖြစ်စေရန် ထိန်းချုပ်ခြင်း
 const pendingProposals = new Set();
 
 module.exports = [
-  // ၁။ လက်ထပ်ခွင့်တောင်းခြင်း & လက်စွပ် Upgrade တင်ခြင်း (Kmarry @user <ringId>)
+  // ၁။ လက်ထပ်ခွင့်တောင်းခြင်း & လက်စွပ် Upgrade တင်ခြင်း (Kmarry @user <041-045>)
   {
     names: ['marry', 'propose'],
     async execute(message, args, user) {
@@ -14,10 +22,10 @@ module.exports = [
       const ringArg = args.find((a) => !a.startsWith('<@'));
 
       if (!target || !ringArg) {
-        const ringIds = RINGS.map((r) => `\`${r.id}\` (${r.emoji} ${r.mmName})`).join(' | ');
+        const ringIds = RINGS.map((r) => `\`${r.code}\` ${r.emoji}`).join('  ');
         return message.reply(
-          '💍 အသုံးပြုပုံ — `Kmarry @user <ringId>` (ဥပမာ - `Kmarry @user ring1`)\n' +
-          `လက်စွပ်များ: ${ringIds}\n*(လက်စွပ်မရှိသေးပါက \`Kbuy <ringId>\` ဖြင့် အရင်ဝယ်ယူပါ)*`
+          `💍 အသုံးပြုပုံ — \`Kmarry @user <041-045>\` (ဥပမာ - \`Kmarry @user 041\`)\n` +
+          `${ringIds}\n*(လက်စွပ်မရှိသေးပါက \`Kbuy <ID>\` ဖြင့် အရင်ဝယ်ယူပါ)*`
         );
       }
 
@@ -30,14 +38,14 @@ module.exports = [
 
       const ring = findRing(ringArg);
       if (!ring) {
-        return message.reply('❌ လက်စွပ် ID မမှန်ပါ! (`ring1`, `ring2`, `ring3`, `ring4`, `ring5` ထဲမှ တစ်ခုထည့်ပါ)');
+        return message.reply('❌ လက်စွပ် ID မမှန်ပါ! (`041`, `042`, `043`, `044`, `045` ထဲမှ တစ်ခုထည့်ပါ)');
       }
 
       const ownedCount = Number((user.rings && user.rings[ring.id]) || 0);
       if (ownedCount < 1) {
         return message.reply(
-          `❌ သင့် Inventory ထဲမှာ ${ring.emoji} **${ring.name}** (${ring.mmName}) မရှိသေးပါဘူး!\n` +
-          `\`Kbuy ${ring.id}\` (💵 **${ring.price.toLocaleString()} coins**) ဖြင့် အရင်ဝယ်ယူပြီးမှ လက်ထပ်ခွင့်တောင်းပါ။`
+          `❌ သင့် Inventory ထဲမှာ \`${ring.code}\` ${ring.emoji} မရှိသေးပါဘူး!\n` +
+          `\`Kbuy ${ring.code}\` (💵 **${ring.price.toLocaleString()} coins**) ဖြင့် အရင်ဝယ်ယူပြီးမှ လက်ထပ်ခွင့်တောင်းပါ။`
         );
       }
 
@@ -49,7 +57,7 @@ module.exports = [
         const currentRing = RINGS.find((r) => r.id === user.marriedRing);
         if (currentRing && ring.rank <= currentRing.rank) {
           return message.reply(
-            `❌ လက်ရှိ တပ်ဆင်ထားသော ${currentRing.emoji} **${currentRing.name}** (Rank ${currentRing.rank}) ထက် ပိုမြင့်သော လက်စွပ်ဖြင့်သာ Upgrade တင်နိုင်ပါသည်!`
+            `❌ လက်ရှိ \`${currentRing.code}\` ${currentRing.emoji} (Rank ${currentRing.rank}) ထက် ပိုမြင့်သော လက်စွပ်ဖြင့်သာ Upgrade တင်နိုင်ပါသည်!`
           );
         }
       } else {
@@ -73,16 +81,16 @@ module.exports = [
           .setColor(ring.color)
           .setTitle(
             isUpgrade
-              ? `✨ လက်စွပ် Upgrade တင်ခြင်း — ${ring.emoji} ${ring.name}`
-              : `💍 လက်ထပ်ခွင့်တောင်းဆိုမှု — ${ring.emoji} ${ring.name}`
+              ? `✨ လက်စွပ် Upgrade တင်ခြင်း — \`${ring.code}\` ${ring.emoji}`
+              : `💍 လက်ထပ်ခွင့်တောင်းဆိုမှု — \`${ring.code}\` ${ring.emoji}`
           )
           .setDescription(
             isUpgrade
-              ? `**${message.author.username}** က ဇနီး/ခင်ပွန်းဖြစ်သူ <@${target.id}> ကို ${ring.emoji} **${ring.name}** (${ring.mmName}) သို့ Upgrade တင်ပေးလိုပါတယ်!\n\n<@${target.id}> အနေဖြင့် **၆၀ စက္ကန့်အတွင်း** လက်ခံမလား ရွေးချယ်ပါ —`
-              : `**${message.author.username}** က <@${target.id}> ကို ${ring.emoji} **${ring.name}** (${ring.mmName}) ဖြင့် လက်ထပ်ခွင့်တောင်းလိုက်ပါပြီ!\n\n<@${target.id}> အနေဖြင့် **၆၀ စက္ကန့်အတွင်း** လက်ခံမလား၊ ငြင်းပယ်မလား ရွေးချယ်ပါ —`
+              ? `**${message.author.username}** က ဇနီး/ခင်ပွန်းဖြစ်သူ <@${target.id}> ကို \`${ring.code}\` ${ring.emoji} သို့ Upgrade တင်ပေးလိုပါတယ်!\n\n<@${target.id}> အနေဖြင့် **၆၀ စက္ကန့်အတွင်း** လက်ခံမလား ရွေးချယ်ပါ —`
+              : `**${message.author.username}** က <@${target.id}> ကို \`${ring.code}\` ${ring.emoji} ဖြင့် လက်ထပ်ခွင့်တောင်းလိုက်ပါပြီ!\n\n<@${target.id}> အနေဖြင့် **၆၀ စက္ကန့်အတွင်း** လက်ခံမလား၊ ငြင်းပယ်မလား ရွေးချယ်ပါ —`
           )
           .addFields(
-            { name: '💍 လက်စွပ်အဆင့်', value: `Rank ${ring.rank} — ${ring.emoji} **${ring.name}**`, inline: true },
+            { name: '💍 လက်စွပ်အဆင့်', value: `Rank ${ring.rank} — \`${ring.code}\` ${ring.emoji}`, inline: true },
             { name: '💵 တန်ဖိုး', value: `**${ring.price.toLocaleString()} coins**`, inline: true }
           )
           .setFooter({ text: 'လက်ခံမှသာ Inventory ထဲမှ လက်စွပ် ၁ ကွင်းကို အသုံးပြုပါမည်' });
@@ -110,7 +118,10 @@ module.exports = [
         collector.on('collect', async (i) => {
           try {
             if (i.user.id !== target.id) {
-              return i.reply({ content: '❌ ဒီလက်ထပ်ခွင့်တောင်းဆိုမှုက သင့်အတွက် မဟုတ်ပါဘူး!', ephemeral: true });
+              return i.reply({
+                content: '❌ ဒီလက်ထပ်ခွင့်တောင်းဆိုမှုက သင့်အတွက် မဟုတ်ပါဘူး!',
+                flags: EPHEMERAL_FLAG,
+              });
             }
             if (handled) return;
             handled = true;
@@ -121,7 +132,7 @@ module.exports = [
                 .setColor('#E74C3C')
                 .setTitle('💔 ငြင်းပယ်လိုက်ပါပြီ')
                 .setDescription(
-                  `**${target.username}** က **${message.author.username}** ၏ တောင်းဆိုမှုကို ငြင်းပယ်လိုက်ပါပြီ။\n*(${ring.emoji} **${ring.name}** သည် Inventory ထဲတွင် ပြန်ကျန်နေပါသည်)*`
+                  `**${target.username}** က **${message.author.username}** ၏ တောင်းဆိုမှုကို ငြင်းပယ်လိုက်ပါပြီ။\n*(\`${ring.code}\` ${ring.emoji} သည် Inventory ထဲတွင် ပြန်ကျန်နေပါသည်)*`
                 );
               return i.update({ content: '', embeds: [rejectEmbed], components: [] });
             }
@@ -136,7 +147,7 @@ module.exports = [
               if (freshOwned < 1) {
                 const errEmbed = new EmbedBuilder()
                   .setColor('#E74C3C')
-                  .setDescription(`❌ **${message.author.username}** ၏ Inventory ထဲတွင် ${ring.emoji} **${ring.name}** မရှိတော့ပါ!`);
+                  .setDescription(`❌ **${message.author.username}** ၏ Inventory ထဲတွင် \`${ring.code}\` ${ring.emoji} မရှိတော့ပါ!`);
                 return i.update({ content: '', embeds: [errEmbed], components: [] });
               }
 
@@ -185,7 +196,6 @@ module.exports = [
               try {
                 await freshTarget.save();
               } catch (saveErr) {
-                // တစ်ဖက် Save မအောင်မြင်ပါက မူလအတိုင်း ပြန်ပြင်ခြင်း
                 freshProposer.marriedTo = prevProposerState.marriedTo;
                 freshProposer.marriedToName = prevProposerState.marriedToName;
                 freshProposer.marriedRing = prevProposerState.marriedRing;
@@ -205,8 +215,8 @@ module.exports = [
                 )
                 .setDescription(
                   freshIsUpgrade
-                    ? `<@${message.author.id}> နှင့် <@${target.id}> တို့၏ လက်စွပ်သည် ${ring.emoji} **${ring.name}** (${ring.mmName}) သို့ အဆင့်တက်သွားပါပြီ!\n🎨 \`Kprofile\` ဘေးဘောင်အရောင်လည်း ပြောင်းလဲသွားပါပြီ!`
-                    : `<@${message.author.id}> နှင့် <@${target.id}> တို့သည် ${ring.emoji} **${ring.name}** (${ring.mmName}) ဖြင့် တရားဝင် လက်ထပ်လိုက်ကြပါပြီ!\n🎨 နှစ်ဦးလုံး၏ \`Kprofile\` တွင် လက်စွပ်နှင့် အထူး Border Color ပေါ်နေပါပြီ!`
+                    ? `<@${message.author.id}> နှင့် <@${target.id}> တို့၏ လက်စွပ်သည် \`${ring.code}\` ${ring.emoji} သို့ အဆင့်တက်သွားပါပြီ!\n🎨 \`Kprofile\` ဘေးဘောင်အရောင်လည်း ပြောင်းလဲသွားပါပြီ!`
+                    : `<@${message.author.id}> နှင့် <@${target.id}> တို့သည် \`${ring.code}\` ${ring.emoji} ဖြင့် တရားဝင် လက်ထပ်လိုက်ကြပါပြီ!\n🎨 နှစ်ဦးလုံး၏ \`Kprofile\` တွင် လက်စွပ်နှင့် အထူး Border Color ပေါ်နေပါပြီ!`
                 );
 
               return i.update({ content: '', embeds: [successEmbed], components: [] });
@@ -246,7 +256,7 @@ module.exports = [
       }
 
       const currentRing = RINGS.find((r) => r.id === user.marriedRing);
-      const ringLabel = currentRing ? `${currentRing.emoji} **${currentRing.name}**` : 'လက်စွပ်';
+      const ringLabel = currentRing ? `\`${currentRing.code}\` ${currentRing.emoji}` : '💍';
 
       const confirmEmbed = new EmbedBuilder()
         .setColor('#E74C3C')
@@ -273,7 +283,10 @@ module.exports = [
       collector.on('collect', async (i) => {
         try {
           if (i.user.id !== message.author.id) {
-            return i.reply({ content: '❌ ဒါက သင့်ရဲ့ Command မဟုတ်ပါဘူး!', ephemeral: true });
+            return i.reply({
+              content: '❌ ဒါက သင့်ရဲ့ Command မဟုတ်ပါဘူး!',
+              flags: EPHEMERAL_FLAG,
+            });
           }
           if (handled) return;
           handled = true;

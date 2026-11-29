@@ -1,8 +1,13 @@
-const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+const {
+  EmbedBuilder,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  MessageFlags,
+} = require('discord.js');
 const { getUser, addProfileExp, updateQuestProgress } = require('../../models/User');
 const ANIMALS = require('../../data/animals');
 const {
-  ITEM_RANKS,
   rollRandomItem,
   receiveDroppedItem,
   getActiveHuntItems,
@@ -16,6 +21,8 @@ const {
   syncCollection,
   syncZooStats,
 } = require('../../utils/huntingHelper');
+
+const EPHEMERAL_FLAG = MessageFlags?.Ephemeral ?? 64;
 
 // Anti-Macro Verification (AMV) ခလုတ်စစ်ဆေးမှု ပေးပို့ခြင်း
 async function sendAmvChallenge(message) {
@@ -47,7 +54,10 @@ async function sendAmvChallenge(message) {
   collector.on('collect', async (i) => {
     try {
       if (i.user.id !== message.author.id) {
-        return i.reply({ content: '❌ ဒါက သင့်ရဲ့ Verification စစ်ဆေးမှု မဟုတ်ပါဘူး!', ephemeral: true });
+        return i.reply({
+          content: '❌ ဒါက သင့်ရဲ့ Verification စစ်ဆေးမှု မဟုတ်ပါဘူး!',
+          flags: EPHEMERAL_FLAG,
+        });
       }
 
       if (i.customId.endsWith('_ok')) {
@@ -84,6 +94,24 @@ async function sendAmvChallenge(message) {
       await promptMsg.edit({ embeds: [timeoutEmbed], components: [] }).catch(() => {});
     }
   });
+}
+
+// လက်ရှိ တပ်ဆင်ထားသော Active Items များကို `Kh` အောက်တွင် အတိုပြသခြင်း
+function buildActiveItemsLine(user) {
+  const currentActive = getActiveHuntItems(user);
+  const parts = [];
+
+  for (const type of ['luck', 'extra', 'multiplier']) {
+    const item = currentActive[type];
+    if (!item) continue;
+    const left =
+      user.itemUses && user.itemUses[item.id] !== undefined
+        ? user.itemUses[item.id]
+        : item.maxUses;
+    parts.push(`\`${item.code}\` ${item.emoji} \`[${left}/${item.maxUses}]\``);
+  }
+
+  return parts.length > 0 ? `\n⚔️ | ${parts.join('  ')}` : '';
 }
 
 module.exports = [
@@ -200,16 +228,15 @@ module.exports = [
         const foundItem = rollRandomItem();
         const dropResult = receiveDroppedItem(user, foundItem);
         user.dailyHuntItemCount += 1;
-        const rInfo = ITEM_RANKS[foundItem.rank];
         const statusNote = dropResult.equipped
-          ? `*(အလိုအလျောက် တပ်ဆင်ပြီး — **${dropResult.uses} ကြိမ်**)*`
-          : `*(အိတ်ထဲ သိမ်းဆည်းပြီး — လက်ရှိ \`${dropResult.activeItem.id}\` ကုန်မှ \`Kuse ${foundItem.id}\` ဖြင့် သုံးပါ)*`;
+          ? `*(တပ်ဆင်ပြီး — **${dropResult.uses}** ကြိမ်)*`
+          : `*(အိတ်ထဲသိမ်းပြီး — \`Kuse ${foundItem.code}\`)*`;
         foundItemText =
-          `\n🎒 တောထဲမှ ${rInfo.emoji} **[Rank ${foundItem.rank}] ${foundItem.name}** (\`${foundItem.id}\`) ရှာတွေ့ပါတယ်! ` +
-          `${statusNote} *(ယနေ့ Limit: **${user.dailyHuntItemCount}/3**)*`;
+          `\n🎒 | \`${foundItem.code}\` ${foundItem.emoji} ရှာတွေ့ပါတယ်! ${statusNote} \`(${user.dailyHuntItemCount}/3)\``;
       }
 
       const brokenItemText = consumeActiveHuntItems(user, activeItems);
+      const activeLine = buildActiveItemsLine(user);
       const expRes = addProfileExp(user, 10);
 
       user.huntCount = (user.huntCount || 0) + 1;
@@ -223,7 +250,7 @@ module.exports = [
       await user.save();
 
       await message.reply(
-        `🏹 သင်သည် တောထဲသို့ အမဲလိုက်ထွက်ရာ... ${caughtListText} ဖမ်းမိခဲ့ပါတယ်!${rareBannerText}${foundItemText}${brokenItemText}${expRes.levelUpText}`
+        `🏹 | **${message.author.username}** ➔ ${caughtListText}${activeLine}${rareBannerText}${foundItemText}${brokenItemText}${expRes.levelUpText}`
       );
 
       if (triggeredAmv) {

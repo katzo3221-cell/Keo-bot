@@ -62,11 +62,11 @@ module.exports = [
         .addFields(
           {
             name: '💰 Economy (စီးပွားရေး)',
-            value: '`Kcash`, `Kdaily`, `Kwork`, `Kshop`, `Kbuy <id>`, `Kuse <id>`, `Kinv`, `Kgive @user <amount>`, `Ktop [cash/lvl/battle/zoo/col]`',
+            value: '`Kcash`, `Kdaily`, `Kwork`, `Kshop`, `Kbuy <ID>`, `Kuse <ID>`, `Kinv`, `Kgive @user <amount>`, `Ktop [cash/lvl/battle/zoo/col]`',
           },
           {
             name: '🏹 Hunting, Zoo & Collection',
-            value: '`Khunt` (`Kh`), `Kzoo` (`Kz`), `Kzoo id` (`Kzooid`), `Kcol [@user] [rank]`, `Ksell <id> [အရေအတွက်/all]`, `Ksell <rank>`, `Ksell all`, `Kopen lc [အရေအတွက်/all]`',
+            value: '`Khunt` (`Kh`), `Kzoo` (`Kz`), `Kzoo id` (`Kzooid`), `Kcol [@user] [rank]`, `Ksell <id> [အရေအတွက်/all]`, `Ksell <rank>`, `Ksell all`, `Kopen 000 [အရေအတွက်/all]`',
           },
           {
             name: '🎲 Gambling & PvP (Max Bet: 250,000 coins)',
@@ -82,7 +82,7 @@ module.exports = [
           },
           {
             name: '💍 Marriage (လက်ထပ်စနစ်)',
-            value: '`Kbuy <ring1-5>`, `Kmarry @user <ring1-5>`, `Kdivorce`, `Kprofile [@user]`',
+            value: '`Kbuy <041-045>`, `Kmarry @user <041-045>`, `Kdivorce`, `Kprofile [@user]`',
           },
           {
             name: '🛠️ Utility, Quest & Profile',

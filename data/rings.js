@@ -1,47 +1,62 @@
-// လက်ထပ်လက်စွပ် Rank ၅ ဆင့် (Kshop, Kbuy, Kinv, Kmarry, Kprofile)
+// ================= CUSTOM RING EMOJI CONFIG =================
+// Discord Application Emojis တင်ပြီးပါက '<:name:id>' ဖြင့် အစားထိုးနိုင်ပါသည်
+const RING_EMOJIS = {
+  '041': '💍',
+  '042': '💛',
+  '043': '💎',
+  '044': '💜',
+  '045': '👑',
+};
+
+// လက်ထပ်လက်စွပ် Rank ၅ ဆင့် (041 - 045)
 const RINGS = [
   {
     id: 'ring1',
+    code: '041',
     rank: 1,
     name: 'Silver Ring',
     mmName: 'ငွေလက်စွပ်',
-    emoji: '💍',
+    emoji: RING_EMOJIS['041'],
     price: 10000,
     color: '#C0C0C0',
   },
   {
     id: 'ring2',
+    code: '042',
     rank: 2,
     name: 'Gold Ring',
     mmName: 'ရွှေလက်စွပ်',
-    emoji: '💛',
+    emoji: RING_EMOJIS['042'],
     price: 100000,
     color: '#FFD700',
   },
   {
     id: 'ring3',
+    code: '043',
     rank: 3,
     name: 'Diamond Ring',
     mmName: 'စိန်လက်စွပ်',
-    emoji: '💎',
+    emoji: RING_EMOJIS['043'],
     price: 1000000,
     color: '#00E5FF',
   },
   {
     id: 'ring4',
+    code: '044',
     rank: 4,
     name: 'Promise Ring',
     mmName: 'ကတိသစ္စာ လက်စွပ်',
-    emoji: '💜',
+    emoji: RING_EMOJIS['044'],
     price: 10000000,
     color: '#9B59B6',
   },
   {
     id: 'ring5',
+    code: '045',
     rank: 5,
     name: 'Eternal Ring',
     mmName: 'ထာဝရလက်စွပ်',
-    emoji: '👑',
+    emoji: RING_EMOJIS['045'],
     price: 100000000,
     color: '#FF0055',
   },
@@ -49,13 +64,15 @@ const RINGS = [
 
 function findRing(query) {
   if (!query) return null;
-  const q = query.toLowerCase().trim();
+  const q = String(query).toLowerCase().trim();
+  const code = /^\d{1,3}$/.test(q) ? q.padStart(3, '0') : q;
   return RINGS.find(
     (r) =>
+      r.code === code ||
       r.id === q ||
       r.name.toLowerCase() === q ||
       r.mmName.toLowerCase() === q
   );
 }
 
-module.exports = { RINGS, findRing };
+module.exports = { RING_EMOJIS, RINGS, findRing };

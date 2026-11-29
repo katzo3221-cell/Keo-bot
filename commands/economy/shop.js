@@ -1,65 +1,76 @@
-const { EmbedBuilder } = require('discord.js');
 const {
-  ITEM_RANKS,
-  ITEM_TYPE_LABELS,
+  CRATE_CODE,
+  CRATE_EMOJI,
   SHOP_ITEMS,
+  toSuperscript,
+  normalizeCode,
   findItemById,
   getActiveItemByType,
 } = require('../../data/shopItems');
 const { RINGS, findRing } = require('../../data/rings');
 
 module.exports = [
-  // ၁။ ဆိုင်ခန်း ကြည့်ခြင်း (Kshop)
+  // ၁။ ဆိုင်ခန်း ကြည့်ခြင်း (Kshop) — နာမည်မပါ၊ 3-Digit ID + Emoji သီးသန့်
   {
     names: ['shop'],
     async execute(message, args, user) {
       const shopOnlyItems = SHOP_ITEMS.filter((item) => item.shopAvailable);
-      const types = ['luck', 'extra', 'multiplier'];
+      const groups = [
+        { type: 'luck', header: '🍀 **Luck**' },
+        { type: 'extra', header: '🕸️ **Extra**' },
+        { type: 'multiplier', header: '⚡ **Multiplier**' },
+      ];
 
-      const sections = types.map((t) => {
-        const header = `**${ITEM_TYPE_LABELS[t]}**`;
+      const sections = groups.map((g) => {
         const rows = shopOnlyItems
-          .filter((item) => item.type === t)
+          .filter((item) => item.type === g.type)
           .map((item) => {
-            const rInfo = ITEM_RANKS[item.rank];
-            let status = `💰 **${item.price.toLocaleString()} coins**`;
+            let status = `💰 **${item.price.toLocaleString()}**`;
             if ((user.items || []).includes(item.id)) {
-              const left = (user.itemUses && user.itemUses[item.id] !== undefined)
-                ? user.itemUses[item.id]
-                : item.maxUses;
-              status = `✅ *(သုံးနေဆဲ — ကျန်: **${left}/${item.maxUses}** ကြိမ်)*`;
+              const left =
+                user.itemUses && user.itemUses[item.id] !== undefined
+                  ? user.itemUses[item.id]
+                  : item.maxUses;
+              status = `✅ \`${left}/${item.maxUses}\``;
             }
-            return `${rInfo.emoji} **[R${item.rank}] ${item.name}** (\`${item.id}\`) — ${item.desc} • ${status}`;
+            return `\`${item.code}\` ${item.emoji} **${item.shortStat}** \`(${item.maxUses})\` — ${status}`;
           })
           .join('\n');
-        return `${header}\n${rows}`;
+        return `${g.header}\n${rows}`;
       });
 
       const ringRows = RINGS.map((r) => {
         const owned = Number((user.rings && user.rings[r.id]) || 0);
-        const ownedNote = owned > 0 ? ` *(ပိုင်ဆိုင်: ×${owned})*` : '';
-        return `${r.emoji} **[R${r.rank}] ${r.name}** (${r.mmName}) (\`${r.id}\`) — 💰 **${r.price.toLocaleString()} coins**${ownedNote}`;
+        const ownedTag = owned > 0 ? ` \`×${owned}\`` : '';
+        return `\`${r.code}\` ${r.emoji} — 💰 **${r.price.toLocaleString()}**${ownedTag}`;
       }).join('\n');
 
-      sections.push(`**💍 Marriage Rings (လက်ထပ်လက်စွပ်များ — \`Kbuy <ringId>\` ➔ \`Kmarry @user <ringId>\`)**\n${ringRows}`);
+      sections.push(`💍 **Rings**\n${ringRows}`);
 
-      const shopEmbed = new EmbedBuilder()
-        .setColor('#9B59B6')
-        .setTitle('🏪 Keo အရောင်းဆိုင် (Hunt Items & Marriage Rings)')
-        .setDescription(sections.join('\n\n'))
-        .setFooter({ text: 'ဝယ်ရန်: Kbuy <id> [အရေအတွက်] | လက်ထပ်ရန်: Kmarry @user <ringId>' });
-      return message.reply({ embeds: [shopEmbed] });
+      const shopText =
+        `**====== 🏪 Keo Shop ======**\n` +
+        `${sections.join('\n\n')}\n` +
+        `*(ဝယ်ရန်: \`Kbuy <ID>\` | လက်ထပ်ရန်: \`Kmarry @user <ID>\`)*`;
+
+      return message.reply(shopText);
     },
   },
 
-  // ၂။ ပစ္စည်း ဝယ်ယူခြင်း (Kbuy <id>)
+  // ၂။ ပစ္စည်း ဝယ်ယူခြင်း (Kbuy <ID> [အရေအတွက်])
   {
     names: ['buy'],
     async execute(message, args, user) {
-      const itemId = args[0] ? args[0].toLowerCase().trim() : null;
+      const rawId = args[0] ? args[0].toLowerCase().trim() : null;
+      if (!rawId) {
+        return message.reply('❌ ပစ္စည်း ID ထည့်ပေးပါ! (`Kshop` တွင် ID များကို ကြည့်ပါ — ဥပမာ `Kbuy 011`)');
+      }
 
-      // Marriage Ring ဝယ်ယူခြင်း (Kbuy ring1 [အရေအတွက်])
-      const targetRing = findRing(itemId);
+      if (normalizeCode(rawId) === CRATE_CODE || rawId === 'lc') {
+        return message.reply(`🚫 \`${CRATE_CODE}\` ${CRATE_EMOJI} ကို ဆိုင်မှာ ဝယ်ယူ၍ မရပါ! \`Kdaily\` နှင့် \`Kbattle\` မှသာ ရရှိနိုင်ပါမယ်။`);
+      }
+
+      // Marriage Ring ဝယ်ယူခြင်း (Kbuy 041 [အရေအတွက်])
+      const targetRing = findRing(rawId);
       if (targetRing) {
         let qty = 1;
         if (args[1] !== undefined) {
@@ -72,7 +83,7 @@ module.exports = [
         const totalCost = targetRing.price * qty;
         if (user.balance < totalCost) {
           return message.reply(
-            `❌ လက်ကျန်ငွေ မလုံလောက်ပါ! ${targetRing.emoji} **${targetRing.name}** ×${qty} အတွက် **${totalCost.toLocaleString()} coins** လိုအပ်ပါတယ်။`
+            `❌ လက်ကျန်ငွေ မလုံလောက်ပါ! \`${targetRing.code}\` ${targetRing.emoji} ×${qty} အတွက် **${totalCost.toLocaleString()} coins** လိုအပ်ပါတယ်။`
           );
         }
 
@@ -83,38 +94,36 @@ module.exports = [
         await user.save();
 
         return message.reply(
-          `🛍️ ${targetRing.emoji} **${targetRing.name}** (${targetRing.mmName}) **×${qty}** ကို **${totalCost.toLocaleString()} coins** ဖြင့် ဝယ်ယူပြီးပါပြီ!\n` +
-          `*(လက်ထပ်ခွင့်တောင်းရန်: \`Kmarry @user ${targetRing.id}\`)*`
+          `🛍️ \`${targetRing.code}\` ${targetRing.emoji} **×${qty}** ကို **${totalCost.toLocaleString()} coins** ဖြင့် ဝယ်ယူပြီးပါပြီ! *(လက်ထပ်ရန်: \`Kmarry @user ${targetRing.code}\`)*`
         );
       }
 
-      const item = SHOP_ITEMS.find((i) => i.id === itemId);
-      if (!item) {
-        return message.reply('❌ ပစ္စည်း ID မှားယွင်းနေပါတယ်။ ဆိုင်ထဲက ပစ္စည်းများကို ကြည့်ရန် `Kshop` ကို ရိုက်ပါ။');
+      const item = findItemById(rawId);
+      if (!item || !SHOP_ITEMS.some((s) => s.id === item.id)) {
+        return message.reply('❌ ပစ္စည်း ID မှားယွင်းနေပါတယ်။ `Kshop` တွင် စစ်ဆေးပါ။');
       }
 
       if (!item.shopAvailable) {
-        const rInfo = ITEM_RANKS[item.rank];
         return message.reply(
-          `🚫 ${rInfo.emoji} **[Rank ${item.rank}] ${item.name}** ကို ဆိုင်မှာ ဝယ်ယူ၍ မရပါ!\n` +
-          `Rank 4 (🟠) မှ Rank 7 (🌌) အထိ အဆင့်မြင့်ပစ္စည်းများကို \`Khunt\` နှင့် \`Kopen lc\` မှသာ ရရှိနိုင်ပါမယ်။`
+          `🚫 \`${item.code}\` ${item.emoji} ကို ဆိုင်မှာ ဝယ်ယူ၍ မရပါ! \`Kh\` နှင့် \`Kopen ${CRATE_CODE}\` မှသာ ရရှိနိုင်ပါမယ်။`
         );
       }
 
       const activeSameType = getActiveItemByType(user, item.type);
       if (activeSameType) {
-        const activeRank = ITEM_RANKS[activeSameType.rank] || ITEM_RANKS[1];
-        const usesLeft = (user.itemUses && user.itemUses[activeSameType.id] !== undefined)
-          ? user.itemUses[activeSameType.id]
-          : activeSameType.maxUses;
+        const usesLeft =
+          user.itemUses && user.itemUses[activeSameType.id] !== undefined
+            ? user.itemUses[activeSameType.id]
+            : activeSameType.maxUses;
         return message.reply(
-          `❌ **${ITEM_TYPE_LABELS[item.type]}** ထဲမှ တစ်မျိုးကို တစ်ခုသာ တပ်ဆင်အသုံးပြုခွင့် ရှိပါတယ်!\n` +
-          `လက်ရှိတွင် ${activeRank.emoji} **${activeSameType.name}** (\`${activeSameType.id}\`) *(ကျန်: **${usesLeft}/${activeSameType.maxUses}** ကြိမ်)* ရှိနေပါသေးတယ်။ အကြိမ်ရေ ကုန်သွားမှ နောက်တစ်ခု ထပ်ဝယ်/ထပ်သုံးနိုင်ပါမယ်။`
+          `❌ လက်ရှိ \`${activeSameType.code}\` ${activeSameType.emoji} *(ကျန်: **${usesLeft}/${activeSameType.maxUses}**)* သုံးနေဆဲ ဖြစ်ပါတယ်! အကြိမ်ရေ ကုန်သွားမှ နောက်တစ်ခု ထပ်ဝယ်နိုင်ပါမယ်။`
         );
       }
 
       if (user.balance < item.price) {
-        return message.reply(`❌ ပိုက်ဆံ မလုံလောက်ပါ! **${item.name}** အတွက် **${item.price.toLocaleString()} coins** လိုအပ်ပါတယ်။`);
+        return message.reply(
+          `❌ ပိုက်ဆံ မလုံလောက်ပါ! \`${item.code}\` ${item.emoji} အတွက် **${item.price.toLocaleString()} coins** လိုအပ်ပါတယ်။`
+        );
       }
 
       user.balance -= item.price;
@@ -125,48 +134,55 @@ module.exports = [
       user.markModified('itemUses');
       await user.save();
 
-      const rInfo = ITEM_RANKS[item.rank];
       return message.reply(
-        `🎉 ${rInfo.emoji} **[Rank ${item.rank}] ${item.name}** (\`${item.id}\`) ကို **${item.price.toLocaleString()} coins** ဖြင့် ဝယ်ယူတပ်ဆင်ပြီးပါပြီ! (အသုံးပြုခွင့်: **${item.maxUses} ကြိမ်**)`
+        `🎉 \`${item.code}\` ${item.emoji} ကို **${item.price.toLocaleString()} coins** ဖြင့် ဝယ်ယူတပ်ဆင်ပြီးပါပြီ! *(**${item.maxUses}** ကြိမ်)*`
       );
     },
   },
 
-  // ၃။ အိတ်ထဲ သိမ်းထားသော အပို Item ကို ပြောင်းတပ်ဆင်ခြင်း (Kuse <id> / Kequip <id>)
+  // ၃။ အိတ်ထဲ သိမ်းထားသော Item ကို ပြောင်းတပ်ဆင်ခြင်း (Kuse <ID> / Kequip <ID>)
   {
     names: ['use', 'equip'],
     async execute(message, args, user) {
-      const itemId = args[0] ? args[0].toLowerCase().trim() : null;
-      if (!itemId) {
-        return message.reply('❌ တပ်ဆင်အသုံးပြုမယ့် Item ID ထည့်ပေးပါ! (ဥပမာ - `Kuse luck5` — အိတ်ထဲက ပစ္စည်းများကို ကြည့်ရန် `Kinv` ရိုက်ပါ)');
+      const rawId = args[0] ? args[0].toLowerCase().trim() : null;
+      if (!rawId) {
+        return message.reply('❌ တပ်ဆင်မယ့် Item ID ထည့်ပေးပါ! (ဥပမာ - `Kuse 015` | အိတ်ထဲကြည့်ရန် `Kinv`)');
       }
 
-      const storedCount = (user.storedItems && user.storedItems[itemId]) || 0;
-      if (storedCount <= 0) {
-        return message.reply(`❌ သင့်အိတ် (Storage) ထဲမှာ \`${itemId}\` ပစ္စည်း မရှိပါဘူး! \`Kinv\` တွင် စစ်ဆေးပါ။`);
-      }
-
-      const item = findItemById(itemId);
+      const item = findItemById(rawId);
       if (!item) {
-        return message.reply(`❌ \`${itemId}\` ပစ္စည်း အချက်အလက် မတွေ့ပါဘူး။`);
+        return message.reply(`❌ \`${rawId}\` ပစ္စည်း ID မတွေ့ပါဘူး! \`Kinv\` တွင် စစ်ဆေးပါ။`);
       }
 
+      // Storage ထဲတွင် item.id ဖြင့် ရှာခြင်း (Legacy ID များပါ စစ်ဆေးနိုင်သည်)
+      const storedKey =
+        user.storedItems && Number(user.storedItems[item.id]) > 0
+          ? item.id
+          : Object.keys(user.storedItems || {}).find((k) => {
+              const found = findItemById(k);
+              return found && found.code === item.code && Number(user.storedItems[k]) > 0;
+            });
+
+      if (!storedKey) {
+        return message.reply(`❌ သင့်အိတ်ထဲမှာ \`${item.code}\` ${item.emoji} မရှိပါဘူး! \`Kinv\` တွင် စစ်ဆေးပါ။`);
+      }
+
+      const storedCount = Number(user.storedItems[storedKey]) || 0;
       const activeSameType = getActiveItemByType(user, item.type);
       if (activeSameType) {
-        const activeRank = ITEM_RANKS[activeSameType.rank] || ITEM_RANKS[1];
-        const usesLeft = (user.itemUses && user.itemUses[activeSameType.id] !== undefined)
-          ? user.itemUses[activeSameType.id]
-          : activeSameType.maxUses;
+        const usesLeft =
+          user.itemUses && user.itemUses[activeSameType.id] !== undefined
+            ? user.itemUses[activeSameType.id]
+            : activeSameType.maxUses;
         return message.reply(
-          `❌ **${ITEM_TYPE_LABELS[item.type]}** ထဲမှ ${activeRank.emoji} **${activeSameType.name}** (\`${activeSameType.id}\`) ကို လက်ရှိသုံးနေဆဲ ဖြစ်ပါတယ်! *(ကျန်: **${usesLeft}/${activeSameType.maxUses}** ကြိမ်)*\n` +
-          `အဲဒီပစ္စည်း အကြိမ်ရေ ကုန်သွားမှ \`Kuse ${item.id}\` ဖြင့် ပြောင်းလဲအသုံးပြုနိုင်ပါမယ်။`
+          `❌ လက်ရှိ \`${activeSameType.code}\` ${activeSameType.emoji} *(ကျန်: **${usesLeft}/${activeSameType.maxUses}**)* သုံးနေဆဲ ဖြစ်ပါတယ်! ကုန်သွားမှ \`Kuse ${item.code}\` ဖြင့် ပြောင်းသုံးနိုင်ပါမယ်။`
         );
       }
 
       if (storedCount - 1 <= 0) {
-        delete user.storedItems[itemId];
+        delete user.storedItems[storedKey];
       } else {
-        user.storedItems[itemId] = storedCount - 1;
+        user.storedItems[storedKey] = storedCount - 1;
       }
       user.markModified('storedItems');
 
@@ -178,77 +194,80 @@ module.exports = [
 
       await user.save();
 
-      const rInfo = ITEM_RANKS[item.rank] || ITEM_RANKS[1];
       return message.reply(
-        `✅ ${rInfo.emoji} **[Rank ${item.rank}] ${item.name}** (\`${item.id}\`) ကို တပ်ဆင်အသုံးပြုလိုက်ပါပြီ! (အသုံးပြုခွင့်: **${item.maxUses} ကြိမ်**)`
+        `✅ \`${item.code}\` ${item.emoji} ကို တပ်ဆင်အသုံးပြုလိုက်ပါပြီ! *(**${item.maxUses}** ကြိမ်)*`
       );
     },
   },
 
-  // ၄။ ပိုင်ဆိုင်သော ပစ္စည်းများ စစ်ဆေးခြင်း (Kinv / Kinventory / Kbag)
+  // ၄။ ကျောပိုးအိတ် ကြည့်ခြင်း (Kinv / Kinventory / Kbag) — OwO Style Plain Text 4-Column Grid
   {
     names: ['inv', 'inventory', 'bag'],
     async execute(message, args, user) {
-      const crateCount = user.boxes || 0;
-      const sections = [];
+      const cells = [];
 
+      // 000 — Lucky Crates
+      const crateCount = Number(user.boxes) || 0;
       if (crateCount > 0) {
-        sections.push(`🎁 **Lucky Crate (\`lc\`)** — **${crateCount} လုံး** *(\`Kopen lc [အရေအတွက်/all]\` ဖြင့် ဖွင့်ပါ)*`);
+        cells.push({
+          code: CRATE_CODE,
+          text: `\`${CRATE_CODE}\` ${CRATE_EMOJI}${toSuperscript(crateCount)}`,
+        });
       }
 
-      const activeLines = [];
-      for (const t of ['luck', 'extra', 'multiplier']) {
-        const activeItem = getActiveItemByType(user, t);
-        if (activeItem) {
-          const rInfo = ITEM_RANKS[activeItem.rank] || ITEM_RANKS[1];
-          const left = (user.itemUses && user.itemUses[activeItem.id] !== undefined)
-            ? user.itemUses[activeItem.id]
-            : activeItem.maxUses;
-          activeLines.push(
-            `${rInfo.emoji} **[R${activeItem.rank}] ${activeItem.name}** (\`${activeItem.id}\`) — ကျန်: **${left}/${activeItem.maxUses} ကြိမ်**\n` +
-            `└ ${activeItem.desc}`
-          );
+      // 011 - 037 — Stored Hunt Items (Code တူ Legacy Item များရှိပါက ပေါင်းပြမည်)
+      const mergedStored = new Map();
+      for (const [rawKey, rawCount] of Object.entries(user.storedItems || {})) {
+        const count = Number(rawCount) || 0;
+        if (count <= 0) continue;
+        const info = findItemById(rawKey);
+        if (!info) continue;
+        const prev = mergedStored.get(info.code);
+        if (prev) {
+          prev.count += count;
+        } else {
+          mergedStored.set(info.code, { code: info.code, emoji: info.emoji, count });
         }
       }
 
-      if (activeLines.length > 0) {
-        sections.push(`⚔️ **လက်ရှိ အသုံးပြုနေသော ပစ္စည်းများ (Active — 1 Per Type):**\n${activeLines.join('\n')}`);
+      for (const entry of mergedStored.values()) {
+        cells.push({
+          code: entry.code,
+          text: `\`${entry.code}\` ${entry.emoji}${toSuperscript(entry.count)}`,
+        });
       }
 
-      const storedEntries = Object.entries(user.storedItems || {}).filter(([, count]) => count > 0);
-      if (storedEntries.length > 0) {
-        const storedLines = storedEntries
-          .map(([id, count]) => {
-            const info = findItemById(id);
-            if (!info) return `• \`${id}\` × ${count}`;
-            const rInfo = ITEM_RANKS[info.rank] || ITEM_RANKS[1];
-            return `${rInfo.emoji} **[R${info.rank}] ${info.name}** (\`${info.id}\`) × **${count} ခု** — *(${info.desc})*`;
-          })
-          .join('\n');
-
-        sections.push(`🎒 **အိတ်ထဲ သိမ်းထားသော အပိုပစ္စည်းများ (\`Kuse <id>\` ဖြင့် သုံးရန်):**\n${storedLines}`);
+      // 041 - 045 — Owned Marriage Rings
+      for (const r of RINGS) {
+        const count = Number(user.rings?.[r.id]) || 0;
+        if (count > 0) {
+          cells.push({
+            code: r.code,
+            text: `\`${r.code}\` ${r.emoji}${toSuperscript(count)}`,
+          });
+        }
       }
 
-      const ownedRingLines = RINGS
-        .filter((r) => (Number(user.rings?.[r.id]) || 0) > 0)
-        .map((r) => `${r.emoji} **[R${r.rank}] ${r.name}** (${r.mmName}) (\`${r.id}\`) × **${Number(user.rings[r.id])} ကွင်း**`);
-
-      if (ownedRingLines.length > 0) {
-        sections.push(`💍 **လက်ထပ်လက်စွပ်များ (\`Kmarry @user <ringId>\` ဖြင့် စွပ်ပေးရန်):**\n${ownedRingLines.join('\n')}`);
+      if (cells.length === 0) {
+        const hasActive = (user.items || []).length > 0;
+        if (hasActive) {
+          return message.reply(
+            `🎒 သင့်အိတ် (Storage) ထဲမှာ အပိုပစ္စည်း မရှိသေးပါဘူး! *(လက်ရှိတပ်ဆင်ထားသော Item များကို \`Kh\` တွင် ကြည့်နိုင်ပါသည်)*`
+          );
+        }
+        return message.reply('🎒 သင့်ကျောပိုးအိတ်ထဲမှာ ဘာပစ္စည်းမှ မရှိသေးပါဘူး! `Kshop`၊ `Kdaily` သို့မဟုတ် `Kh` မှ ရယူနိုင်ပါတယ်။');
       }
 
-      if (sections.length === 0) {
-        return message.reply('🎒 သင့်ကျောပိုးအိတ် (Inventory) ထဲမှာ ဘာပစ္စည်းမှ မရှိသေးပါဘူး! `Kshop`၊ `Kdaily` သို့မဟုတ် `Khunt` မှ ရယူနိုင်ပါတယ်။');
+      // 3-Digit ID အစဉ်လိုက် စီပြီး ၁ တန်းလျှင် ၄ ခု (4-Column Grid) ခွဲပြခြင်း
+      cells.sort((a, b) => a.code.localeCompare(b.code));
+
+      const rows = [];
+      for (let i = 0; i < cells.length; i += 4) {
+        rows.push(cells.slice(i, i + 4).map((c) => c.text).join('  '));
       }
 
-      const invEmbed = new EmbedBuilder()
-        .setColor('#1ABC9C')
-        .setAuthor({ name: `${message.author.username} ၏ ကျောပိုးအိတ် (Inventory)`, iconURL: message.author.displayAvatarURL() })
-        .setDescription(sections.join('\n\n'))
-        .setFooter({ text: 'တစ်မျိုးလျှင် တစ်ခုသာ သုံးခွင့်ရှိပြီး အကြိမ်ရေကုန်မှ နောက်တစ်ခု ထပ်သုံးနိုင်ပါသည်' })
-        .setTimestamp();
-
-      return message.reply({ embeds: [invEmbed] });
+      const header = `**====== ${message.author.username}'s Inventory ======**`;
+      return message.reply(`${header}\n${rows.join('\n')}`);
     },
   },
 ];

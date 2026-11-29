@@ -1,31 +1,44 @@
 const { addProfileExp } = require('../../models/User');
 const ANIMALS = require('../../data/animals');
-const { ITEM_RANKS, SHOP_ITEMS, receiveDroppedItem } = require('../../data/shopItems');
+const {
+  CRATE_CODE,
+  CRATE_EMOJI,
+  SHOP_ITEMS,
+  receiveDroppedItem,
+} = require('../../data/shopItems');
 const { getAnimalMeta, syncCollection, syncZooStats } = require('../../utils/huntingHelper');
 
 module.exports = [
-  // Lucky Crate ဖွင့်လှစ်ခြင်း (Kopen lc [အရေအတွက်/all] သို့မဟုတ် Kopen [အရေအတွက်/all])
+  // Lucky Crate ဖွင့်လှစ်ခြင်း (Kopen 000 [အရေအတွက်/all] သို့မဟုတ် Kopen [အရေအတွက်/all])
   {
     names: ['open', 'box', 'lc'],
     async execute(message, args, user) {
       const ownedCrates = user.boxes || 0;
       if (ownedCrates <= 0) {
-        return message.reply('🎁 ဖွင့်စရာ **Lucky Crate (`lc`)** မရှိသေးပါဘူး! `Kdaily`၊ `Kprofile` Level တက်ခြင်း နှင့် `Kbattle` အောင်ပွဲများမှ ရရှိနိုင်ပါတယ်။');
+        return message.reply(
+          `🎁 ဖွင့်စရာ \`${CRATE_CODE}\` ${CRATE_EMOJI} မရှိသေးပါဘူး! \`Kdaily\`၊ \`Kprofile\` Level တက်ခြင်း နှင့် \`Kbattle\` အောင်ပွဲများမှ ရရှိနိုင်ပါတယ်။`
+        );
       }
 
-      const filteredArgs = args.filter((a) => !['lc', 'lucky', 'crate', 'crates', 'box'].includes(a.toLowerCase()));
-      const qtyArg = filteredArgs[0]?.toLowerCase();
-      let openCount = 1;
+      let qtyArg = args[0]?.toLowerCase();
+      if (['000', '0', 'lc', 'lucky', 'crate', 'crates', 'box'].includes(qtyArg)) {
+        qtyArg = args[1]?.toLowerCase();
+      }
 
+      let openCount = 1;
       if (qtyArg === 'all') {
         openCount = ownedCrates;
       } else if (qtyArg !== undefined) {
         openCount = parseInt(qtyArg, 10);
         if (isNaN(openCount) || openCount <= 0) {
-          return message.reply('❌ ဖွင့်မယ့် Lucky Crate အရေအတွက် မှန်ကန်စွာ ထည့်ပါ! (ဥပမာ - `Kopen lc 3` သို့မဟုတ် `Kopen lc all`)');
+          return message.reply(
+            `❌ ဖွင့်မယ့် အရေအတွက် မှန်ကန်စွာ ထည့်ပါ! (ဥပမာ - \`Kopen ${CRATE_CODE} 3\` သို့မဟုတ် \`Kopen ${CRATE_CODE} all\`)`
+          );
         }
         if (openCount > ownedCrates) {
-          return message.reply(`❌ သင့်မှာ **Lucky Crate (\`lc\`)** စုစုပေါင်း **${ownedCrates} လုံး** ပဲ ရှိပါတယ်။`);
+          return message.reply(
+            `❌ သင့်မှာ \`${CRATE_CODE}\` ${CRATE_EMOJI} စုစုပေါင်း **${ownedCrates} လုံး** ပဲ ရှိပါတယ်။`
+          );
         }
       }
 
@@ -67,8 +80,6 @@ module.exports = [
             wonAnimals[prizeAnimal.id] = {
               emoji: prizeAnimal.emoji,
               rankEmoji: meta.rankEmoji,
-              shortName: meta.shortName,
-              id: prizeAnimal.id,
               count: 0,
             };
           }
@@ -76,17 +87,14 @@ module.exports = [
         } else {
           const prizeItem = highRankItems[Math.floor(Math.random() * highRankItems.length)];
           receiveDroppedItem(user, prizeItem);
-          if (!wonItems[prizeItem.id]) {
-            const rInfo = ITEM_RANKS[prizeItem.rank];
-            wonItems[prizeItem.id] = {
-              rankEmoji: rInfo.emoji,
-              rank: prizeItem.rank,
-              name: prizeItem.name,
-              id: prizeItem.id,
+          if (!wonItems[prizeItem.code]) {
+            wonItems[prizeItem.code] = {
+              code: prizeItem.code,
+              emoji: prizeItem.emoji,
               count: 0,
             };
           }
-          wonItems[prizeItem.id].count += 1;
+          wonItems[prizeItem.code].count += 1;
         }
       }
 
@@ -103,7 +111,7 @@ module.exports = [
           : expRes.addedExp < totalRawExpWon
             ? ` *(Daily Limit 3,000 ကြောင့် +${expRes.addedExp} EXP သာ ပေါင်းပေးထားပါသည်)*`
             : '';
-        expSummaryLine = `✨ Profile EXP: **+${expRes.addedExp.toLocaleString()} EXP**${capNote}`;
+        expSummaryLine = `✨ | **+${expRes.addedExp.toLocaleString()} Profile EXP**${capNote}`;
         levelUpText = expRes.levelUpText;
       }
 
@@ -113,7 +121,7 @@ module.exports = [
 
       const rewardLines = [];
       if (totalCoinsWon > 0) {
-        rewardLines.push(`💰 ရွှေဒင်္ဂါး: **+${totalCoinsWon.toLocaleString()} coins**`);
+        rewardLines.push(`💰 | **+${totalCoinsWon.toLocaleString()} coins**`);
       }
       if (expSummaryLine) {
         rewardLines.push(expSummaryLine);
@@ -122,17 +130,17 @@ module.exports = [
       const animalEntries = Object.values(wonAnimals);
       if (animalEntries.length > 0) {
         const aText = animalEntries
-          .map((a) => `${a.rankEmoji}${a.emoji} **${a.shortName}** (\`${a.id}\`)${a.count > 1 ? ` ×${a.count}` : ''}`)
-          .join('၊ ');
-        rewardLines.push(`🐾 ရှားပါးတိရစ္ဆာန်: ${aText}`);
+          .map((a) => `${a.rankEmoji}${a.emoji}${a.count > 1 ? `×${a.count}` : ''}`)
+          .join('  ');
+        rewardLines.push(`🐾 | ${aText}`);
       }
 
       const itemEntries = Object.values(wonItems);
       if (itemEntries.length > 0) {
         const iText = itemEntries
-          .map((it) => `${it.rankEmoji} **[Rank ${it.rank}] ${it.name}** (\`${it.id}\`)${it.count > 1 ? ` ×${it.count}` : ''}`)
-          .join('၊ ');
-        rewardLines.push(`🎒 အဆင့်မြင့်ပစ္စည်း: ${iText}`);
+          .map((it) => `\`${it.code}\` ${it.emoji}${it.count > 1 ? `×${it.count}` : ''}`)
+          .join('  ');
+        rewardLines.push(`🎒 | ${iText}`);
       }
 
       let bodyText = rewardLines.join('\n');
@@ -141,9 +149,9 @@ module.exports = [
       }
 
       return message.reply(
-        `🎁 **Lucky Crate (\`lc\`) × ${openCount} လုံး** ကို ဖွင့်လှစ်လိုက်ရာ...\n` +
+        `\`${CRATE_CODE}\` ${CRATE_EMOJI} **×${openCount}** ဖွင့်လှစ်လိုက်ရာ —\n` +
         `${bodyText}${levelUpText}\n` +
-        `*(ကျန်ရှိသော Lucky Crate: **${user.boxes} လုံး**)*`
+        `*(ကျန်ရှိ: \`${CRATE_CODE}\` ${CRATE_EMOJI} **×${user.boxes}**)*`
       );
     },
   },

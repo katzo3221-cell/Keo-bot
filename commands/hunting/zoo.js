@@ -1,14 +1,35 @@
-const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+const {
+  EmbedBuilder,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  MessageFlags,
+} = require('discord.js');
 const ANIMALS = require('../../data/animals');
 const { findAnimal } = require('../../utils/helpers');
 const {
   RANKS,
-  SHORT_RANK_LABELS,
   getAnimalMeta,
   syncCollection,
   syncZooStats,
   syncBattleTeam,
 } = require('../../utils/huntingHelper');
+
+const EPHEMERAL_FLAG = MessageFlags?.Ephemeral ?? 64;
+
+// jzoo စတိုင် Rank အတိုကောက် Tag များ
+const ZOO_RANK_CODES = {
+  Common: 'C',
+  Uncommon: 'U',
+  Rare: 'R',
+  'Super Rare': 'SR',
+  Epic: 'E',
+  'Ultra Epic': 'UE',
+  Legendary: 'L',
+  Mythical: 'M',
+  Divine: 'DV',
+  Celestial: 'CL',
+};
 
 // Rank နာမည်အပြည့်၊ Space ခြား နှင့် အတိုကောက်အားလုံးကို ခွဲခြားသိရှိရန်
 const RANK_ALIASES = {
@@ -46,9 +67,11 @@ const RANK_ALIASES = {
   mythical: '(Mythical)',
 
   d: '(Divine)',
+  dv: '(Divine)',
   div: '(Divine)',
   divine: '(Divine)',
 
+  cl: '(Celestial)',
   cel: '(Celestial)',
   celestial: '(Celestial)',
 };
@@ -56,20 +79,18 @@ const RANK_ALIASES = {
 function resolveRankTag(rawArgs) {
   if (!rawArgs || rawArgs.length === 0) return null;
 
-  // 'rank' သို့မဟုတ် 'all' စကားလုံး အပိုပါလာပါက ဖယ်ထုတ်စစ်ဆေးခြင်း
   const filtered = rawArgs
     .map((a) => a.toLowerCase().trim())
     .filter((a) => a && a !== 'rank' && a !== 'all');
 
   if (filtered.length === 0) return null;
 
-  // Space၊ အစက် (.)၊ - နှင့် _ များကို ဖယ်ပြီး တိုက်စစ်ခြင်း (ဥပမာ- "super rare", "s.rare", "u.epic")
   const normalized = filtered.join('').replace(/[\s._-]+/g, '');
   return RANK_ALIASES[normalized] || null;
 }
 
 module.exports = [
-  // ၁။ တိရစ္ဆာန်ရုံ ကြည့်ခြင်း (Kzoo / Kz / Kzoo id / Kzooid)
+  // ၁။ တိရစ္ဆာန်ရုံ ကြည့်ခြင်း (Kzoo / Kz / Kzoo id / Kzooid) — jzoo Style
   {
     names: ['zoo', 'z', 'zooid'],
     async execute(message, args, user, commandName) {
@@ -77,7 +98,7 @@ module.exports = [
       const hasAnimals = ANIMALS.some((a) => (Number(zooData[a.name]) || 0) > 0);
 
       if (!hasAnimals) {
-        return message.reply('🏞️ သင့်တိရစ္ဆာန်ရုံထဲမှာ ဘာမှ မရှိသေးပါဘူး။ `Khunt` ရိုက်ပြီး ဖမ်းကြည့်ပါ!');
+        return message.reply('🌿 သင့်တိရစ္ဆာန်ရုံထဲမှာ ဘာမှ မရှိသေးပါဘူး။ `Kh` ရိုက်ပြီး ဖမ်းကြည့်ပါ!');
       }
 
       let showIds = commandName === 'zooid' || ['id', 'ids', 'list'].includes(args[0]?.toLowerCase());
@@ -86,12 +107,33 @@ module.exports = [
       const buildZooView = () => {
         let totalValue = 0;
         let totalAnimals = 0;
+        const rankTotals = {};
         const rankLines = [];
+
+        // Rank အလိုက် စုစုပေါင်းအကောင်ရေနှင့် တန်ဖိုး တွက်ချက်ခြင်း
+        for (const rankInfo of RANKS) {
+          const rankTag = `(${rankInfo.name})`;
+          const rankCode = ZOO_RANK_CODES[rankInfo.name] || rankInfo.name;
+          let rankSum = 0;
+
+          for (const a of ANIMALS) {
+            if (!a.name.endsWith(rankTag)) continue;
+            const count = Number(zooData[a.name]) || 0;
+            if (count > 0) {
+              rankSum += count;
+              totalAnimals += count;
+              totalValue += a.price * count;
+            }
+          }
+          rankTotals[rankCode] = rankSum;
+        }
 
         const ranksOrder = showIds ? [...RANKS].reverse() : RANKS;
 
         for (const rankInfo of ranksOrder) {
           const rankTag = `(${rankInfo.name})`;
+          const rankCode = ZOO_RANK_CODES[rankInfo.name] || rankInfo.name;
+          const tagPad = `[${rankCode}]`.padEnd(4, ' ');
           const ownedInRank = ANIMALS.filter(
             (a) => a.name.endsWith(rankTag) && (Number(zooData[a.name]) || 0) > 0
           );
@@ -100,25 +142,36 @@ module.exports = [
             const listText = ownedInRank
               .map((a) => {
                 const count = Number(zooData[a.name]) || 0;
-                totalValue += a.price * count;
-                totalAnimals += count;
                 return showIds
-                  ? `${a.emoji}\`${a.id}\`×${count}`
-                  : `${a.emoji}×${count}`;
+                  ? `${a.emoji}\`${a.id}\`\`${count}\``
+                  : `${a.emoji}\`${count}\``;
               })
               .join(' ');
 
-            const label = SHORT_RANK_LABELS[rankInfo.name] || rankInfo.name;
-            rankLines.push(`${rankInfo.emoji}**${label}** ➔ ${listText}`);
+            rankLines.push(`\`${tagPad}\` ${listText}`);
           }
         }
 
+        // jzoo စတိုင် အောက်ခြေ Rank Summary Box (CL မှ C အထိ)
+        const summaryText = [...RANKS]
+          .reverse()
+          .map((r) => {
+            const code = ZOO_RANK_CODES[r.name] || r.name;
+            return `${code}-${rankTotals[code] || 0}`;
+          })
+          .join(', ');
+
+        const footerStats =
+          `\n\n**Zoo Value:** \`${totalValue.toLocaleString()} coins\` \`(${totalAnimals.toLocaleString()})\`\n` +
+          `\`\`\`\n${summaryText}\n\`\`\``;
+
+        const maxBodyLen = 3800 - footerStats.length;
         const pages = [];
         let currentLines = [];
         let currentLen = 0;
 
         for (const line of rankLines) {
-          if (currentLen + line.length + 1 > 3800 && currentLines.length > 0) {
+          if (currentLen + line.length + 1 > maxBodyLen && currentLines.length > 0) {
             pages.push(currentLines.join('\n'));
             currentLines = [line];
             currentLen = line.length;
@@ -135,23 +188,16 @@ module.exports = [
         if (page >= totalPages) page = totalPages - 1;
         if (page < 0) page = 0;
 
-        const pageNote = totalPages > 1 ? ` • စာမျက်နှာ ${page + 1}/${totalPages}` : '';
+        const pageNote = totalPages > 1 ? ` • ${page + 1}/${totalPages}` : '';
 
         const embed = new EmbedBuilder()
-          .setColor(showIds ? '#3498DB' : '#2ECC71')
-          .setAuthor({
-            name: `${message.author.username} ၏ တိရစ္ဆာန်ရုံ (${showIds ? 'ID စာရင်း' : 'Zoo'}${pageNote})`,
-            iconURL: message.author.displayAvatarURL(),
-          })
-          .setDescription(pages[page])
-          .addFields(
-            { name: '🐾 စုစုပေါင်း အကောင်ရေ', value: `**${totalAnimals.toLocaleString()} ကောင်**`, inline: true },
-            { name: '💵 စုစုပေါင်း တန်ဖိုး', value: `**${totalValue.toLocaleString()} coins**`, inline: true }
-          )
+          .setColor(showIds ? '#3498DB' : '#2B2D31')
+          .setTitle(`🌿 ${message.author.username}'s zoo!${showIds ? ' (IDs)' : ''}${pageNote}`)
+          .setDescription(`${pages[page]}${footerStats}`)
           .setFooter({
             text: showIds
-              ? 'အဖွဲ့ရွေးရန်: Kteam <id1> [id2] [id3] | ရောင်းရန်: Ksell <id/rank> [အရေအတွက်]'
-              : 'ID ကြည့်ရန်: Kzoo id | အဖွဲ့ရွေးရန်: Kteam <id1> [id2] [id3] | ရောင်းရန်: Ksell all',
+              ? 'Kteam <id1> [id2] [id3] | Ksell <id/rank/all>'
+              : 'Kzoo id | Kteam <id1> [id2] [id3] | Ksell <rank/all>',
           });
 
         const buttons = [
@@ -191,7 +237,10 @@ module.exports = [
       collector.on('collect', async (i) => {
         try {
           if (i.user.id !== message.author.id) {
-            return i.reply({ content: '❌ ဒါက သင့်ရဲ့ တိရစ္ဆာန်ရုံ မဟုတ်ပါဘူး!', ephemeral: true });
+            return i.reply({
+              content: '❌ ဒါက သင့်ရဲ့ တိရစ္ဆာန်ရုံ မဟုတ်ပါဘူး!',
+              flags: EPHEMERAL_FLAG,
+            });
           }
 
           if (i.customId === 'zoo_toggle_id') {
@@ -236,7 +285,6 @@ module.exports = [
 
       const firstArg = args[0]?.toLowerCase();
 
-      // အားလုံးရောင်းခြင်း (Ksellall သို့မဟုတ် Ksell all တစ်ခုတည်းရိုက်မှသာ အကုန်ရောင်းမည်)
       const isSellAll =
         (commandName === 'sellall' && args.length === 0) ||
         (firstArg === 'all' && args.length === 1);
@@ -304,7 +352,6 @@ module.exports = [
         );
       }
 
-      // Rank အလိုက် ရောင်းချခြင်း (ဥပမာ- Ksell common, Ksell super rare, Ksell legend, Ksell all rare, Ksell rank epic)
       const matchedRankTag = resolveRankTag(args);
       if (matchedRankTag) {
         const protectedCounts = {};
@@ -369,7 +416,6 @@ module.exports = [
         );
       }
 
-      // တစ်ကောင်ချင်း ID ဖြင့် ရောင်းချခြင်း
       const targetAnimal = findAnimal(firstArg);
       if (!targetAnimal) {
         return message.reply(`❌ \`${args.join(' ')}\` ဆိုတဲ့ တိရစ္ဆာန် ID သို့မဟုတ် Rank နာမည် မတွေ့ပါဘူး!`);
@@ -378,7 +424,7 @@ module.exports = [
       const ownedCount = Number(user.zoo && user.zoo[targetAnimal.name]) || 0;
       if (ownedCount <= 0) {
         const meta = getAnimalMeta(targetAnimal);
-        return message.reply(`❌ သင့်တိရစ္ဆာန်ရုံထဲမှာ ${meta.rankEmoji} ${targetAnimal.emoji} **${meta.shortName}** (\`${targetAnimal.id}\`) မရှိပါဘူး။`);
+        return message.reply(`❌ သင့်တိရစ္ဆာန်ရုံထဲမှာ ${meta.rankEmoji} ${targetAnimal.emoji} (\`${targetAnimal.id}\`) မရှိပါဘူး။`);
       }
 
       const qtyArg = args[1]?.toLowerCase();
@@ -393,7 +439,7 @@ module.exports = [
         }
         if (sellCount > ownedCount) {
           const meta = getAnimalMeta(targetAnimal);
-          return message.reply(`❌ သင့်မှာ ${meta.rankEmoji} ${targetAnimal.emoji} **${meta.shortName}** စုစုပေါင်း **${ownedCount} ကောင်** ပဲ ရှိပါတယ်။`);
+          return message.reply(`❌ သင့်မှာ ${meta.rankEmoji} ${targetAnimal.emoji} စုစုပေါင်း **${ownedCount} ကောင်** ပဲ ရှိပါတယ်။`);
         }
       }
 
@@ -412,7 +458,7 @@ module.exports = [
 
       const meta = getAnimalMeta(targetAnimal);
       return message.reply(
-        `💵 ${meta.rankEmoji} ${targetAnimal.emoji} **${meta.shortName}** (\`${targetAnimal.id}\`) × \`${sellCount}\` ကောင်ကို ရောင်းချလိုက်ရာ **+${earned.toLocaleString()} coins** ရရှိပါပြီ!`
+        `💵 ${meta.rankEmoji} ${targetAnimal.emoji} (\`${targetAnimal.id}\`) × \`${sellCount}\` ကို ရောင်းချလိုက်ရာ **+${earned.toLocaleString()} coins** ရရှိပါပြီ!`
       );
     },
   },
