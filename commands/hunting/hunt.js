@@ -125,6 +125,7 @@ async function sendAmvChallenge(message, user) {
   });
 }
 
+// Active Items များကို Item ID မပါဘဲ Emoji + ကျန်အကြိမ်ရေသာ ပြသခြင်း
 function buildActiveItemsLine(user) {
   const currentActive = getActiveHuntItems(user);
   const parts = [];
@@ -136,7 +137,7 @@ function buildActiveItemsLine(user) {
       user.itemUses && user.itemUses[item.id] !== undefined
         ? user.itemUses[item.id]
         : item.maxUses;
-    parts.push(`\`${item.code}\` ${item.emoji} \`[${left}/${item.maxUses}]\``);
+    parts.push(`${item.emoji} \`[${left}/${item.maxUses}]\``);
   }
 
   return parts.length > 0 ? `\n⚔️ | ${parts.join('  ')}` : '';
@@ -208,9 +209,7 @@ module.exports = [
           const meta = getAnimalMeta(caught);
           caughtSummary[caught.name] = {
             emoji: caught.emoji,
-            id: caught.id,
             rank: meta.rank,
-            rankEmoji: meta.rankEmoji,
             count: 0,
           };
         }
@@ -225,6 +224,7 @@ module.exports = [
       let hasDivine = false;
       let hasCelestial = false;
 
+      // Rank Emoji နှင့် ID မပါဘဲ အကောင် Emoji သီးသန့် ပြသခြင်း
       const caughtListText = Object.values(caughtSummary)
         .map((data) => {
           const qty = data.count > 1 ? `×${data.count}` : '';
@@ -236,7 +236,7 @@ module.exports = [
             hasDivine = true;
             return `${DIVINE_SHINE}【 ${data.emoji} 】${DIVINE_SHINE}${qty}`;
           }
-          return `${data.rankEmoji}${data.emoji}${qty}`;
+          return `${data.emoji}${qty}`;
         })
         .join(' ');
 
@@ -273,15 +273,11 @@ module.exports = [
               `*(တပ်ဆင်ပြီး — **${dropResult.uses}** ကြိမ်)*`,
               `*(Equipped — **${dropResult.uses}** uses)*`
             )
-          : L(
-              user,
-              `*(အိတ်ထဲသိမ်းပြီး — \`Kuse ${foundItem.code}\`)*`,
-              `*(Stored — \`Kuse ${foundItem.code}\`)*`
-            );
+          : L(user, '*(အိတ်ထဲသိမ်းပြီး)*', '*(Stored)*');
         foundItemText = L(
           user,
-          `\n🎒 | \`${foundItem.code}\` ${foundItem.emoji} ရှာတွေ့ပါတယ်! ${statusNote} \`(${user.dailyHuntItemCount}/3)\``,
-          `\n🎒 | Found \`${foundItem.code}\` ${foundItem.emoji}! ${statusNote} \`(${user.dailyHuntItemCount}/3)\``
+          `\n🎒 | ${foundItem.emoji} ရှာတွေ့ပါတယ်! ${statusNote} \`(${user.dailyHuntItemCount}/3)\``,
+          `\n🎒 | Found ${foundItem.emoji}! ${statusNote} \`(${user.dailyHuntItemCount}/3)\``
         );
       }
 
