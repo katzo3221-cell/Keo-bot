@@ -8,9 +8,10 @@ const {
   getActiveItemByType,
 } = require('../../data/shopItems');
 const { RINGS, findRing } = require('../../data/rings');
+const { L } = require('../../utils/i18n');
 
 module.exports = [
-  // ၁။ ဆိုင်ခန်း ကြည့်ခြင်း (Kshop) — နာမည်မပါ၊ 3-Digit ID + Emoji သီးသန့်
+  // ၁။ ဆိုင်ခန်း ကြည့်ခြင်း (Kshop) — 3-Digit ID + Emoji သီးသန့်
   {
     names: ['shop'],
     async execute(message, args, user) {
@@ -47,43 +48,71 @@ module.exports = [
 
       sections.push(`💍 **Rings**\n${ringRows}`);
 
+      const footerHint = L(
+        user,
+        '*(ဝယ်ရန်: `Kbuy <ID>` | လက်ထပ်ရန်: `Kmarry @user <ID>`)*',
+        '*(Buy: `Kbuy <ID>` | Marry: `Kmarry @user <ID>`)*'
+      );
+
       const shopText =
         `**====== 🏪 Keo Shop ======**\n` +
         `${sections.join('\n\n')}\n` +
-        `*(ဝယ်ရန်: \`Kbuy <ID>\` | လက်ထပ်ရန်: \`Kmarry @user <ID>\`)*`;
+        footerHint;
 
       return message.reply(shopText);
     },
   },
 
-  // ၂။ ပစ္စည်း ဝယ်ယူခြင်း (Kbuy <ID> [အရေအတွက်])
+  // ၂။ ပစ္စည်း ဝယ်ယူခြင်း (Kbuy <ID> [qty])
   {
     names: ['buy'],
     async execute(message, args, user) {
       const rawId = args[0] ? args[0].toLowerCase().trim() : null;
       if (!rawId) {
-        return message.reply('❌ ပစ္စည်း ID ထည့်ပေးပါ! (`Kshop` တွင် ID များကို ကြည့်ပါ — ဥပမာ `Kbuy 011`)');
+        return message.reply(
+          L(
+            user,
+            '❌ ပစ္စည်း ID ထည့်ပေးပါ! (`Kshop` တွင် ID များကို ကြည့်ပါ — ဥပမာ `Kbuy 011`)',
+            '❌ Please enter an item ID! (Check `Kshop` — e.g. `Kbuy 011`)'
+          )
+        );
       }
 
       if (normalizeCode(rawId) === CRATE_CODE || rawId === 'lc') {
-        return message.reply(`🚫 \`${CRATE_CODE}\` ${CRATE_EMOJI} ကို ဆိုင်မှာ ဝယ်ယူ၍ မရပါ! \`Kdaily\` နှင့် \`Kbattle\` မှသာ ရရှိနိုင်ပါမယ်။`);
+        return message.reply(
+          L(
+            user,
+            `🚫 \`${CRATE_CODE}\` ${CRATE_EMOJI} ကို ဆိုင်မှာ ဝယ်ယူ၍ မရပါ! \`Kdaily\` နှင့် \`Kbattle\` မှသာ ရရှိနိုင်ပါမယ်။`,
+            `🚫 \`${CRATE_CODE}\` ${CRATE_EMOJI} cannot be bought! Get it from \`Kdaily\` and \`Kbattle\`.`
+          )
+        );
       }
 
-      // Marriage Ring ဝယ်ယူခြင်း (Kbuy 041 [အရေအတွက်])
+      // Marriage Ring ဝယ်ယူခြင်း (Kbuy 041 [qty])
       const targetRing = findRing(rawId);
       if (targetRing) {
         let qty = 1;
         if (args[1] !== undefined) {
           qty = parseInt(args[1], 10);
           if (isNaN(qty) || qty < 1 || qty > 50) {
-            return message.reply('❌ ဝယ်ယူမည့် အရေအတွက်ကို **၁ မှ ၅၀** အတွင်း မှန်ကန်စွာ ထည့်ပါ!');
+            return message.reply(
+              L(
+                user,
+                '❌ ဝယ်ယူမည့် အရေအတွက်ကို **၁ မှ ၅၀** အတွင်း မှန်ကန်စွာ ထည့်ပါ!',
+                '❌ Please enter a valid quantity between **1 and 50**!'
+              )
+            );
           }
         }
 
         const totalCost = targetRing.price * qty;
         if (user.balance < totalCost) {
           return message.reply(
-            `❌ လက်ကျန်ငွေ မလုံလောက်ပါ! \`${targetRing.code}\` ${targetRing.emoji} ×${qty} အတွက် **${totalCost.toLocaleString()} coins** လိုအပ်ပါတယ်။`
+            L(
+              user,
+              `❌ လက်ကျန်ငွေ မလုံလောက်ပါ! \`${targetRing.code}\` ${targetRing.emoji} ×${qty} အတွက် **${totalCost.toLocaleString()} coins** လိုအပ်ပါတယ်။`,
+              `❌ Insufficient balance! You need **${totalCost.toLocaleString()} coins** for \`${targetRing.code}\` ${targetRing.emoji} ×${qty}.`
+            )
           );
         }
 
@@ -94,18 +123,32 @@ module.exports = [
         await user.save();
 
         return message.reply(
-          `🛍️ \`${targetRing.code}\` ${targetRing.emoji} **×${qty}** ကို **${totalCost.toLocaleString()} coins** ဖြင့် ဝယ်ယူပြီးပါပြီ! *(လက်ထပ်ရန်: \`Kmarry @user ${targetRing.code}\`)*`
+          L(
+            user,
+            `🛍️ \`${targetRing.code}\` ${targetRing.emoji} **×${qty}** ကို **${totalCost.toLocaleString()} coins** ဖြင့် ဝယ်ယူပြီးပါပြီ! *(လက်ထပ်ရန်: \`Kmarry @user ${targetRing.code}\`)*`,
+            `🛍️ Bought \`${targetRing.code}\` ${targetRing.emoji} **×${qty}** for **${totalCost.toLocaleString()} coins**! *(Marry: \`Kmarry @user ${targetRing.code}\`)*`
+          )
         );
       }
 
       const item = findItemById(rawId);
       if (!item || !SHOP_ITEMS.some((s) => s.id === item.id)) {
-        return message.reply('❌ ပစ္စည်း ID မှားယွင်းနေပါတယ်။ `Kshop` တွင် စစ်ဆေးပါ။');
+        return message.reply(
+          L(
+            user,
+            '❌ ပစ္စည်း ID မှားယွင်းနေပါတယ်။ `Kshop` တွင် စစ်ဆေးပါ။',
+            '❌ Invalid item ID. Check `Kshop`.'
+          )
+        );
       }
 
       if (!item.shopAvailable) {
         return message.reply(
-          `🚫 \`${item.code}\` ${item.emoji} ကို ဆိုင်မှာ ဝယ်ယူ၍ မရပါ! \`Kh\` နှင့် \`Kopen ${CRATE_CODE}\` မှသာ ရရှိနိုင်ပါမယ်။`
+          L(
+            user,
+            `🚫 \`${item.code}\` ${item.emoji} ကို ဆိုင်မှာ ဝယ်ယူ၍ မရပါ! \`Kh\` နှင့် \`Kopen ${CRATE_CODE}\` မှသာ ရရှိနိုင်ပါမယ်။`,
+            `🚫 \`${item.code}\` ${item.emoji} cannot be bought in the shop! Find it via \`Kh\` or \`Kopen ${CRATE_CODE}\`.`
+          )
         );
       }
 
@@ -116,13 +159,21 @@ module.exports = [
             ? user.itemUses[activeSameType.id]
             : activeSameType.maxUses;
         return message.reply(
-          `❌ လက်ရှိ \`${activeSameType.code}\` ${activeSameType.emoji} *(ကျန်: **${usesLeft}/${activeSameType.maxUses}**)* သုံးနေဆဲ ဖြစ်ပါတယ်! အကြိမ်ရေ ကုန်သွားမှ နောက်တစ်ခု ထပ်ဝယ်နိုင်ပါမယ်။`
+          L(
+            user,
+            `❌ လက်ရှိ \`${activeSameType.code}\` ${activeSameType.emoji} *(ကျန်: **${usesLeft}/${activeSameType.maxUses}**)* သုံးနေဆဲ ဖြစ်ပါတယ်! အကြိမ်ရေ ကုန်သွားမှ နောက်တစ်ခု ထပ်ဝယ်နိုင်ပါမယ်။`,
+            `❌ You already have \`${activeSameType.code}\` ${activeSameType.emoji} equipped *(left: **${usesLeft}/${activeSameType.maxUses}**)*! Wait until it breaks before buying another.`
+          )
         );
       }
 
       if (user.balance < item.price) {
         return message.reply(
-          `❌ ပိုက်ဆံ မလုံလောက်ပါ! \`${item.code}\` ${item.emoji} အတွက် **${item.price.toLocaleString()} coins** လိုအပ်ပါတယ်။`
+          L(
+            user,
+            `❌ ပိုက်ဆံ မလုံလောက်ပါ! \`${item.code}\` ${item.emoji} အတွက် **${item.price.toLocaleString()} coins** လိုအပ်ပါတယ်။`,
+            `❌ Insufficient balance! You need **${item.price.toLocaleString()} coins** for \`${item.code}\` ${item.emoji}.`
+          )
         );
       }
 
@@ -135,7 +186,11 @@ module.exports = [
       await user.save();
 
       return message.reply(
-        `🎉 \`${item.code}\` ${item.emoji} ကို **${item.price.toLocaleString()} coins** ဖြင့် ဝယ်ယူတပ်ဆင်ပြီးပါပြီ! *(**${item.maxUses}** ကြိမ်)*`
+        L(
+          user,
+          `🎉 \`${item.code}\` ${item.emoji} ကို **${item.price.toLocaleString()} coins** ဖြင့် ဝယ်ယူတပ်ဆင်ပြီးပါပြီ! *(**${item.maxUses}** ကြိမ်)*`,
+          `🎉 Bought and equipped \`${item.code}\` ${item.emoji} for **${item.price.toLocaleString()} coins**! *(**${item.maxUses}** uses)*`
+        )
       );
     },
   },
@@ -146,15 +201,26 @@ module.exports = [
     async execute(message, args, user) {
       const rawId = args[0] ? args[0].toLowerCase().trim() : null;
       if (!rawId) {
-        return message.reply('❌ တပ်ဆင်မယ့် Item ID ထည့်ပေးပါ! (ဥပမာ - `Kuse 015` | အိတ်ထဲကြည့်ရန် `Kinv`)');
+        return message.reply(
+          L(
+            user,
+            '❌ တပ်ဆင်မယ့် Item ID ထည့်ပေးပါ! (ဥပမာ - `Kuse 015` | အိတ်ထဲကြည့်ရန် `Kinv`)',
+            '❌ Please enter an item ID to equip! (e.g. `Kuse 015` | Check `Kinv`)'
+          )
+        );
       }
 
       const item = findItemById(rawId);
       if (!item) {
-        return message.reply(`❌ \`${rawId}\` ပစ္စည်း ID မတွေ့ပါဘူး! \`Kinv\` တွင် စစ်ဆေးပါ။`);
+        return message.reply(
+          L(
+            user,
+            `❌ \`${rawId}\` ပစ္စည်း ID မတွေ့ပါဘူး! \`Kinv\` တွင် စစ်ဆေးပါ။`,
+            `❌ Item ID \`${rawId}\` not found! Check \`Kinv\`.`
+          )
+        );
       }
 
-      // Storage ထဲတွင် item.id ဖြင့် ရှာခြင်း (Legacy ID များပါ စစ်ဆေးနိုင်သည်)
       const storedKey =
         user.storedItems && Number(user.storedItems[item.id]) > 0
           ? item.id
@@ -164,7 +230,13 @@ module.exports = [
             });
 
       if (!storedKey) {
-        return message.reply(`❌ သင့်အိတ်ထဲမှာ \`${item.code}\` ${item.emoji} မရှိပါဘူး! \`Kinv\` တွင် စစ်ဆေးပါ။`);
+        return message.reply(
+          L(
+            user,
+            `❌ သင့်အိတ်ထဲမှာ \`${item.code}\` ${item.emoji} မရှိပါဘူး! \`Kinv\` တွင် စစ်ဆေးပါ။`,
+            `❌ You don't have \`${item.code}\` ${item.emoji} in your inventory! Check \`Kinv\`.`
+          )
+        );
       }
 
       const storedCount = Number(user.storedItems[storedKey]) || 0;
@@ -175,7 +247,11 @@ module.exports = [
             ? user.itemUses[activeSameType.id]
             : activeSameType.maxUses;
         return message.reply(
-          `❌ လက်ရှိ \`${activeSameType.code}\` ${activeSameType.emoji} *(ကျန်: **${usesLeft}/${activeSameType.maxUses}**)* သုံးနေဆဲ ဖြစ်ပါတယ်! ကုန်သွားမှ \`Kuse ${item.code}\` ဖြင့် ပြောင်းသုံးနိုင်ပါမယ်။`
+          L(
+            user,
+            `❌ လက်ရှိ \`${activeSameType.code}\` ${activeSameType.emoji} *(ကျန်: **${usesLeft}/${activeSameType.maxUses}**)* သုံးနေဆဲ ဖြစ်ပါတယ်! ကုန်သွားမှ \`Kuse ${item.code}\` ဖြင့် ပြောင်းသုံးနိုင်ပါမယ်။`,
+            `❌ You already have \`${activeSameType.code}\` ${activeSameType.emoji} equipped *(left: **${usesLeft}/${activeSameType.maxUses}**)*! Wait until it runs out to use \`Kuse ${item.code}\`.`
+          )
         );
       }
 
@@ -195,7 +271,11 @@ module.exports = [
       await user.save();
 
       return message.reply(
-        `✅ \`${item.code}\` ${item.emoji} ကို တပ်ဆင်အသုံးပြုလိုက်ပါပြီ! *(**${item.maxUses}** ကြိမ်)*`
+        L(
+          user,
+          `✅ \`${item.code}\` ${item.emoji} ကို တပ်ဆင်အသုံးပြုလိုက်ပါပြီ! *(**${item.maxUses}** ကြိမ်)*`,
+          `✅ Equipped \`${item.code}\` ${item.emoji}! *(**${item.maxUses}** uses)*`
+        )
       );
     },
   },
@@ -206,7 +286,6 @@ module.exports = [
     async execute(message, args, user) {
       const cells = [];
 
-      // 000 — Lucky Crates
       const crateCount = Number(user.boxes) || 0;
       if (crateCount > 0) {
         cells.push({
@@ -215,7 +294,6 @@ module.exports = [
         });
       }
 
-      // 011 - 037 — Stored Hunt Items (Code တူ Legacy Item များရှိပါက ပေါင်းပြမည်)
       const mergedStored = new Map();
       for (const [rawKey, rawCount] of Object.entries(user.storedItems || {})) {
         const count = Number(rawCount) || 0;
@@ -237,7 +315,6 @@ module.exports = [
         });
       }
 
-      // 041 - 045 — Owned Marriage Rings
       for (const r of RINGS) {
         const count = Number(user.rings?.[r.id]) || 0;
         if (count > 0) {
@@ -252,13 +329,22 @@ module.exports = [
         const hasActive = (user.items || []).length > 0;
         if (hasActive) {
           return message.reply(
-            `🎒 သင့်အိတ် (Storage) ထဲမှာ အပိုပစ္စည်း မရှိသေးပါဘူး! *(လက်ရှိတပ်ဆင်ထားသော Item များကို \`Kh\` တွင် ကြည့်နိုင်ပါသည်)*`
+            L(
+              user,
+              '🎒 သင့်အိတ် (Storage) ထဲမှာ အပိုပစ္စည်း မရှိသေးပါဘူး! *(လက်ရှိတပ်ဆင်ထားသော Item များကို `Kh` တွင် ကြည့်နိုင်ပါသည်)*',
+              '🎒 Your inventory storage is empty! *(Check your equipped items with `Kh`)*'
+            )
           );
         }
-        return message.reply('🎒 သင့်ကျောပိုးအိတ်ထဲမှာ ဘာပစ္စည်းမှ မရှိသေးပါဘူး! `Kshop`၊ `Kdaily` သို့မဟုတ် `Kh` မှ ရယူနိုင်ပါတယ်။');
+        return message.reply(
+          L(
+            user,
+            '🎒 သင့်ကျောပိုးအိတ်ထဲမှာ ဘာပစ္စည်းမှ မရှိသေးပါဘူး! `Kshop`၊ `Kdaily` သို့မဟုတ် `Kh` မှ ရယူနိုင်ပါတယ်။',
+            '🎒 Your inventory is empty! Get items from `Kshop`, `Kdaily`, or `Kh`.'
+          )
+        );
       }
 
-      // 3-Digit ID အစဉ်လိုက် စီပြီး ၁ တန်းလျှင် ၄ ခု (4-Column Grid) ခွဲပြခြင်း
       cells.sort((a, b) => a.code.localeCompare(b.code));
 
       const rows = [];

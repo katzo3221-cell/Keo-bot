@@ -1,3 +1,5 @@
+const { L } = require('./i18n');
+
 const MAX_BET = 250000;
 const LOCK_TTL_MS = 2 * 60 * 1000; // ၂ မိနစ်ကျော်ပြီး ကျန်နေသော Lock များကို အလိုအလျောက် ဖြုတ်ပေးမည်
 
@@ -39,28 +41,52 @@ function parseBet(rawArg, balance) {
 }
 
 // လောင်းကြေး စစ်ဆေးခြင်း (Max Bet 250,000 နှင့် လက်ကျန်ငွေ အပါအဝင်)
-function validateBet(rawArg, balance, usageExample) {
+function validateBet(rawArg, balance, usageExample, user = null) {
   if (!rawArg) {
-    return { bet: null, error: `❌ လောင်းကြေးပမာဏ မှန်ကန်စွာ ထည့်ပါ။ (${usageExample})` };
+    return {
+      bet: null,
+      error: L(
+        user,
+        `❌ လောင်းကြေးပမာဏ မှန်ကန်စွာ ထည့်ပါ။ (${usageExample})`,
+        `❌ Please enter a valid bet amount. (${usageExample})`
+      ),
+    };
   }
 
   const cleaned = String(rawArg).replace(/,/g, '').trim().toLowerCase();
   if (cleaned === 'all' && balance <= 0) {
-    return { bet: null, error: '❌ လက်ကျန်ငွေ မလုံလောက်ပါ!' };
+    return {
+      bet: null,
+      error: L(user, '❌ လက်ကျန်ငွေ မလုံလောက်ပါ!', '❌ Insufficient balance!'),
+    };
   }
 
   const bet = parseBet(rawArg, balance);
   if (isNaN(bet) || bet <= 0) {
-    return { bet: null, error: `❌ လောင်းကြေးပမာဏ မှန်ကန်စွာ ထည့်ပါ။ (${usageExample})` };
+    return {
+      bet: null,
+      error: L(
+        user,
+        `❌ လောင်းကြေးပမာဏ မှန်ကန်စွာ ထည့်ပါ။ (${usageExample})`,
+        `❌ Please enter a valid bet amount. (${usageExample})`
+      ),
+    };
   }
   if (bet > MAX_BET) {
     return {
       bet: null,
-      error: `❌ တစ်ပွဲလျှင် အများဆုံး **${MAX_BET.toLocaleString()} coins** အထိသာ လောင်းနိုင်ပါတယ်!`,
+      error: L(
+        user,
+        `❌ တစ်ပွဲလျှင် အများဆုံး **${MAX_BET.toLocaleString()} coins** အထိသာ လောင်းနိုင်ပါတယ်!`,
+        `❌ Maximum bet per game is **${MAX_BET.toLocaleString()} coins**!`
+      ),
     };
   }
   if (bet > balance) {
-    return { bet: null, error: '❌ လက်ကျန်ငွေ မလုံလောက်ပါ!' };
+    return {
+      bet: null,
+      error: L(user, '❌ လက်ကျန်ငွေ မလုံလောက်ပါ!', '❌ Insufficient balance!'),
+    };
   }
 
   return { bet, error: null };

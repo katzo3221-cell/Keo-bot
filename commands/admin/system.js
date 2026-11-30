@@ -1,259 +1,83 @@
-const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle } = require('discord.js');
+const { EmbedBuilder } = require('discord.js');
 const { User } = require('../../models/User');
 const { isOwner } = require('../../utils/helpers');
-const { parseAmount } = require('../../utils/adminHelper');
-const { syncCollection, syncZooStats, syncBattleTeam } = require('../../utils/huntingHelper');
+const { resolveAdminTarget } = require('../../utils/adminHelper');
+const { CRATE_CODE, CRATE_EMOJI } = require('../../data/shopItems');
+const { RINGS } = require('../../data/rings');
+const ANIMALS = require('../../data/animals');
+const { L } = require('../../utils/i18n');
 
-// ကစားသမားအားလုံးထံ Event ဆုကြေး ဝေပေးရာတွင် Confirm ခလုတ်ဖြင့် စစ်ဆေးခြင်း
-async function handleGlobalEventReward(message, { type, amount, label }) {
-  const activeCount = await User.countDocuments({ isBanned: { $ne: true } });
-
-  const confirmEmbed = new EmbedBuilder()
-    .setColor('#F1C40F')
-    .setTitle('🎉 Global Event ဆုကြေး ဝေမျှမှု အတည်ပြုချက်')
-    .setDescription(
-      `Ban မခံထားရသော ကစားသမား **${activeCount.toLocaleString()} ဦး** အားလုံးထံသို့ ${label} တစ်ပြိုင်တည်း ပေးအပ်မှာ သေချာပါသလား?\n` +
-      `*(၃၀ စက္ကန့်အတွင်း အတည်ပြုပါ)*`
-    );
-
-  const row = new ActionRowBuilder().addComponents(
-    new ButtonBuilder().setCustomId('event_confirm').setLabel('✅ ပေးအပ်မည်').setStyle(ButtonStyle.Success),
-    new ButtonBuilder().setCustomId('event_cancel').setLabel('❌ ပယ်ဖျက်မည်').setStyle(ButtonStyle.Danger)
-  );
-
-  const promptMsg = await message.reply({ embeds: [confirmEmbed], components: [row] });
-  const collector = promptMsg.createMessageComponentCollector({ time: 30000 });
-  let handled = false;
-
-  collector.on('collect', async (i) => {
-    try {
-      if (i.user.id !== message.author.id) {
-        return i.reply({ content: '❌ Bot Owner ကိုယ်တိုင်သာ အတည်ပြုနိုင်ပါသည်။', ephemeral: true });
-      }
-      if (handled) return;
-      handled = true;
-
-      if (i.customId === 'event_cancel') {
-        collector.stop('cancelled');
-        return i.update({
-          embeds: [new EmbedBuilder().setColor('#95A5A6').setDescription('❌ Event ဆုကြေး ဝေမျှမှုကို ပယ်ဖျက်လိုက်ပါပြီ။')],
-          components: [],
-        });
-      }
-
-      if (i.customId === 'event_confirm') {
-        collector.stop('confirmed');
-        const incField = type === 'coin' ? { balance: amount } : { boxes: amount };
-        const res = await User.updateMany(
-          { isBanned: { $ne: true } },
-          { $inc: incField }
-        );
-
-        return i.update({
-          embeds: [
-            new EmbedBuilder()
-              .setColor('#2ECC71')
-              .setTitle('🎊 Global Event ဆုကြေး ပေးအပ်ပြီးပါပြီ!')
-              .setDescription(`ကစားသမား စုစုပေါင်း **${(res.modifiedCount || 0).toLocaleString()} ဦး** ထံသို့ ${label} ထည့်သွင်းပေးပြီးပါပြီ!`),
-          ],
-          components: [],
-        });
-      }
-    } catch (err) {
-      console.error('Event Reward Error:', err);
-    }
-  });
-
-  collector.on('end', async (_, reason) => {
-    if (reason === 'time' && !handled) {
-      await promptMsg.edit({ components: [] }).catch(() => {});
-    }
-  });
+function formatUptime(ms) {
+  const totalSec = Math.floor(ms / 1000);
+  const d = Math.floor(totalSec / 86400);
+  const h = Math.floor((totalSec % 86400) / 3600);
+  const m = Math.floor((totalSec % 3600) / 60);
+  const s = totalSec % 60;
+  return `${d}d ${h}h ${m}m ${s}s`;
 }
 
 module.exports = [
-  // ၁။ Bot စနစ်နှင့် စီးပွားရေး အခြေအနေ ကြည့်ရှုခြင်း (Kbotstats)
+  // ၁။ ကစားသမား Data အသေးစိတ် စစ်ဆေးခြင်း (Kcheck <@user/ID>)
   {
-    names: ['botstats', 'stats'],
-    async execute(message) {
+    names: ['check', 'inspect', 'userinfo'],
+    async execute(message, args, user) {
       if (!isOwner(message.author.id)) {
-        return message.reply('🚫 ဒီ Command ကို Bot Owner သာ အသုံးပြုနိုင်ပါသည်။');
+        return message.reply(
+          L(user, '🚫 ဒီ Command ကို Bot Owner သာ အသုံးပြုနိုင်ပါသည်။', '🚫 This command is for Bot Owners only.')
+        );
       }
 
-      const [totalUsers, bannedUsers, hiddenUsers, econAgg] = await Promise.all([
-        User.countDocuments(),
-        User.countDocuments({ isBanned: true }),
-        User.countDocuments({ isHiddenTop: true }),
-        User.aggregate([
-          { $match: { isBanned: { $ne: true } } },
-          {
-            $group: {
-              _id: null,
-              totalCoins: { $sum: '$balance' },
-              totalCrates: { $sum: '$boxes' },
-            },
-          },
-        ]),
-      ]);
-
-      const totalCoins = econAgg[0]?.totalCoins || 0;
-      const totalCrates = econAgg[0]?.totalCrates || 0;
-      const guildCount = message.client.guilds.cache.size;
-      const ping = message.client.ws.ping;
-
-      const uptimeSec = Math.floor(process.uptime());
-      const days = Math.floor(uptimeSec / 86400);
-      const hours = Math.floor((uptimeSec % 86400) / 3600);
-      const mins = Math.floor((uptimeSec % 3600) / 60);
-
-      const statsEmbed = new EmbedBuilder()
-        .setColor('#5865F2')
-        .setTitle('📊 Keo Bot စနစ် အခြေအနေ (Bot Stats)')
-        .addFields(
-          { name: '🌐 Server အရေအတွက်', value: `**${guildCount.toLocaleString()} ခု**`, inline: true },
-          { name: '👥 စုစုပေါင်း ကစားသမား', value: `**${totalUsers.toLocaleString()} ဦး**`, inline: true },
-          { name: '📶 Ping', value: `**${ping} ms**`, inline: true },
-          { name: '🚫 Ban ထားသူ', value: `**${bannedUsers.toLocaleString()} ဦး**`, inline: true },
-          { name: '👻 Ktop ဖျောက်ထားသူ', value: `**${hiddenUsers.toLocaleString()} ဦး**`, inline: true },
-          { name: '⏱️ Uptime', value: `**${days}ရက် ${hours}နာရီ ${mins}မိနစ်**`, inline: true },
-          { name: '💰 လည်ပတ်နေသော Coins', value: `**${totalCoins.toLocaleString()} coins**`, inline: true },
-          { name: '🎁 စုစုပေါင်း Crates', value: `**${totalCrates.toLocaleString()} လုံး**`, inline: true }
-        )
-        .setTimestamp();
-
-      return message.reply({ embeds: [statsEmbed] });
-    },
-  },
-
-  // ၂။ ကစားသမားအားလုံးထံ Event Coins ဝေပေးခြင်း (Keventcoin <amount>)
-  {
-    names: ['eventcoin', 'eventcoins', 'giveallcoin'],
-    async execute(message, args) {
-      if (!isOwner(message.author.id)) {
-        return message.reply('🚫 ဒီ Command ကို Bot Owner သာ အသုံးပြုနိုင်ပါသည်။');
+      const target = await resolveAdminTarget(message, args[0] || message.author.id);
+      if (!target) {
+        return message.reply(
+          L(user, '❌ အသုံးပြုပုံ: `Kcheck <@user/ID>`', '❌ Usage: `Kcheck <@user/ID>`')
+        );
       }
 
-      const amount = parseAmount(args[0]);
-      if (isNaN(amount)) {
-        return message.reply('❌ အသုံးပြုပုံ: `Keventcoin <amount>` (ဥပမာ - `Keventcoin 10000`)');
-      }
+      const u = target.dbUser;
+      const ringInfo = u.marriedRing ? RINGS.find((r) => r.id === u.marriedRing) : null;
+      const ringText = u.marriedTo
+        ? `${ringInfo ? `\`${ringInfo.code}\` ${ringInfo.emoji}` : '💍'} <@${u.marriedTo}>`
+        : L(user, 'မရှိ', 'None');
 
-      return handleGlobalEventReward(message, {
-        type: 'coin',
-        amount,
-        label: `💰 **+${amount.toLocaleString()} coins**`,
-      });
-    },
-  },
-
-  // ၃။ ကစားသမားအားလုံးထံ Event Lucky Crate ဝေပေးခြင်း (Keventcrate <count>)
-  {
-    names: ['eventcrate', 'eventcrates', 'giveallcrate'],
-    async execute(message, args) {
-      if (!isOwner(message.author.id)) {
-        return message.reply('🚫 ဒီ Command ကို Bot Owner သာ အသုံးပြုနိုင်ပါသည်။');
-      }
-
-      const count = parseAmount(args[0]);
-      if (isNaN(count)) {
-        return message.reply('❌ အသုံးပြုပုံ: `Keventcrate <count>` (ဥပမာ - `Keventcrate 3`)');
-      }
-
-      return handleGlobalEventReward(message, {
-        type: 'crate',
-        amount: count,
-        label: `🎁 **Lucky Crate (\`lc\`) +${count.toLocaleString()} လုံး**`,
-      });
-    },
-  },
-
-  // ၄။ Database ထဲရှိ Zoo Data များကို Number ပြန်ပြောင်းခြင်း နှင့် Top Index များ Sync လုပ်ခြင်း (Kfixzoo)
-  {
-    names: ['fixzoo', 'synczoo'],
-    async execute(message) {
-      if (!isOwner(message.author.id)) {
-        return message.reply('🚫 ဒီ Command ကို Bot Owner သာ အသုံးပြုနိုင်ပါသည်။');
-      }
-
-      const allUsers = await User.find({});
-      let updatedUsers = 0;
-
-      for (const u of allUsers) {
-        let changed = false;
-
-        if (u.zoo && typeof u.zoo === 'object') {
-          const cleanZoo = {};
-          for (const [name, rawCount] of Object.entries(u.zoo)) {
-            const num = Number(rawCount);
-            if (typeof rawCount !== 'number' || isNaN(num) || num <= 0) {
-              changed = true;
-            }
-            if (!isNaN(num) && num > 0) {
-              cleanZoo[name] = Math.floor(num);
-            }
-          }
-          if (changed) {
-            u.zoo = cleanZoo;
-            u.markModified('zoo');
-          }
-        }
-
-        const prevZooVal = u.zooValue;
-        const prevZooCnt = u.zooCount;
-        const colChanged = syncCollection(u);
-        syncZooStats(u);
-        syncBattleTeam(u);
-
-        if (changed || colChanged || prevZooVal !== u.zooValue || prevZooCnt !== u.zooCount) {
-          await u.save();
-          updatedUsers += 1;
-        }
-      }
-
-      return message.reply(
-        `✅ Database စစ်ဆေးပြီးပါပြီ! စုစုပေါင်း User **${updatedUsers} ဦး** ၏ Zoo Data နှင့် \`Ktop zoo\` / \`Ktop col\` Index များကို ပြန်လည်ညှိနှိုင်းပြီးပါပြီ။`
-      );
-    },
-  },
-
-  // ၅။ Owner အသုံးပြုနိုင်သော Admin Command စာရင်း (Kadminhelp / Kahelp)
-  {
-    names: ['adminhelp', 'ahelp', 'admin'],
-    async execute(message) {
-      if (!isOwner(message.author.id)) {
-        return message.reply('🚫 ဒီ Command ကို Bot Owner သာ အသုံးပြုနိုင်ပါသည်။');
-      }
+      const flags = [];
+      if (u.isBanned) flags.push('🚫 Banned');
+      if (u.isHiddenTop) flags.push('🙈 HiddenTop');
+      if (u.amvLocked) flags.push('🛡️ AMV Locked');
+      const statusText = flags.length > 0 ? flags.join(' • ') : L(user, '✅ ပုံမှန်', '✅ Normal');
 
       const embed = new EmbedBuilder()
-        .setColor('#E67E22')
-        .setTitle('👑 Keo Bot Owner Admin Commands')
-        .setDescription('*`@user` သို့မဟုတ် `User ID` နှစ်မျိုးလုံးဖြင့် အသုံးပြုနိုင်ပါသည်*')
+        .setColor(u.isBanned ? '#E74C3C' : '#5865F2')
+        .setTitle(`🔍 Inspect: ${target.username}`)
+        .setDescription(`**User ID:** \`${target.id}\` | **Lang:** \`${u.lang || 'mm'}\` | **Status:** ${statusText}`)
         .addFields(
           {
-            name: '💰 Economy & Items',
+            name: L(user, '💰 ငွေကြေး & Crate', '💰 Economy & Crates'),
             value:
-              '`Kaddcoin <@user/ID> <amount>`\n' +
-              '`Kremovecoin <@user/ID> <amount>`\n' +
-              '`Ksetcoin <@user/ID> <amount>`\n' +
-              '`Kaddcrate <@user/ID> <count>`\n' +
-              '`Kaddanimal <@user/ID> <id> [qty]`\n' +
-              '`Kadditem <@user/ID> <itemId>`\n' +
-              '`Kaddring <@user/ID> <ring1-5> [qty]`\n' +
-              '`Ksetlvl <@user/ID> <profile|battle> <lvl>`',
+              `💰 **${(u.balance || 0).toLocaleString()} coins**\n` +
+              `\`${CRATE_CODE}\` ${CRATE_EMOJI} **×${(u.boxes || 0).toLocaleString()}**`,
+            inline: true,
           },
           {
-            name: '👻 Ktop Hide & 🛡️ Moderation',
+            name: L(user, '🏅 Levels', '🏅 Levels'),
             value:
-              '`Khidetop <@user/ID>` • `Kunhidetop <@user/ID>` • `Khiddentop`\n' +
-              '`Kban <@user/ID>` • `Kunban <@user/ID>` • `Kbanlist`\n' +
-              '`Kcheck <@user/ID>` • `Kresetcd <@user/ID>` • `Kunlockamv <@user/ID>`\n' +
-              '`Kresetuser <@user/ID>` *(Confirm ခလုတ်ပါ)*',
+              `Profile: **Lv.${u.level || 1}** \`(${(u.exp || 0).toLocaleString()} EXP)\`\n` +
+              `Battle: **Lv.${u.battleLevel || 1}** \`(${(u.battleExp || 0).toLocaleString()} EXP)\``,
+            inline: true,
           },
           {
-            name: '📊 Bot & Global Events',
+            name: L(user, '🦁 Zoo & Collection', '🦁 Zoo & Collection'),
             value:
-              '`Kbotstats` • `Kfixzoo`\n' +
-              '`Keventcoin <amount>` • `Keventcrate <count>` *(Confirm ခလုတ်ပါ)*',
+              `Zoo: **${(u.zooValue || 0).toLocaleString()} coins** \`(${(u.zooCount || 0).toLocaleString()})\`\n` +
+              `Dex: **${u.collectedCount || 0} / ${ANIMALS.length}**`,
+            inline: true,
+          },
+          {
+            name: L(user, '⚔️ Battle Team & Marriage', '⚔️ Battle Team & Marriage'),
+            value:
+              `Team: ${(u.battleTeam || []).length > 0 ? u.battleTeam.map((id) => `\`${id}\``).join(', ') : L(user, 'မရှိ', 'None')}\n` +
+              `Marriage: ${ringText}`,
+            inline: false,
           }
         )
         .setTimestamp();
@@ -261,44 +85,144 @@ module.exports = [
       return message.reply({ embeds: [embed] });
     },
   },
-  // ၆။ Bot ဝင်ရောက်နေသော Server စာရင်း ကြည့်ရှုခြင်း (Kservers / Ksv)
+
+  // ၂။ Bot အခြေအနေ နှင့် စီးပွားရေး စာရင်းချုပ် (Kbotstats / Kstats)
   {
-    names: ['servers', 'svlist', 'sv', 'guilds'],
-    async execute(message, args) {
+    names: ['botstats', 'stats'],
+    async execute(message, args, user) {
       if (!isOwner(message.author.id)) {
-        return message.reply('🚫 ဒီ Command ကို Bot Owner သာ အသုံးပြုနိုင်ပါသည်။');
+        return message.reply(
+          L(user, '🚫 ဒီ Command ကို Bot Owner သာ အသုံးပြုနိုင်ပါသည်။', '🚫 This command is for Bot Owners only.')
+        );
       }
 
-      const guilds = Array.from(message.client.guilds.cache.values())
-        .sort((a, b) => (b.memberCount || 0) - (a.memberCount || 0));
+      const [totalUsers, bannedUsers, ecoAgg] = await Promise.all([
+        User.countDocuments({}),
+        User.countDocuments({ isBanned: true }),
+        User.aggregate([{ $group: { _id: null, totalCoins: { $sum: '$balance' }, totalCrates: { $sum: '$boxes' } } }]),
+      ]);
 
-      if (guilds.length === 0) {
-        return message.reply('❌ Bot ဝင်ရောက်ထားသော Server မရှိသေးပါ။');
-      }
-
-      const pageSize = 15;
-      const totalPages = Math.ceil(guilds.length / pageSize);
-      let page = parseInt(args[0], 10) || 1;
-      if (page < 1) page = 1;
-      if (page > totalPages) page = totalPages;
-
-      const start = (page - 1) * pageSize;
-      const pageGuilds = guilds.slice(start, start + pageSize);
-      const totalMembers = guilds.reduce((sum, g) => sum + (g.memberCount || 0), 0);
-
-      const lines = pageGuilds.map((g, idx) => {
-        const rank = start + idx + 1;
-        return `**${rank}. ${g.name}**\n└ ID: \`${g.id}\` • 👥 **${(g.memberCount || 0).toLocaleString()}** ဦး`;
-      });
+      const totalCoins = ecoAgg[0]?.totalCoins || 0;
+      const totalCrates = ecoAgg[0]?.totalCrates || 0;
+      const memMB = (process.memoryUsage().rss / 1024 / 1024).toFixed(1);
+      const guildsCount = message.client.guilds.cache.size;
+      const ping = Math.round(message.client.ws.ping);
 
       const embed = new EmbedBuilder()
-        .setColor('#5865F2')
-        .setTitle(`🌐 Keo Bot ရှိနေသော Server များ (${guilds.length} ခု)`)
-        .setDescription(lines.join('\n\n'))
-        .setFooter({
-          text: `စာမျက်နှာ ${page}/${totalPages} • စုစုပေါင်း Member: ${totalMembers.toLocaleString()} ဦး | နောက်စာမျက်နှာ: Ksv 2`,
-        })
+        .setColor('#2ECC71')
+        .setTitle(L(user, '📊 Keo Bot စနစ် အခြေအနေ (Bot Stats)', '📊 Keo Bot System Stats'))
+        .addFields(
+          {
+            name: L(user, '🌐 Servers & Users', '🌐 Servers & Users'),
+            value:
+              `Servers: **${guildsCount.toLocaleString()}**\n` +
+              `Users: **${totalUsers.toLocaleString()}** *(Banned: ${bannedUsers})*`,
+            inline: true,
+          },
+          {
+            name: L(user, '💰 စုစုပေါင်း Economy', '💰 Total Economy'),
+            value:
+              `Coins: **${totalCoins.toLocaleString()}**\n` +
+              `\`${CRATE_CODE}\` ${CRATE_EMOJI}: **${totalCrates.toLocaleString()}**`,
+            inline: true,
+          },
+          {
+            name: L(user, '⚙️ System', '⚙️ System'),
+            value:
+              `Ping: **${ping}ms** | RAM: **${memMB} MB**\n` +
+              `Uptime: **${formatUptime(message.client.uptime || 0)}**`,
+            inline: false,
+          }
+        )
         .setTimestamp();
+
+      return message.reply({ embeds: [embed] });
+    },
+  },
+
+  // ၃။ Bot ဝင်ရောက်နေသော Server စာရင်း (Kservers / Kguilds)
+  {
+    names: ['servers', 'guilds', 'serverlist'],
+    async execute(message, args, user) {
+      if (!isOwner(message.author.id)) {
+        return message.reply(
+          L(user, '🚫 ဒီ Command ကို Bot Owner သာ အသုံးပြုနိုင်ပါသည်။', '🚫 This command is for Bot Owners only.')
+        );
+      }
+
+      const guilds = [...message.client.guilds.cache.values()].sort(
+        (a, b) => (b.memberCount || 0) - (a.memberCount || 0)
+      );
+
+      const lines = guilds.slice(0, 25).map(
+        (g, idx) =>
+          `**${idx + 1}.** **${g.name}** — 👥 \`${(g.memberCount || 0).toLocaleString()}\` • ID: \`${g.id}\``
+      );
+
+      const extraNote =
+        guilds.length > 25
+          ? L(
+              user,
+              `\n*...နှင့် အခြား Server ${guilds.length - 25} ခု*`,
+              `\n*...and ${guilds.length - 25} more server(s)*`
+            )
+          : '';
+
+      const embed = new EmbedBuilder()
+        .setColor('#3498DB')
+        .setTitle(
+          L(
+            user,
+            `🌐 Bot ဝင်ထားသော Server များ (စုစုပေါင်း ${guilds.length} ခု)`,
+            `🌐 Connected Servers (Total: ${guilds.length})`
+          )
+        )
+        .setDescription((lines.join('\n') || L(user, 'မရှိပါ', 'None')) + extraNote)
+        .setTimestamp();
+
+      return message.reply({ embeds: [embed] });
+    },
+  },
+
+  // ၄။ Admin Command လမ်းညွှန် (Kadminhelp / Kahelp)
+  {
+    names: ['adminhelp', 'ahelp'],
+    async execute(message, args, user) {
+      if (!isOwner(message.author.id)) {
+        return message.reply(
+          L(user, '🚫 ဒီ Command ကို Bot Owner သာ အသုံးပြုနိုင်ပါသည်။', '🚫 This command is for Bot Owners only.')
+        );
+      }
+
+      const embed = new EmbedBuilder()
+        .setColor('#E67E22')
+        .setTitle(L(user, '🛡️ Keo Bot Admin Command လမ်းညွှန်', '🛡️ Keo Bot Admin Commands'))
+        .addFields(
+          {
+            name: L(user, '💰 Economy & Items', '💰 Economy & Items'),
+            value:
+              '`Kaddcoin <@user/ID> <amount>`\n' +
+              '`Kremovecoin <@user/ID> <amount>`\n' +
+              '`Ksetcoin <@user/ID> <amount>`\n' +
+              '`Kaddcrate <@user/ID> <count>`\n' +
+              '`Kaddanimal <@user/ID> <animalId> [qty]`\n' +
+              '`Kadditem <@user/ID> <011-037>`\n' +
+              '`Kaddring <@user/ID> <041-045> [qty]`\n' +
+              '`Ksetlvl <@user/ID> <profile|battle> <1-999>`',
+          },
+          {
+            name: L(user, '🔨 Moderation', '🔨 Moderation'),
+            value:
+              '`Kban <@user/ID>` | `Kunban <@user/ID>`\n' +
+              '`Khidetop <@user/ID>` | `Kunhidetop <@user/ID>`\n' +
+              '`Kunamv <@user/ID>`\n' +
+              '`Kresetuser <@user/ID> confirm`',
+          },
+          {
+            name: L(user, '⚙️ System', '⚙️ System'),
+            value: '`Kcheck <@user/ID>` | `Kbotstats` | `Kservers` | `Kadminhelp`',
+          }
+        );
 
       return message.reply({ embeds: [embed] });
     },

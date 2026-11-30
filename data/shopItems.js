@@ -1,3 +1,5 @@
+const { L } = require('../utils/i18n');
+
 // Item Rank ၇ ဆင့် (Rank 1-3 ဆိုင်တွင်ဝယ်နိုင်သည် | Rank 4-7 Khunt နှင့် Kopen 000 မှသာရနိုင်သည်)
 const ITEM_RANKS = {
   1: { name: 'Common', emoji: '🟢', dropWeight: 35 },
@@ -21,7 +23,7 @@ const CRATE_CODE = '000';
 const CRATE_EMOJI = '🎁';
 
 const ITEM_EMOJIS = {
-  // Luck Items (011 - 017) — အရောင်ကွဲ ၇ ခု
+  // Luck Items (011 - 017)
   '011': '💚',
   '012': '💙',
   '013': '💜',
@@ -30,7 +32,7 @@ const ITEM_EMOJIS = {
   '016': '🩷',
   '017': '🌌',
 
-  // Extra Catch Items (021 - 027) — အရောင်ကွဲ ၇ ခု
+  // Extra Catch Items (021 - 027)
   '021': '🟢',
   '022': '🔵',
   '023': '🟣',
@@ -39,7 +41,7 @@ const ITEM_EMOJIS = {
   '026': '🔮',
   '027': '✨',
 
-  // Multiplier Items (031 - 037) — အရောင်ကွဲ ၇ ခု
+  // Multiplier Items (031 - 037)
   '031': '🟩',
   '032': '🟦',
   '033': '🟪',
@@ -49,7 +51,6 @@ const ITEM_EMOJIS = {
   '037': '⭐',
 };
 
-// အမျိုးအစား ၃ မျိုး × Rank ၇ ဆင့် = စုစုပေါင်း ၂၁ မျိုး (DB Key အဟောင်း မပျက်စေရန် id ကို ထိန်းသိမ်းထားသည်)
 const SHOP_ITEMS = [
   // ================= ၁။ Lucky Items (011 - 017) =================
   { id: 'luck1', code: '011', emoji: ITEM_EMOJIS['011'], type: 'luck', rank: 1, shopAvailable: true, price: 500, luckBonus: 4, extraCatch: 0, catchMultiplier: 1, maxUses: 15, shortStat: '+4%' },
@@ -79,7 +80,6 @@ const SHOP_ITEMS = [
   { id: 'x7', code: '037', emoji: ITEM_EMOJIS['037'], type: 'multiplier', rank: 7, shopAvailable: false, price: 0, luckBonus: 0, extraCatch: 0, catchMultiplier: 2, maxUses: 150, shortStat: '2x' },
 ];
 
-// Database ထဲတွင် ကျန်ရှိနေနိုင်သော အဟောင်း Hunt Item ID များ
 const LEGACY_ITEMS = {
   bow: { id: 'bow', code: '011', emoji: ITEM_EMOJIS['011'], type: 'luck', rank: 1, luckBonus: 4, extraCatch: 0, catchMultiplier: 1, maxUses: 15, shortStat: '+4%' },
   bow1: { id: 'bow1', code: '011', emoji: ITEM_EMOJIS['011'], type: 'luck', rank: 1, luckBonus: 4, extraCatch: 0, catchMultiplier: 1, maxUses: 15, shortStat: '+4%' },
@@ -96,7 +96,6 @@ const LEGACY_ITEMS = {
 
 const SUPERSCRIPT_DIGITS = ['⁰', '¹', '²', '³', '⁴', '⁵', '⁶', '⁷', '⁸', '⁹'];
 
-// OwO စတိုင် ညာဘက်အပေါ် ဂဏန်းသေး (ဥပမာ - 6 -> ⁰⁶, 14 -> ¹⁴)
 function toSuperscript(num) {
   const n = Math.max(0, Math.floor(Number(num) || 0));
   const str = n < 10 ? `0${n}` : String(n);
@@ -106,7 +105,6 @@ function toSuperscript(num) {
     .join('');
 }
 
-// ဂဏန်း ၁–၃ လုံးကို 3-Digit ID သို့ ပြောင်းပေးခြင်း (ဥပမာ - 11 -> 011, 0 -> 000)
 function normalizeCode(raw) {
   if (raw === undefined || raw === null) return '';
   const str = String(raw).trim().toLowerCase();
@@ -116,12 +114,10 @@ function normalizeCode(raw) {
   return str;
 }
 
-// Item ကို `011` 💎 ပုံစံ အတိုဖော်ပြခြင်း
 function formatItemTag(item) {
   return `\`${item.code}\` ${item.emoji}`;
 }
 
-// 3-Digit ID (011 / 11) သို့မဟုတ် ID အဟောင်း (luck1) ဖြင့် ရှာဖွေခြင်း
 function findItemById(query) {
   if (!query) return null;
   const key = String(query).toLowerCase().trim();
@@ -133,7 +129,6 @@ function findItemById(query) {
   );
 }
 
-// သတ်မှတ်ထားသော အမျိုးအစား (luck / extra / multiplier) ထဲမှ လက်ရှိတပ်ဆင်သုံးနေသော Item ကို ရှာခြင်း
 function getActiveItemByType(user, type) {
   for (const id of user.items || []) {
     const info = findItemById(id);
@@ -144,7 +139,6 @@ function getActiveItemByType(user, type) {
   return null;
 }
 
-// Rank 1 မှ 7 အတွင်း Random Hunt Item တစ်ခု ကျပန်းရွေးချယ်ပေးမည့် Function
 function rollRandomItem() {
   const weighted = SHOP_ITEMS.map((item) => {
     const rankWeight = ITEM_RANKS[item.rank]?.dropWeight || 10;
@@ -161,7 +155,6 @@ function rollRandomItem() {
   return weighted[0].item;
 }
 
-// Drop မှ ရရှိသော Item ကို ထည့်ပေးခြင်း (Slot လွတ်နေရင် တန်းတပ်ပေးမည်၊ သုံးနေဆဲရှိရင် အိတ်ထဲ သိမ်းမည်)
 function receiveDroppedItem(user, item) {
   if (!user.items) user.items = [];
   if (!user.itemUses) user.itemUses = {};
@@ -179,7 +172,6 @@ function receiveDroppedItem(user, item) {
   return { equipped: false, activeItem: activeSameType };
 }
 
-// အမဲလိုက်ရာတွင် အမျိုးအစား ၃ မျိုးလုံးမှ တပ်ဆင်ထားသော Item တစ်ခုစီကိုသာ ရယူခြင်း
 function getActiveHuntItems(user) {
   return {
     luck: getActiveItemByType(user, 'luck'),
@@ -188,7 +180,6 @@ function getActiveHuntItems(user) {
   };
 }
 
-// အသုံးပြုလိုက်သော Active Item များ၏ အကြိမ်ရေကို ၁ ကြိမ်စီ လျှော့ချခြင်း
 function consumeActiveHuntItems(user, activeMap) {
   if (!user.items || user.items.length === 0) return '';
   if (!user.itemUses) user.itemUses = {};
@@ -204,7 +195,13 @@ function consumeActiveHuntItems(user, activeMap) {
     if (remaining <= 0) {
       user.items = user.items.filter((id) => id !== itemInfo.id);
       delete user.itemUses[itemInfo.id];
-      brokenMessages.push(`⚠️ \`${itemInfo.code}\` ${itemInfo.emoji} အကြိမ်ရေ ကုန်သွား၍ ပျက်စီးသွားပါပြီ!`);
+      brokenMessages.push(
+        L(
+          user,
+          `⚠️ \`${itemInfo.code}\` ${itemInfo.emoji} အကြိမ်ရေ ကုန်သွား၍ ပျက်စီးသွားပါပြီ!`,
+          `⚠️ \`${itemInfo.code}\` ${itemInfo.emoji} ran out of uses and broke!`
+        )
+      );
     } else {
       user.itemUses[itemInfo.id] = remaining;
     }

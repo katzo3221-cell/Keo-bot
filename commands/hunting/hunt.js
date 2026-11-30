@@ -21,11 +21,12 @@ const {
   syncCollection,
   syncZooStats,
 } = require('../../utils/huntingHelper');
+const { L } = require('../../utils/i18n');
 
 const EPHEMERAL_FLAG = MessageFlags?.Ephemeral ?? 64;
 
 // Anti-Macro Verification (AMV) ခလုတ်စစ်ဆေးမှု ပေးပို့ခြင်း
-async function sendAmvChallenge(message) {
+async function sendAmvChallenge(message, user) {
   const pool = ['🐶', '🐱', '🦊', '🐻', '🐼', '🦁', '🐸', '🐵', '🐧', '🦄', '🐉', '🐢'];
   const shuffled = [...pool].sort(() => Math.random() - 0.5).slice(0, 4);
   const targetEmoji = shuffled[Math.floor(Math.random() * shuffled.length)];
@@ -34,9 +35,15 @@ async function sendAmvChallenge(message) {
     .setColor('#E67E22')
     .setTitle('🛡️ Anti-Macro Verification (AMV)')
     .setDescription(
-      `**${message.author.username}** သည် အမဲလိုက်မှု **အကြိမ် ၁၀၀** ပြည့်သွားပါပြီ!\n` +
-      `Auto-Typer / Macro မဟုတ်ကြောင်း အတည်ပြုရန် အောက်ပါခလုတ်များထဲမှ **【 ${targetEmoji} 】** ကို နှိပ်ပါ —\n` +
-      `*(၆၀ စက္ကန့်အတွင်း နှိပ်ပေးပါ)*`
+      L(
+        user,
+        `**${message.author.username}** သည် အမဲလိုက်မှု **အကြိမ် ၁၀၀** ပြည့်သွားပါပြီ!\n` +
+        `Auto-Typer / Macro မဟုတ်ကြောင်း အတည်ပြုရန် အောက်ပါခလုတ်များထဲမှ **【 ${targetEmoji} 】** ကို နှိပ်ပါ —\n` +
+        `*(၆၀ စက္ကန့်အတွင်း နှိပ်ပေးပါ)*`,
+        `**${message.author.username}** has reached **100 hunts**!\n` +
+        `To verify you are not using a macro, click **【 ${targetEmoji} 】** below —\n` +
+        `*(You have 60 seconds)*`
+      )
     );
 
   const row = new ActionRowBuilder().addComponents(
@@ -55,7 +62,11 @@ async function sendAmvChallenge(message) {
     try {
       if (i.user.id !== message.author.id) {
         return i.reply({
-          content: '❌ ဒါက သင့်ရဲ့ Verification စစ်ဆေးမှု မဟုတ်ပါဘူး!',
+          content: L(
+            i.user.id,
+            '❌ ဒါက သင့်ရဲ့ Verification စစ်ဆေးမှု မဟုတ်ပါဘူး!',
+            '❌ This verification check is not for you!'
+          ),
           flags: EPHEMERAL_FLAG,
         });
       }
@@ -69,16 +80,28 @@ async function sendAmvChallenge(message) {
         collector.stop('verified');
         const passEmbed = new EmbedBuilder()
           .setColor('#2ECC71')
-          .setTitle('✅ အတည်ပြုမှု အောင်မြင်ပါသည်!')
-          .setDescription(`ကျေးဇူးတင်ပါတယ် **${message.author.username}**! ဆက်လက်၍ \`Kh\` ရိုက်ပြီး အမဲလိုက်နိုင်ပါပြီ။`);
+          .setTitle(L(freshUser, '✅ အတည်ပြုမှု အောင်မြင်ပါသည်!', '✅ Verification Passed!'))
+          .setDescription(
+            L(
+              freshUser,
+              `ကျေးဇူးတင်ပါတယ် **${message.author.username}**! ဆက်လက်၍ \`Kh\` ရိုက်ပြီး အမဲလိုက်နိုင်ပါပြီ။`,
+              `Thank you **${message.author.username}**! You can continue hunting with \`Kh\`.`
+            )
+          );
         return i.update({ embeds: [passEmbed], components: [] });
       }
 
       collector.stop('wrong');
       const failEmbed = new EmbedBuilder()
         .setColor('#E74C3C')
-        .setTitle('❌ ခလုတ်ရွေးချယ်မှု မှားယွင်းနေပါသည်!')
-        .setDescription(`**【 ${targetEmoji} 】** ကို နှိပ်ရမည်ဖြစ်ပါသည်။ \`Kh\` ပြန်ရိုက်ပြီး ထပ်မံအတည်ပြုပါ။`);
+        .setTitle(L(user, '❌ ခလုတ်ရွေးချယ်မှု မှားယွင်းနေပါသည်!', '❌ Wrong Button Selected!'))
+        .setDescription(
+          L(
+            user,
+            `**【 ${targetEmoji} 】** ကို နှိပ်ရမည်ဖြစ်ပါသည်။ \`Kh\` ပြန်ရိုက်ပြီး ထပ်မံအတည်ပြုပါ။`,
+            `You needed to click **【 ${targetEmoji} 】**. Type \`Kh\` again to retry verification.`
+          )
+        );
       return i.update({ embeds: [failEmbed], components: [] });
     } catch (err) {
       console.error('AMV Collect Error:', err);
@@ -89,14 +112,19 @@ async function sendAmvChallenge(message) {
     if (reason === 'time') {
       const timeoutEmbed = new EmbedBuilder()
         .setColor('#95A5A6')
-        .setTitle('⏳ Verification အချိန်စေ့သွားပါပြီ')
-        .setDescription('ဆက်လက်အမဲလိုက်လိုပါက `Kh` ပြန်ရိုက်ပြီး ခလုတ်နှိပ် အတည်ပြုပါ။');
+        .setTitle(L(user, '⏳ Verification အချိန်စေ့သွားပါပြီ', '⏳ Verification Expired'))
+        .setDescription(
+          L(
+            user,
+            'ဆက်လက်အမဲလိုက်လိုပါက `Kh` ပြန်ရိုက်ပြီး ခလုတ်နှိပ် အတည်ပြုပါ။',
+            'Type `Kh` again to complete verification and resume hunting.'
+          )
+        );
       await promptMsg.edit({ embeds: [timeoutEmbed], components: [] }).catch(() => {});
     }
   });
 }
 
-// လက်ရှိ တပ်ဆင်ထားသော Active Items များကို `Kh` အောက်တွင် အတိုပြသခြင်း
 function buildActiveItemsLine(user) {
   const currentActive = getActiveHuntItems(user);
   const parts = [];
@@ -120,17 +148,22 @@ module.exports = [
     names: ['hunt', 'h'],
     async execute(message, args, user) {
       if (user.amvLocked) {
-        return sendAmvChallenge(message);
+        return sendAmvChallenge(message, user);
       }
 
       const cost = 10;
       if (user.balance < cost) {
-        return message.reply(`❌ အမဲလိုက်ဖို့ ကျည်ဆန်ဖိုး **${cost} coins** လိုအပ်ပါတယ်။`);
+        return message.reply(
+          L(
+            user,
+            `❌ အမဲလိုက်ဖို့ ကျည်ဆန်ဖိုး **${cost} coins** လိုအပ်ပါတယ်။`,
+            `❌ You need **${cost} coins** to go hunting.`
+          )
+        );
       }
 
       user.balance -= cost;
 
-      // တပ်ဆင်ထားသော Item ၃ မျိုး (luck, extra, multiplier) မှ စွမ်းရည်များ တွက်ချက်ခြင်း
       const activeItems = getActiveHuntItems(user);
       const totalLuck = activeItems.luck ? activeItems.luck.luckBonus : 0;
       const extraCatch = activeItems.extra ? activeItems.extra.extraCatch : 0;
@@ -192,7 +225,6 @@ module.exports = [
       let hasDivine = false;
       let hasCelestial = false;
 
-      // Emoji သီးသန့် ပြသခြင်း (Divine နှင့် Celestial ကို Animated Sparkle ဖြင့် ထင်ရှားအောင် ဘောင်ခတ်မည်)
       const caughtListText = Object.values(caughtSummary)
         .map((data) => {
           const qty = data.count > 1 ? `×${data.count}` : '';
@@ -210,13 +242,20 @@ module.exports = [
 
       let rareBannerText = '';
       if (hasCelestial) {
-        rareBannerText += `\n${CELESTIAL_SHINE} **CELESTIAL ဖမ်းမိပါပြီ!!** ${CELESTIAL_SHINE}`;
+        rareBannerText += L(
+          user,
+          `\n${CELESTIAL_SHINE} **CELESTIAL ဖမ်းမိပါပြီ!!** ${CELESTIAL_SHINE}`,
+          `\n${CELESTIAL_SHINE} **YOU CAUGHT A CELESTIAL!!** ${CELESTIAL_SHINE}`
+        );
       }
       if (hasDivine) {
-        rareBannerText += `\n${DIVINE_SHINE} **DIVINE ဖမ်းမိပါပြီ!** ${DIVINE_SHINE}`;
+        rareBannerText += L(
+          user,
+          `\n${DIVINE_SHINE} **DIVINE ဖမ်းမိပါပြီ!** ${DIVINE_SHINE}`,
+          `\n${DIVINE_SHINE} **YOU CAUGHT A DIVINE!** ${DIVINE_SHINE}`
+        );
       }
 
-      // တောထဲမှ Item ရှာတွေ့ခြင်း (တစ်ရက်လျှင် အများဆုံး ၃ ခု Limit)
       const todayStr = getTodayMyanmarDate();
       if (user.dailyHuntItemDate !== todayStr) {
         user.dailyHuntItemDate = todayStr;
@@ -229,10 +268,21 @@ module.exports = [
         const dropResult = receiveDroppedItem(user, foundItem);
         user.dailyHuntItemCount += 1;
         const statusNote = dropResult.equipped
-          ? `*(တပ်ဆင်ပြီး — **${dropResult.uses}** ကြိမ်)*`
-          : `*(အိတ်ထဲသိမ်းပြီး — \`Kuse ${foundItem.code}\`)*`;
-        foundItemText =
-          `\n🎒 | \`${foundItem.code}\` ${foundItem.emoji} ရှာတွေ့ပါတယ်! ${statusNote} \`(${user.dailyHuntItemCount}/3)\``;
+          ? L(
+              user,
+              `*(တပ်ဆင်ပြီး — **${dropResult.uses}** ကြိမ်)*`,
+              `*(Equipped — **${dropResult.uses}** uses)*`
+            )
+          : L(
+              user,
+              `*(အိတ်ထဲသိမ်းပြီး — \`Kuse ${foundItem.code}\`)*`,
+              `*(Stored — \`Kuse ${foundItem.code}\`)*`
+            );
+        foundItemText = L(
+          user,
+          `\n🎒 | \`${foundItem.code}\` ${foundItem.emoji} ရှာတွေ့ပါတယ်! ${statusNote} \`(${user.dailyHuntItemCount}/3)\``,
+          `\n🎒 | Found \`${foundItem.code}\` ${foundItem.emoji}! ${statusNote} \`(${user.dailyHuntItemCount}/3)\``
+        );
       }
 
       const brokenItemText = consumeActiveHuntItems(user, activeItems);
@@ -254,7 +304,7 @@ module.exports = [
       );
 
       if (triggeredAmv) {
-        await sendAmvChallenge(message);
+        await sendAmvChallenge(message, user);
       }
     },
   },

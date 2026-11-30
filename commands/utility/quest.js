@@ -4,80 +4,105 @@ const {
   ensureDailyQuests,
   addProfileExp,
 } = require('../../models/User');
+const { CRATE_CODE, CRATE_EMOJI } = require('../../data/shopItems');
+const { L, isEn } = require('../../utils/i18n');
 
 module.exports = [
-  // နေ့စဉ် Mission စနစ် (Kquest / Kq / Kquest claim)
+  // နေ့စဉ် Mission ကြည့်ခြင်း နှင့် ဆုထုတ်ယူခြင်း (Kquest / Kq / Kquest claim)
   {
     names: ['quest', 'quests', 'q'],
     async execute(message, args, user) {
       ensureDailyQuests(user);
-      const sub = args[0]?.toLowerCase();
+      const qData = user.dailyQuests;
+      const subCmd = args[0]?.toLowerCase();
 
-      if (sub === 'claim' || sub === 'c') {
+      // ဆုလက်ဆောင် ထုတ်ယူခြင်း (Kquest claim)
+      if (['claim', 'c', 'collect'].includes(subCmd)) {
         let totalCoins = 0;
         let totalCrates = 0;
         let totalExp = 0;
-        const claimedNames = [];
+        let claimedCount = 0;
 
         for (const q of DAILY_QUESTS_LIST) {
-          const progress = user.dailyQuests[q.id] || 0;
-          const alreadyClaimed = user.dailyQuests.claimed.includes(q.id);
-
+          const progress = qData[q.id] || 0;
+          const alreadyClaimed = qData.claimed.includes(q.id);
           if (progress >= q.target && !alreadyClaimed) {
-            user.dailyQuests.claimed.push(q.id);
+            qData.claimed.push(q.id);
             totalCoins += q.rewardCoins;
             totalCrates += q.rewardCrates;
             totalExp += q.rewardExp;
-            claimedNames.push(q.title);
+            claimedCount += 1;
           }
         }
 
-        if (claimedNames.length === 0) {
-          await user.save();
-          return message.reply('❌ ထုတ်ယူနိုင်သော ပြီးမြောက်ပြီးသား Quest မရှိသေးပါ! `Kquest` ဖြင့် စစ်ဆေးပါ။');
+        if (claimedCount === 0) {
+          return message.reply(
+            L(
+              user,
+              '❌ ထုတ်ယူစရာ ပြီးစီးထားသော Quest မရှိသေးပါဘူး! `Kquest` တွင် တိုးတက်မှုကို စစ်ဆေးပါ။',
+              '❌ No completed quests available to claim! Check your progress with `Kquest`.'
+            )
+          );
         }
 
-        user.markModified('dailyQuests');
         user.balance += totalCoins;
         user.boxes = (user.boxes || 0) + totalCrates;
+        user.markModified('dailyQuests');
+
         const expRes = addProfileExp(user, totalExp);
         await user.save();
 
-        const crateLine = totalCrates > 0 ? ` | 🎁 Lucky Crate: **+${totalCrates} လုံး**` : '';
+        const crateTextMm = totalCrates > 0 ? `, \`${CRATE_CODE}\` ${CRATE_EMOJI} **+${totalCrates} လုံး**` : '';
+        const crateTextEn = totalCrates > 0 ? `, \`${CRATE_CODE}\` ${CRATE_EMOJI} **+${totalCrates}**` : '';
+
         return message.reply(
-          `🎉 **Daily Quest ဆုလက်ဆောင် ထုတ်ယူပြီးပါပြီ!** (${claimedNames.length} ခု)\n` +
-          `💰 Coins: **+${totalCoins.toLocaleString()}**${crateLine} | ✨ Profile EXP: **+${expRes.addedExp}**${expRes.levelUpText}`
+          L(
+            user,
+            `🎉 **Daily Quest ${claimedCount} ခု** အတွက် ဆုထုတ်ယူပြီးပါပြီ!\n💰 **+${totalCoins.toLocaleString()} coins**${crateTextMm}, ✨ **+${expRes.addedExp} Profile EXP**${expRes.levelUpText}`,
+            `🎉 Claimed **${claimedCount} Daily Quest(s)**!\n💰 **+${totalCoins.toLocaleString()} coins**${crateTextEn}, ✨ **+${expRes.addedExp} Profile EXP**${expRes.levelUpText}`
+          )
         );
       }
 
-      await user.save();
+      // Quest စာရင်း ပြသခြင်း
       let hasClaimable = false;
-
       const lines = DAILY_QUESTS_LIST.map((q) => {
-        const current = Math.min(user.dailyQuests[q.id] || 0, q.target);
-        const isClaimed = user.dailyQuests.claimed.includes(q.id);
-        const isDone = current >= q.target;
+        const progress = Math.min(qData[q.id] || 0, q.target);
+        const claimed = qData.claimed.includes(q.id);
+        const completed = progress >= q.target;
 
-        let status = `⏳ (${current}/${q.target})`;
-        if (isClaimed) {
-          status = '✅ **ထုတ်ယူပြီး**';
-        } else if (isDone) {
-          status = '🎁 **ပြီးမြောက်ပြီ — `Kquest claim` ဖြင့် ထုတ်ပါ!**';
-          hasClaimable = true;
-        }
+        if (completed && !claimed) hasClaimable = true;
 
-        const crateReward = q.rewardCrates > 0 ? ` + 🎁 ${q.rewardCrates} lc` : '';
-        return `${q.title}\n└ တိုးတက်မှု: ${status} • ဆု: 💰 ${q.rewardCoins.toLocaleString()}${crateReward} + ✨ ${q.rewardExp} EXP`;
+        const status = claimed
+          ? L(user, '✅ ထုတ်ယူပြီး', '✅ Claimed')
+          : completed
+            ? L(user, '🎁 **ထုတ်ယူနိုင်ပြီ!**', '🎁 **Ready to claim!**')
+            : `⏳ \`${progress}/${q.target}\``;
+
+        const title = isEn(user) ? q.titleEn : q.title;
+        const crateReward = q.rewardCrates > 0 ? ` + \`${CRATE_CODE}\` ${CRATE_EMOJI}×${q.rewardCrates}` : '';
+        const rewardLine = `💰 ${q.rewardCoins.toLocaleString()}${crateReward} + ✨ ${q.rewardExp} EXP`;
+
+        return `${title}\n└ ${status} • *${rewardLine}*`;
       });
 
-      const questEmbed = new EmbedBuilder()
+      const embed = new EmbedBuilder()
         .setColor(hasClaimable ? '#2ECC71' : '#F39C12')
-        .setAuthor({ name: `${message.author.username} ၏ နေ့စဉ် Mission (Daily Quests)`, iconURL: message.author.displayAvatarURL() })
+        .setTitle(
+          L(
+            user,
+            `📋 ${message.author.username} ၏ နေ့စဉ် Mission များ (Daily Quests)`,
+            `📋 ${message.author.username}'s Daily Quests`
+          )
+        )
         .setDescription(lines.join('\n\n'))
-        .setFooter({ text: 'ပြီးမြောက်ပါက Kquest claim ရိုက်၍ ဆုထုတ်ယူပါ' })
-        .setTimestamp();
+        .setFooter({
+          text: hasClaimable
+            ? L(user, 'ဆုထုတ်ယူရန် `Kquest claim` ဟု ရိုက်ပါ!', 'Type `Kquest claim` to collect your rewards!')
+            : L(user, 'နေ့စဉ် ည ၁၂ နာရီ (မြန်မာစံတော်ချိန်) တွင် အသစ်ပြန်စပါမည်', 'Resets daily at midnight (Myanmar Time)'),
+        });
 
-      return message.reply({ embeds: [questEmbed] });
+      return message.reply({ embeds: [embed] });
     },
   },
 ];

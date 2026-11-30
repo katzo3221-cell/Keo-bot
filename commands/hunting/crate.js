@@ -7,16 +7,21 @@ const {
   receiveDroppedItem,
 } = require('../../data/shopItems');
 const { getAnimalMeta, syncCollection, syncZooStats } = require('../../utils/huntingHelper');
+const { L } = require('../../utils/i18n');
 
 module.exports = [
-  // Lucky Crate ဖွင့်လှစ်ခြင်း (Kopen 000 [အရေအတွက်/all] သို့မဟုတ် Kopen [အရေအတွက်/all])
+  // Lucky Crate ဖွင့်လှစ်ခြင်း (Kopen 000 [qty/all] / Klc [qty/all])
   {
     names: ['open', 'box', 'lc'],
     async execute(message, args, user) {
       const ownedCrates = user.boxes || 0;
       if (ownedCrates <= 0) {
         return message.reply(
-          `🎁 ဖွင့်စရာ \`${CRATE_CODE}\` ${CRATE_EMOJI} မရှိသေးပါဘူး! \`Kdaily\`၊ \`Kprofile\` Level တက်ခြင်း နှင့် \`Kbattle\` အောင်ပွဲများမှ ရရှိနိုင်ပါတယ်။`
+          L(
+            user,
+            `🎁 ဖွင့်စရာ \`${CRATE_CODE}\` ${CRATE_EMOJI} မရှိသေးပါဘူး! \`Kdaily\`၊ \`Kprofile\` Level တက်ခြင်း နှင့် \`Kbattle\` အောင်ပွဲများမှ ရရှိနိုင်ပါတယ်။`,
+            `🎁 You have no \`${CRATE_CODE}\` ${CRATE_EMOJI} to open! Earn them from \`Kdaily\`, \`Kprofile\` level ups, and \`Kbattle\` wins.`
+          )
         );
       }
 
@@ -32,12 +37,20 @@ module.exports = [
         openCount = parseInt(qtyArg, 10);
         if (isNaN(openCount) || openCount <= 0) {
           return message.reply(
-            `❌ ဖွင့်မယ့် အရေအတွက် မှန်ကန်စွာ ထည့်ပါ! (ဥပမာ - \`Kopen ${CRATE_CODE} 3\` သို့မဟုတ် \`Kopen ${CRATE_CODE} all\`)`
+            L(
+              user,
+              `❌ ဖွင့်မယ့် အရေအတွက် မှန်ကန်စွာ ထည့်ပါ! (ဥပမာ - \`Kopen ${CRATE_CODE} 3\` သို့မဟုတ် \`Kopen ${CRATE_CODE} all\`)`,
+              `❌ Enter a valid amount to open! (e.g. \`Kopen ${CRATE_CODE} 3\` or \`Kopen ${CRATE_CODE} all\`)`
+            )
           );
         }
         if (openCount > ownedCrates) {
           return message.reply(
-            `❌ သင့်မှာ \`${CRATE_CODE}\` ${CRATE_EMOJI} စုစုပေါင်း **${ownedCrates} လုံး** ပဲ ရှိပါတယ်။`
+            L(
+              user,
+              `❌ သင့်မှာ \`${CRATE_CODE}\` ${CRATE_EMOJI} စုစုပေါင်း **${ownedCrates} လုံး** ပဲ ရှိပါတယ်။`,
+              `❌ You only have **${ownedCrates}** \`${CRATE_CODE}\` ${CRATE_EMOJI}.`
+            )
           );
         }
       }
@@ -107,9 +120,13 @@ module.exports = [
       if (totalRawExpWon > 0) {
         const expRes = addProfileExp(user, totalRawExpWon);
         const capNote = expRes.hitDailyLimit
-          ? ' *(ယနေ့ 3,000 EXP Limit ပြည့်သွားပါပြီ)*'
+          ? L(user, ' *(ယနေ့ 3,000 EXP Limit ပြည့်သွားပါပြီ)*', ' *(Daily 3,000 EXP limit reached)*')
           : expRes.addedExp < totalRawExpWon
-            ? ` *(Daily Limit 3,000 ကြောင့် +${expRes.addedExp} EXP သာ ပေါင်းပေးထားပါသည်)*`
+            ? L(
+                user,
+                ` *(Daily Limit 3,000 ကြောင့် +${expRes.addedExp} EXP သာ ပေါင်းပေးထားပါသည်)*`,
+                ` *(Capped at +${expRes.addedExp} EXP due to 3,000 daily limit)*`
+              )
             : '';
         expSummaryLine = `✨ | **+${expRes.addedExp.toLocaleString()} Profile EXP**${capNote}`;
         levelUpText = expRes.levelUpText;
@@ -145,13 +162,21 @@ module.exports = [
 
       let bodyText = rewardLines.join('\n');
       if (bodyText.length > 1700) {
-        bodyText = bodyText.slice(0, 1650) + '\n... *(ဆုလက်ဆောင်များ အားလုံးကို အကောင့်ထဲသို့ ထည့်သွင်းပြီးပါပြီ)*';
+        bodyText =
+          bodyText.slice(0, 1650) +
+          L(
+            user,
+            '\n... *(ဆုလက်ဆောင်များ အားလုံးကို အကောင့်ထဲသို့ ထည့်သွင်းပြီးပါပြီ)*',
+            '\n... *(All rewards have been added to your account)*'
+          );
       }
 
       return message.reply(
-        `\`${CRATE_CODE}\` ${CRATE_EMOJI} **×${openCount}** ဖွင့်လှစ်လိုက်ရာ —\n` +
-        `${bodyText}${levelUpText}\n` +
-        `*(ကျန်ရှိ: \`${CRATE_CODE}\` ${CRATE_EMOJI} **×${user.boxes}**)*`
+        L(
+          user,
+          `\`${CRATE_CODE}\` ${CRATE_EMOJI} **×${openCount}** ဖွင့်လှစ်လိုက်ရာ —\n${bodyText}${levelUpText}\n*(ကျန်ရှိ: \`${CRATE_CODE}\` ${CRATE_EMOJI} **×${user.boxes}**)*`,
+          `Opened \`${CRATE_CODE}\` ${CRATE_EMOJI} **×${openCount}** —\n${bodyText}${levelUpText}\n*(Remaining: \`${CRATE_CODE}\` ${CRATE_EMOJI} **×${user.boxes}**)*`
+        )
       );
     },
   },

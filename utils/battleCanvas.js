@@ -3,7 +3,7 @@ const ANIMALS = require('../data/animals');
 const { getAnimalMeta } = require('./huntingHelper');
 
 // 2x HD Resolution (Discord ပေါ်တွင် စာလုံးမဝါးဘဲ ပြတ်သားစေရန်)
-const SCALE = 2;
+const SCALE = 1;
 
 // Rank အလိုက် Portrait ဘောင်အရောင်များ
 const RANK_COLORS = {

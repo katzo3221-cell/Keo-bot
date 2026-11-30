@@ -7,6 +7,7 @@ const {
 } = require('discord.js');
 const { User, getUser, addProfileExp, updateQuestProgress } = require('../../models/User');
 const { CRATE_CODE, CRATE_EMOJI } = require('../../data/shopItems');
+const { L, isEn } = require('../../utils/i18n');
 
 const EPHEMERAL_FLAG = MessageFlags?.Ephemeral ?? 64;
 
@@ -23,9 +24,16 @@ module.exports = [
   {
     names: ['cash', 'bal'],
     async execute(message, args, user) {
+      const bal = (user.balance || 0).toLocaleString();
+      const boxes = (user.boxes || 0).toLocaleString();
       return message.reply(
-        `💰 | **${message.author.username}**, သင့်လက်ကျန်ငွေမှာ **${(user.balance || 0).toLocaleString()} coins** ဖြစ်ပါတယ်!\n` +
-        `\`${CRATE_CODE}\` ${CRATE_EMOJI} | **×${(user.boxes || 0).toLocaleString()}**`
+        L(
+          user,
+          `💰 | **${message.author.username}**, သင့်လက်ကျန်ငွေမှာ **${bal} coins** ဖြစ်ပါတယ်!\n` +
+          `\`${CRATE_CODE}\` ${CRATE_EMOJI} | **×${boxes}**`,
+          `💰 | **${message.author.username}**, you currently have **${bal} coins**!\n` +
+          `\`${CRATE_CODE}\` ${CRATE_EMOJI} | **×${boxes}**`
+        )
       );
     },
   },
@@ -39,9 +47,15 @@ module.exports = [
 
       if (now - user.lastDaily < cooldown) {
         const remaining = cooldown - (now - user.lastDaily);
+        const hms = formatHMS(remaining);
         return message.reply(
-          `⏱️ | **${message.author.username}**, နေ့စဉ်ဆုကြေး ထုတ်ပြီးသား ဖြစ်ပါတယ်!\n` +
-          `⏱️ | နောက်တစ်ကြိမ် ထုတ်ယူနိုင်ရန်: **${formatHMS(remaining)}**`
+          L(
+            user,
+            `⏱️ | **${message.author.username}**, နေ့စဉ်ဆုကြေး ထုတ်ပြီးသား ဖြစ်ပါတယ်!\n` +
+            `⏱️ | နောက်တစ်ကြိမ် ထုတ်ယူနိုင်ရန်: **${hms}**`,
+            `⏱️ | **${message.author.username}**, you already claimed your daily reward!\n` +
+            `⏱️ | Your next daily is in: **${hms}**`
+          )
         );
       }
 
@@ -65,7 +79,7 @@ module.exports = [
       let streakBonusText = '';
       if (user.dailyStreak % 3 === 0) {
         dailyCrates += 1;
-        streakBonusText = ` *(🔥 Streak Bonus +1)*`;
+        streakBonusText = ' *(🔥 Streak Bonus +1)*';
       }
 
       user.boxes = (user.boxes || 0) + dailyCrates;
@@ -77,10 +91,17 @@ module.exports = [
 
       const maxNote = reward >= MAX_DAILY ? ' *(MAX)*' : '';
       return message.reply(
-        `💰 | **${message.author.username}**, နေ့စဉ်ဆုကြေး **${reward.toLocaleString()} coins**${maxNote} \`(+${expRes.addedExp} EXP)\` ရရှိပါပြီ!\n` +
-        `🔥 | Daily Streak: **${user.dailyStreak} ရက်**\n` +
-        `${CRATE_EMOJI} | \`${CRATE_CODE}\` **+${dailyCrates} လုံး** ရရှိပါတယ်!${streakBonusText} *(\`Kopen ${CRATE_CODE}\`)*\n` +
-        `⏱️ | နောက်တစ်ကြိမ် ထုတ်ယူနိုင်ရန်: **24H 0M 0S**${expRes.levelUpText}`
+        L(
+          user,
+          `💰 | **${message.author.username}**, နေ့စဉ်ဆုကြေး **${reward.toLocaleString()} coins**${maxNote} \`(+${expRes.addedExp} EXP)\` ရရှိပါပြီ!\n` +
+          `🔥 | Daily Streak: **${user.dailyStreak} ရက်**\n` +
+          `${CRATE_EMOJI} | \`${CRATE_CODE}\` **+${dailyCrates} လုံး** ရရှိပါတယ်!${streakBonusText} *(\`Kopen ${CRATE_CODE}\`)*\n` +
+          `⏱️ | နောက်တစ်ကြိမ် ထုတ်ယူနိုင်ရန်: **24H 0M 0S**${expRes.levelUpText}`,
+          `💰 | **${message.author.username}**, here is your daily **${reward.toLocaleString()} coins**${maxNote} \`(+${expRes.addedExp} EXP)\`!\n` +
+          `🔥 | You're on a **${user.dailyStreak} day** streak!\n` +
+          `${CRATE_EMOJI} | You received \`${CRATE_CODE}\` **+${dailyCrates}**!${streakBonusText} *(\`Kopen ${CRATE_CODE}\`)*\n` +
+          `⏱️ | Your next daily is in: **24H 0M 0S**${expRes.levelUpText}`
+        )
       );
     },
   },
@@ -95,14 +116,22 @@ module.exports = [
       if (now - user.lastWork < cooldown) {
         const remaining = cooldown - (now - user.lastWork);
         const minutes = Math.ceil(remaining / (1000 * 60));
-        return message.reply(`😓 အလုပ်လုပ်ထားတာ မောနေပါပြီ။ နောက်ထပ် **${minutes} မိနစ်** နေမှ ပြန်လုပ်နိုင်ပါမယ်။`);
+        return message.reply(
+          L(
+            user,
+            `😓 အလုပ်လုပ်ထားတာ မောနေပါပြီ။ နောက်ထပ် **${minutes} မိနစ်** နေမှ ပြန်လုပ်နိုင်ပါမယ်။`,
+            `😓 You're tired from working. Try again in **${minutes}m**.`
+          )
+        );
       }
 
       const MAX_WORK = 3000;
       const currentLevel = user.level || 1;
       const currentExp = user.exp || 0;
 
-      const jobs = ['ပီဇာပို့ခြင်း', 'ကားရေဆေးခြင်း', 'Coding ရေးပေးခြင်း', 'ကော်ဖီဖျော်ခြင်း', 'Delivery ပို့ခြင်း'];
+      const jobs = isEn(user)
+        ? ['delivering pizza', 'washing cars', 'writing code', 'making coffee', 'delivering packages']
+        : ['ပီဇာပို့ခြင်း', 'ကားရေဆေးခြင်း', 'Coding ရေးပေးခြင်း', 'ကော်ဖီဖျော်ခြင်း', 'Delivery ပို့ခြင်း'];
       const job = jobs[Math.floor(Math.random() * jobs.length)];
 
       const baseEarned = Math.floor(Math.random() * 151) + 50;
@@ -120,7 +149,11 @@ module.exports = [
 
       const maxNote = earned >= MAX_WORK ? ' *(MAX)*' : '';
       return message.reply(
-        `💼 **Profile Lv.${currentLevel}** — သင်သည် **${job}** ဖြင့် လုပ်အားခ **${earned.toLocaleString()} coins**${maxNote} နှင့် **+${expRes.addedExp} Profile EXP** ရရှိခဲ့ပါတယ်!${expRes.levelUpText}`
+        L(
+          user,
+          `💼 **Profile Lv.${currentLevel}** — သင်သည် **${job}** ဖြင့် လုပ်အားခ **${earned.toLocaleString()} coins**${maxNote} နှင့် **+${expRes.addedExp} Profile EXP** ရရှိခဲ့ပါတယ်!${expRes.levelUpText}`,
+          `💼 **Profile Lv.${currentLevel}** — You earned **${earned.toLocaleString()} coins**${maxNote} and **+${expRes.addedExp} Profile EXP** by **${job}**!${expRes.levelUpText}`
+        )
       );
     },
   },
@@ -134,34 +167,63 @@ module.exports = [
       const amount = parseInt(String(amountArg || '').replace(/,/g, ''), 10);
 
       if (!target || target.bot) {
-        return message.reply('❌ ပိုက်ဆံလွှဲပေးမယ့် သူကို Mention ခေါ်ပါ။ (ဥပမာ - `Kgive @User 100`)');
+        return message.reply(
+          L(
+            user,
+            '❌ ပိုက်ဆံလွှဲပေးမယ့် သူကို Mention ခေါ်ပါ။ (ဥပမာ - `Kgive @User 100`)',
+            '❌ Please mention a user to send coins to! (e.g. `Kgive @User 100`)'
+          )
+        );
       }
       if (target.id === message.author.id) {
-        return message.reply('❌ ကိုယ့်ကိုယ်ကိုယ် ပြန်လွှဲလို့ မရပါဘူး။');
+        return message.reply(
+          L(
+            user,
+            '❌ ကိုယ့်ကိုယ်ကိုယ် ပြန်လွှဲလို့ မရပါဘူး။',
+            '❌ You cannot send coins to yourself.'
+          )
+        );
       }
       if (isNaN(amount) || amount <= 0) {
-        return message.reply('❌ လွှဲမယ့် ပမာဏ မှန်ကန်စွာ ထည့်ပါ။');
+        return message.reply(
+          L(
+            user,
+            '❌ လွှဲမယ့် ပမာဏ မှန်ကန်စွာ ထည့်ပါ။',
+            '❌ Please enter a valid amount to transfer.'
+          )
+        );
       }
       if (amount > user.balance) {
-        return message.reply('❌ လက်ကျန်ငွေ မလုံလောက်ပါ!');
+        return message.reply(
+          L(user, '❌ လက်ကျန်ငွေ မလုံလောက်ပါ!', '❌ Insufficient balance!')
+        );
       }
 
       const confirmEmbed = new EmbedBuilder()
         .setColor('#F1C40F')
-        .setTitle('💸 ငွေလွှဲပြောင်းမှု အတည်ပြုချက် (Confirm Transfer)')
+        .setTitle(
+          L(
+            user,
+            '💸 ငွေလွှဲပြောင်းမှု အတည်ပြုချက် (Confirm Transfer)',
+            '💸 Confirm Coin Transfer'
+          )
+        )
         .setDescription(
-          `**${message.author.username}** သည် **${target.username}** ထံသို့ **${amount.toLocaleString()} coins** လွှဲပေးမှာ သေချာပါသလား?\n` +
-          `*(၃၀ စက္ကန့်အတွင်း အောက်ပါခလုတ်ကို နှိပ်၍ ရွေးချယ်ပါ)*`
+          L(
+            user,
+            `**${message.author.username}** သည် **${target.username}** ထံသို့ **${amount.toLocaleString()} coins** လွှဲပေးမှာ သေချာပါသလား?\n*(၃၀ စက္ကန့်အတွင်း အောက်ပါခလုတ်ကို နှိပ်၍ ရွေးချယ်ပါ)*`,
+            `Are you sure **${message.author.username}** wants to send **${amount.toLocaleString()} coins** to **${target.username}**?\n*(Choose within 30 seconds)*`
+          )
         );
 
       const row = new ActionRowBuilder().addComponents(
         new ButtonBuilder()
           .setCustomId('give_confirm')
-          .setLabel('✅ Confirm (အတည်ပြုမည်)')
+          .setLabel(L(user, '✅ Confirm (အတည်ပြုမည်)', '✅ Confirm'))
           .setStyle(ButtonStyle.Success),
         new ButtonBuilder()
           .setCustomId('give_reject')
-          .setLabel('❌ Reject (ပယ်ဖျက်မည်)')
+          .setLabel(L(user, '❌ Reject (ပယ်ဖျက်မည်)', '❌ Cancel'))
           .setStyle(ButtonStyle.Danger)
       );
 
@@ -173,7 +235,11 @@ module.exports = [
         try {
           if (i.user.id !== message.author.id) {
             return i.reply({
-              content: '❌ ဒါက သင့်ရဲ့ ငွေလွှဲမှု မဟုတ်ပါဘူး!',
+              content: L(
+                i.user.id,
+                '❌ ဒါက သင့်ရဲ့ ငွေလွှဲမှု မဟုတ်ပါဘူး!',
+                '❌ This transfer is not yours!'
+              ),
               flags: EPHEMERAL_FLAG,
             });
           }
@@ -184,7 +250,13 @@ module.exports = [
             collector.stop('rejected');
             const rejectEmbed = new EmbedBuilder()
               .setColor('#E74C3C')
-              .setDescription(`❌ **${message.author.username}** က **${target.username}** ထံ ငွေလွှဲခြင်းကို ပယ်ဖျက်လိုက်ပါပြီ။`);
+              .setDescription(
+                L(
+                  user,
+                  `❌ **${message.author.username}** က **${target.username}** ထံ ငွေလွှဲခြင်းကို ပယ်ဖျက်လိုက်ပါပြီ။`,
+                  `❌ **${message.author.username}** cancelled the transfer to **${target.username}**.`
+                )
+              );
             return i.update({ embeds: [rejectEmbed], components: [] });
           }
 
@@ -202,7 +274,7 @@ module.exports = [
             if (!deducted) {
               const errEmbed = new EmbedBuilder()
                 .setColor('#E74C3C')
-                .setDescription('❌ လက်ကျန်ငွေ မလုံလောက်တော့ပါ!');
+                .setDescription(L(user, '❌ လက်ကျန်ငွေ မလုံလောက်တော့ပါ!', '❌ Insufficient balance!'));
               return i.update({ embeds: [errEmbed], components: [] });
             }
 
@@ -221,12 +293,28 @@ module.exports = [
 
             const successEmbed = new EmbedBuilder()
               .setColor('#2ECC71')
-              .setDescription(`💸 **${message.author.username}** က **${target.username}** ထံသို့ **${amount.toLocaleString()} coins** လွှဲပေးလိုက်ပါပြီ!`);
+              .setDescription(
+                L(
+                  user,
+                  `💸 **${message.author.username}** က **${target.username}** ထံသို့ **${amount.toLocaleString()} coins** လွှဲပေးလိုက်ပါပြီ!`,
+                  `💸 **${message.author.username}** sent **${amount.toLocaleString()} coins** to **${target.username}**!`
+                )
+              );
             return i.update({ embeds: [successEmbed], components: [] });
           }
         } catch (err) {
           console.error('Give Collect Error:', err);
-          await promptMsg.edit({ content: '⚠️ ငွေလွှဲရာတွင် အမှားဖြစ်ပွားသွားပါတယ်။ ခဏနေမှ ထပ်စမ်းပါ။', embeds: [], components: [] }).catch(() => {});
+          await promptMsg
+            .edit({
+              content: L(
+                user,
+                '⚠️ ငွေလွှဲရာတွင် အမှားဖြစ်ပွားသွားပါတယ်။ ခဏနေမှ ထပ်စမ်းပါ။',
+                '⚠️ An error occurred during the transfer. Please try again later.'
+              ),
+              embeds: [],
+              components: [],
+            })
+            .catch(() => {});
         }
       });
 
@@ -234,7 +322,13 @@ module.exports = [
         if (reason === 'time' && !handled) {
           const timeoutEmbed = new EmbedBuilder()
             .setColor('#95A5A6')
-            .setDescription('⏳ အချိန်စေ့သွားသဖြင့် ငွေလွှဲမှု အလိုအလျောက် ပျက်ပြယ်သွားပါပြီ။');
+            .setDescription(
+              L(
+                user,
+                '⏳ အချိန်စေ့သွားသဖြင့် ငွေလွှဲမှု အလိုအလျောက် ပျက်ပြယ်သွားပါပြီ။',
+                '⏳ Transfer request expired.'
+              )
+            );
           await promptMsg.edit({ embeds: [timeoutEmbed], components: [] }).catch(() => {});
         }
       });

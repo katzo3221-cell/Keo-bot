@@ -1,5 +1,6 @@
 const mongoose = require('mongoose');
 const { getTodayMyanmarDate } = require('../utils/helpers');
+const { L, setLangCache } = require('../utils/i18n');
 
 const DAILY_PROFILE_EXP_LIMIT = 3000;
 const DAILY_BATTLE_CRATE_LIMIT = 5;
@@ -9,6 +10,7 @@ const DAILY_QUESTS_LIST = [
   {
     id: 'hunt',
     title: '🏹 အမဲ ၁၀ ကြိမ်လိုက်ပါ (Khunt)',
+    titleEn: '🏹 Hunt 10 times (Khunt)',
     target: 10,
     rewardCoins: 1500,
     rewardCrates: 1,
@@ -17,6 +19,7 @@ const DAILY_QUESTS_LIST = [
   {
     id: 'battleWin',
     title: '⚔️ တိုက်ပွဲ ၃ ပွဲ အနိုင်ရအောင်တိုက်ပါ (Kbattle)',
+    titleEn: '⚔️ Win 3 battles (Kbattle)',
     target: 3,
     rewardCoins: 2000,
     rewardCrates: 1,
@@ -25,6 +28,7 @@ const DAILY_QUESTS_LIST = [
   {
     id: 'work',
     title: '💼 အလုပ် ၂ ကြိမ်လုပ်ပါ (Kwork)',
+    titleEn: '💼 Work 2 times (Kwork)',
     target: 2,
     rewardCoins: 1000,
     rewardCrates: 0,
@@ -36,6 +40,7 @@ const DAILY_QUESTS_LIST = [
 const userSchema = new mongoose.Schema({
   userId: { type: String, required: true, unique: true },
   username: { type: String, default: 'Unknown' },
+  lang: { type: String, default: 'mm' }, // 'mm' (Myanmar) သို့မဟုတ် 'en' (English)
   balance: { type: Number, default: 200 },
   lastDaily: { type: Number, default: 0 },
   dailyStreak: { type: Number, default: 0 },
@@ -67,7 +72,7 @@ const userSchema = new mongoose.Schema({
   huntCount: { type: Number, default: 0 },
   amvLocked: { type: Boolean, default: false },
   actions: { type: Object, default: {} },
-  boxes: { type: Number, default: 0 }, // Lucky Crates (lc) အရေအတွက်
+  boxes: { type: Number, default: 0 }, // Lucky Crates (000) အရေအတွက်
 
   // Kprofile Level & EXP (Daily Limit 3,000)
   exp: { type: Number, default: 0 },
@@ -111,6 +116,7 @@ async function getUser(userId, username = 'Unknown') {
   } else if (username !== 'Unknown' && user.username !== username) {
     user.username = username;
   }
+  setLangCache(user.userId, user.lang);
   return user;
 }
 
@@ -189,9 +195,13 @@ function addProfileExp(user, amount) {
   if (leveledUp) {
     user.balance = (user.balance || 0) + totalRewardCoins;
     user.boxes = (user.boxes || 0) + totalRewardCrates;
-    levelUpText =
+    levelUpText = L(
+      user,
       `\n🎊 **PROFILE LEVEL UP!** သင်သည် **Profile Level ${user.level}** သို့ ရောက်ရှိသွားပါပြီ!\n` +
-      `🎁 Level ဆုလက်ဆောင်: **+${totalRewardCoins.toLocaleString()} coins** နှင့် **Lucky Crate (\`lc\`) +${totalRewardCrates} လုံး** ရရှိပါတယ်!`;
+      `🎁 Level ဆုလက်ဆောင်: **+${totalRewardCoins.toLocaleString()} coins** နှင့် \`000\` 🎁 **+${totalRewardCrates} လုံး** ရရှိပါတယ်!`,
+      `\n🎊 **PROFILE LEVEL UP!** You reached **Profile Level ${user.level}**!\n` +
+      `🎁 Level Reward: **+${totalRewardCoins.toLocaleString()} coins** and \`000\` 🎁 **+${totalRewardCrates}**!`
+    );
   }
 
   return {
@@ -210,7 +220,7 @@ function getBattleLevelReward(level) {
   return { coins, crates };
 }
 
-// Battle EXP ပေါင်းပေးပြီး Level တက်ပါက ဆုလက်ဆောင်ပါ ထည့်ပေးမည့် Function (Part 3 တွင် သုံးမည်)
+// Battle EXP ပေါင်းပေးပြီး Level တက်ပါက ဆုလက်ဆောင်ပါ ထည့်ပေးမည့် Function
 function addBattleExpReward(user, amount) {
   user.battleExp = (user.battleExp || 0) + amount;
   let leveledUp = false;
@@ -233,10 +243,13 @@ function addBattleExpReward(user, amount) {
   if (leveledUp) {
     user.balance = (user.balance || 0) + totalRewardCoins;
     user.boxes = (user.boxes || 0) + totalRewardCrates;
-    const crateNote = totalRewardCrates > 0 ? ` နှင့် **Lucky Crate (\`lc\`) +${totalRewardCrates} လုံး**` : '';
-    levelUpText =
-      `\n🔥 **BATTLE LEVEL UP!** **Battle Level ${user.battleLevel}** သို့ ရောက်ရှိသွားပါပြီ! ` +
-      `(ဆု: **+${totalRewardCoins.toLocaleString()} coins**${crateNote})`;
+    const crateNoteMm = totalRewardCrates > 0 ? ` နှင့် \`000\` 🎁 **+${totalRewardCrates} လုံး**` : '';
+    const crateNoteEn = totalRewardCrates > 0 ? ` & \`000\` 🎁 **+${totalRewardCrates}**` : '';
+    levelUpText = L(
+      user,
+      `\n🔥 **BATTLE LEVEL UP!** **Battle Level ${user.battleLevel}** သို့ ရောက်ရှိသွားပါပြီ! (ဆု: **+${totalRewardCoins.toLocaleString()} coins**${crateNoteMm})`,
+      `\n🔥 **BATTLE LEVEL UP!** You reached **Battle Level ${user.battleLevel}**! (Reward: **+${totalRewardCoins.toLocaleString()} coins**${crateNoteEn})`
+    );
   }
 
   return {
@@ -268,7 +281,6 @@ function tryDropBattleCrate(user, chance) {
   return { dropped: false, limitReached: false, dailyCount: user.dailyBattleCrateCount };
 }
 
-// ယခင် battle.js နှင့် တွဲဖက်အလုပ်လုပ်နိုင်ရန် ချန်ထားသော Function
 function addBattleExp(user, amount) {
   return addBattleExpReward(user, amount).leveledUp;
 }

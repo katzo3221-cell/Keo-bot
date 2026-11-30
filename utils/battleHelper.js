@@ -1,8 +1,8 @@
 const { EmbedBuilder } = require('discord.js');
 const ANIMALS = require('../data/animals');
 const { findAnimal } = require('./helpers');
+const { L, isEn } = require('./i18n');
 
-// Rank ၁၀ ဆင့်အလိုက် သီးသန့် Battle Power
 const RANK_ORDER = [
   'Common',
   'Uncommon',
@@ -43,6 +43,14 @@ function getAnimalPower(animal) {
   return RANK_POWER[getAnimalRank(animal)] || 50;
 }
 
+function formatAnimalDisplayName(animal, user) {
+  if (!isEn(user)) return animal.name;
+  const cleanId = String(animal.id || '')
+    .replace(/[_-]+/g, ' ')
+    .replace(/\b\w/g, (ch) => ch.toUpperCase());
+  return `${cleanId} (${getAnimalRank(animal)})`;
+}
+
 const ANIMALS_BY_RANK = RANK_ORDER.map((rankName) =>
   ANIMALS.filter((a) => getAnimalRank(a) === rankName)
 );
@@ -58,6 +66,7 @@ function getSoloDifficulty(battleLevel, avgRankIdx) {
   if (score < 20) {
     return {
       label: '🟢 Easy (အလွယ်)',
+      labelEn: '🟢 Easy',
       color: '#2ECC71',
       levelOffset: -1,
       powerScale: 0.85,
@@ -69,6 +78,7 @@ function getSoloDifficulty(battleLevel, avgRankIdx) {
   if (score < 40) {
     return {
       label: '🔵 Normal (ပုံမှန်)',
+      labelEn: '🔵 Normal',
       color: '#3498DB',
       levelOffset: 0,
       powerScale: 0.90,
@@ -80,6 +90,7 @@ function getSoloDifficulty(battleLevel, avgRankIdx) {
   if (score < 60) {
     return {
       label: '🟠 Hard (ခက်ခဲ)',
+      labelEn: '🟠 Hard',
       color: '#E67E22',
       levelOffset: 0,
       powerScale: 0.95,
@@ -91,6 +102,7 @@ function getSoloDifficulty(battleLevel, avgRankIdx) {
   if (score < 80) {
     return {
       label: '🔴 Extreme (အလွန်ခက်)',
+      labelEn: '🔴 Extreme',
       color: '#E74C3C',
       levelOffset: 1,
       powerScale: 0.98,
@@ -101,6 +113,7 @@ function getSoloDifficulty(battleLevel, avgRankIdx) {
   }
   return {
     label: '💀 Nightmare (ငရဲအဆင့်)',
+    labelEn: '💀 Nightmare',
     color: '#8E44AD',
     levelOffset: 2,
     powerScale: 1.00,
@@ -110,13 +123,11 @@ function getSoloDifficulty(battleLevel, avgRankIdx) {
   };
 }
 
-// ±8% Random Power Swing တွက်ချက်ခြင်း
 function applyBattleSwing(staticPower) {
   const swing = 0.92 + Math.random() * 0.16;
   return Math.max(1, Math.round(staticPower * swing));
 }
 
-// ကစားသမား၏ Battle Team နှင့် Power တွက်ချက်ခြင်း
 function getBattleStats(userObj) {
   const team = [];
 
@@ -136,12 +147,13 @@ function getBattleStats(userObj) {
 
   const bLevel = userObj.battleLevel || 1;
   const basePower = team.reduce((sum, a) => sum + getAnimalPower(a), 0);
-  const avgRankIdx = team.length > 0
-    ? team.reduce((sum, a) => sum + getAnimalRankIndex(a), 0) / team.length
-    : 0;
+  const avgRankIdx =
+    team.length > 0
+      ? team.reduce((sum, a) => sum + getAnimalRankIndex(a), 0) / team.length
+      : 0;
 
   const levelPercent = (bLevel - 1) * 3;
-  const levelBonus = Math.floor(basePower * (levelPercent / 100)) + (bLevel * 15);
+  const levelBonus = Math.floor(basePower * (levelPercent / 100)) + bLevel * 15;
   const staticPower = basePower + levelBonus;
   const totalPower = applyBattleSwing(staticPower);
 
@@ -157,7 +169,6 @@ function getBattleStats(userObj) {
   };
 }
 
-// Wild Enemy အဖွဲ့ ဖန်တီးခြင်း
 function generateWildEnemy(myStats) {
   const difficulty = getSoloDifficulty(myStats.battleLevel, myStats.avgRankIdx);
   const wildLevel = Math.max(1, myStats.battleLevel + difficulty.levelOffset);
@@ -179,7 +190,7 @@ function generateWildEnemy(myStats) {
 
   const basePower = enemyTeam.reduce((sum, a) => sum + getAnimalPower(a), 0);
   const levelPercent = (wildLevel - 1) * 3;
-  const levelBonus = Math.floor(basePower * (levelPercent / 100)) + (wildLevel * 15);
+  const levelBonus = Math.floor(basePower * (levelPercent / 100)) + wildLevel * 15;
   const staticPower = Math.round((basePower + levelBonus) * difficulty.powerScale);
   const totalPower = applyBattleSwing(staticPower);
 
@@ -200,13 +211,25 @@ async function handleTeamCommand(message, args, user) {
   if (sub === 'clear' || sub === 'reset') {
     user.battleTeam = [];
     await user.save();
-    return message.reply('✅ တိုက်ပွဲအဖွဲ့ (Battle Team) ကို ဖျက်သိမ်းလိုက်ပါပြီ! နောက်ထပ် `Kbattle` ဝင်လိုပါက `Kteam <id1> [id2] [id3]` ဖြင့် အကောင်အသစ် ပြန်ရွေးချယ်ပါ။');
+    return message.reply(
+      L(
+        user,
+        '✅ တိုက်ပွဲအဖွဲ့ (Battle Team) ကို ဖျက်သိမ်းလိုက်ပါပြီ! နောက်ထပ် `Kbattle` ဝင်လိုပါက `Kteam <id1> [id2] [id3]` ဖြင့် အကောင်အသစ် ပြန်ရွေးချယ်ပါ။',
+        '✅ Battle Team cleared! Use `Kteam <id1> [id2] [id3]` to pick a new team before entering `Kbattle`.'
+      )
+    );
   }
 
   const picks = sub === 'set' ? args.slice(1) : args;
   if (picks.length > 0) {
     if (picks.length > 3) {
-      return message.reply('❌ တိုက်ပွဲအဖွဲ့တွင် အများဆုံး **၃ ကောင်** အထိသာ ရွေးချယ်နိုင်ပါတယ်!');
+      return message.reply(
+        L(
+          user,
+          '❌ တိုက်ပွဲအဖွဲ့တွင် အများဆုံး **၃ ကောင်** အထိသာ ရွေးချယ်နိုင်ပါတယ်!',
+          '❌ You can only select up to **3 animals** for your Battle Team!'
+        )
+      );
     }
 
     const chosenAnimals = [];
@@ -215,12 +238,25 @@ async function handleTeamCommand(message, args, user) {
     for (const rawId of picks) {
       const animal = findAnimal(rawId);
       if (!animal) {
-        return message.reply(`❌ \`${rawId}\` ဆိုတဲ့ တိရစ္ဆာန် ID မတွေ့ပါဘူး! အမဲလိုက်ထားတဲ့ ID သို့မဟုတ် မြန်မာနာမည် မှန်ကန်စွာ ထည့်ပါ။`);
+        return message.reply(
+          L(
+            user,
+            `❌ \`${rawId}\` ဆိုတဲ့ တိရစ္ဆာန် ID မတွေ့ပါဘူး! အမဲလိုက်ထားတဲ့ ID သို့မဟုတ် မြန်မာနာမည် မှန်ကန်စွာ ထည့်ပါ။`,
+            `❌ Animal ID \`${rawId}\` not found! Check your IDs with \`Kzoo id\`.`
+          )
+        );
       }
       neededCounts[animal.name] = (neededCounts[animal.name] || 0) + 1;
       const owned = (user.zoo && Number(user.zoo[animal.name])) || 0;
       if (owned < neededCounts[animal.name]) {
-        return message.reply(`❌ သင့်တိရစ္ဆာန်ရုံထဲမှာ ${animal.emoji} **${animal.name}** (\`${animal.id}\`) လုံလောက်အောင် မရှိပါဘူး! (ပိုင်ဆိုင်မှု: **${owned} ကောင်**)`);
+        const displayName = formatAnimalDisplayName(animal, user);
+        return message.reply(
+          L(
+            user,
+            `❌ သင့်တိရစ္ဆာန်ရုံထဲမှာ ${animal.emoji} **${displayName}** (\`${animal.id}\`) လုံလောက်အောင် မရှိပါဘူး! (ပိုင်ဆိုင်မှု: **${owned} ကောင်**)`,
+            `❌ You don't have enough ${animal.emoji} **${displayName}** (\`${animal.id}\`) in your zoo! (Owned: **${owned}**)`
+          )
+        );
       }
       chosenAnimals.push(animal);
     }
@@ -229,41 +265,88 @@ async function handleTeamCommand(message, args, user) {
     await user.save();
 
     const teamList = chosenAnimals
-      .map((a, idx) => `${idx + 1}. ${a.emoji} **${a.name}** (\`${a.id}\`) — Battle Power: \`${getAnimalPower(a).toLocaleString()}\``)
+      .map(
+        (a, idx) =>
+          `${idx + 1}. ${a.emoji} **${formatAnimalDisplayName(a, user)}** (\`${a.id}\`) — Power: \`${getAnimalPower(a).toLocaleString()}\``
+      )
       .join('\n');
 
     return message.reply(
-      `⚔️ **တိုက်ပွဲဝင်မည့် အဖွဲ့ (Battle Team) ကို ရွေးချယ်သတ်မှတ်ပြီးပါပြီ!**\n${teamList}\n*(တိုက်ခိုက်ရန် \`Kbattle\` ကို ရိုက်ပါ)*`
+      L(
+        user,
+        `⚔️ **တိုက်ပွဲဝင်မည့် အဖွဲ့ (Battle Team) ကို ရွေးချယ်သတ်မှတ်ပြီးပါပြီ!**\n${teamList}\n*(တိုက်ခိုက်ရန် \`Kbattle\` ကို ရိုက်ပါ)*`,
+        `⚔️ **Battle Team updated!**\n${teamList}\n*(Type \`Kbattle\` to fight)*`
+      )
     );
   }
 
   const stats = getBattleStats(user);
   if (stats.team.length === 0) {
     if (!hasAnyAnimal(user)) {
-      return message.reply('❌ တိုက်ပွဲဝင်ဖို့ တိရစ္ဆာန် တစ်ကောင်မှ မရှိသေးပါဘူး! `Khunt` ရိုက်ပြီး အရင်ဖမ်းပါ။');
+      return message.reply(
+        L(
+          user,
+          '❌ တိုက်ပွဲဝင်ဖို့ တိရစ္ဆာန် တစ်ကောင်မှ မရှိသေးပါဘူး! `Khunt` ရိုက်ပြီး အရင်ဖမ်းပါ။',
+          '❌ You have no animals to battle with! Type `Khunt` to catch some first.'
+        )
+      );
     }
     return message.reply(
-      '❌ တိုက်ပွဲဝင်မယ့် အဖွဲ့ (Battle Team) မရွေးချယ်ရသေးပါဘူး!\n' +
-      '`Kteam <id1> [id2] [id3]` ရိုက်ပြီး အများဆုံး **၃ ကောင်** ကိုယ်တိုင်ရွေးချယ်ပါ။ (ဥပမာ - `Kteam lion tiger wolf`)'
+      L(
+        user,
+        '❌ တိုက်ပွဲဝင်မယ့် အဖွဲ့ (Battle Team) မရွေးချယ်ရသေးပါဘူး!\n`Kteam <id1> [id2] [id3]` ရိုက်ပြီး အများဆုံး **၃ ကောင်** ကိုယ်တိုင်ရွေးချယ်ပါ။ (ဥပမာ - `Kteam lion tiger wolf`)',
+        '❌ You have not set a Battle Team yet!\nType `Kteam <id1> [id2] [id3]` to choose up to **3 pets**. (e.g. `Kteam lion tiger wolf`)'
+      )
     );
   }
 
   const soloDiff = getSoloDifficulty(stats.battleLevel, stats.avgRankIdx);
+  const diffLabel = isEn(user) ? soloDiff.labelEn : soloDiff.label;
   const currentList = stats.team
-    .map((a, idx) => `${idx + 1}. ${a.emoji} **${a.name}** (\`${a.id}\`) — Power: \`${getAnimalPower(a).toLocaleString()}\``)
+    .map(
+      (a, idx) =>
+        `${idx + 1}. ${a.emoji} **${formatAnimalDisplayName(a, user)}** (\`${a.id}\`) — Power: \`${getAnimalPower(a).toLocaleString()}\``
+    )
     .join('\n');
 
   const teamEmbed = new EmbedBuilder()
     .setColor('#E67E22')
-    .setAuthor({ name: `${message.author.username} ၏ Battle Team (Battle Lv.${stats.battleLevel})`, iconURL: message.author.displayAvatarURL() })
-    .setDescription(`**ပုံစံ:** 🎯 ကိုယ်တိုင်ရွေးထားသော အဖွဲ့\n\n${currentList}`)
+    .setAuthor({
+      name: L(
+        user,
+        `${message.author.username} ၏ Battle Team (Battle Lv.${stats.battleLevel})`,
+        `${message.author.username}'s Battle Team (Battle Lv.${stats.battleLevel})`
+      ),
+      iconURL: message.author.displayAvatarURL(),
+    })
+    .setDescription(
+      L(
+        user,
+        `**ပုံစံ:** 🎯 ကိုယ်တိုင်ရွေးထားသော အဖွဲ့\n\n${currentList}`,
+        `**Mode:** 🎯 Custom Selected Team\n\n${currentList}`
+      )
+    )
     .addFields(
       { name: '💥 Base Power', value: `**${stats.basePower.toLocaleString()}**`, inline: true },
       { name: `🔥 Level Bonus (+${stats.levelPercent}%)`, value: `**+${stats.levelBonus.toLocaleString()}**`, inline: true },
-      { name: '⚔️ စုစုပေါင်း Power', value: `**~${stats.staticPower.toLocaleString()}** *(±8%)*`, inline: true },
-      { name: '🔥 လက်ရှိ Solo အခက်အခဲ', value: `${soloDiff.label} *(Battle Lv.${stats.battleLevel} + အကောင် Rank)*`, inline: false }
+      { name: L(user, '⚔️ စုစုပေါင်း Power', '⚔️ Total Power'), value: `**~${stats.staticPower.toLocaleString()}** *(±8%)*`, inline: true },
+      {
+        name: L(user, '🔥 လက်ရှိ Solo အခက်အခဲ', '🔥 Current Solo Difficulty'),
+        value: L(
+          user,
+          `${diffLabel} *(Battle Lv.${stats.battleLevel} + အကောင် Rank)*`,
+          `${diffLabel} *(Battle Lv.${stats.battleLevel} + Pet Rank)*`
+        ),
+        inline: false,
+      }
     )
-    .setFooter({ text: 'ပြောင်းရွေးရန်: Kteam <id1> [id2] [id3] | ပြန်ဖျက်ရန်: Kteam clear' });
+    .setFooter({
+      text: L(
+        user,
+        'ပြောင်းရွေးရန်: Kteam <id1> [id2] [id3] | ပြန်ဖျက်ရန်: Kteam clear',
+        'Change team: Kteam <id1> [id2] [id3] | Clear: Kteam clear'
+      ),
+    });
 
   return message.reply({ embeds: [teamEmbed] });
 }

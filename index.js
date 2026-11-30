@@ -6,6 +6,7 @@ const mongoose = require('mongoose');
 const { Client, GatewayIntentBits } = require('discord.js');
 const { getUser } = require('./models/User');
 const { isOwner } = require('./utils/helpers');
+const { L, setLangCache } = require('./utils/i18n');
 
 const client = new Client({
   intents: [
@@ -27,6 +28,7 @@ const FAST_COMMANDS = new Set([
   'profile', 'p', 'lvl', 'level', 'cd', 'cooldown', 'cooldowns', 'limits',
   'quest', 'quests', 'q', 'col', 'collection', 'shop', 'top', 'lb',
   'help', 'avater', 'avatar', 'av', 'pfp', 'team', 'select', 'botstats', 'stats',
+  'lang', 'language',
 ]);
 
 // commands/ နှင့် Subfolder များထဲမှ .js ဖိုင်အားလုံးကို အလိုအလျောက် ဖတ်ယူခြင်း
@@ -64,22 +66,31 @@ client.once('clientReady', () => {
 });
 
 client.on('messageCreate', async (message) => {
-  // k နောက်တွင် Space မပါဘဲ အင်္ဂလိပ်စာလုံး တိုက်ရိုက်ပါမှ Command အဖြစ် ဖတ်မည်
+  if (message.author.bot) return;
+
   const content = message.content.trim();
-if (!content.toLowerCase().startsWith('k')) return;
+  if (!content.toLowerCase().startsWith('k')) return;
 
-const withoutPrefix = content.slice(1).trim();
-if (!withoutPrefix) return;
+  const withoutPrefix = content.slice(1).trim();
+  if (!withoutPrefix) return;
 
-const args = withoutPrefix.split(/\s+/);
-const commandName = args.shift().toLowerCase();
+  const args = withoutPrefix.split(/\s+/);
+  const commandName = args.shift().toLowerCase();
 
   const commandObj = commandMap.get(commandName);
   if (!commandObj) return;
 
+  const uid = message.author.id;
+
   // တစ်ပြိုင်တည်း Command ၂ ခု ပြိုင်နှိပ်ခြင်းမှ ကာကွယ်ခြင်း
-  if (processingUsers.has(message.author.id)) {
-    return message.reply('⏳ အရင် Command ကို လုပ်ဆောင်နေဆဲဖြစ်လို့ ခဏစောင့်ပြီးမှ ပြန်ရိုက်ပါခင်ဗျာ။');
+  if (processingUsers.has(uid)) {
+    return message.reply(
+      L(
+        uid,
+        '⏳ အရင် Command ကို လုပ်ဆောင်နေဆဲဖြစ်လို့ ခဏစောင့်ပြီးမှ ပြန်ရိုက်ပါခင်ဗျာ။',
+        '⏳ Your previous command is still running. Please wait a moment.'
+      )
+    );
   }
 
   // Command အမျိုးအစားအလိုက် Cooldown စစ်ဆေးခြင်း
@@ -92,7 +103,7 @@ const commandName = args.shift().toLowerCase();
         ? 3000
         : 6000;
 
-  const cooldownKey = `${message.author.id}_${baseName}`;
+  const cooldownKey = `${uid}_${baseName}`;
 
   if (cooldowns.has(cooldownKey)) {
     const userData = cooldowns.get(cooldownKey);
@@ -103,9 +114,21 @@ const commandName = args.shift().toLowerCase();
       const timeLeft = ((expirationTime - nowTime) / 1000).toFixed(1);
 
       if (userData.spamCount === 1) {
-        return message.reply(`⏳ ဖြည်းဖြည်းရိုက်ပါခင်ဗျာ! နောက်ထပ် **${timeLeft} စက္ကန့်** စောင့်ပြီးမှ ပြန်ရိုက်ပါ။`);
+        return message.reply(
+          L(
+            uid,
+            `⏳ ဖြည်းဖြည်းရိုက်ပါခင်ဗျာ! နောက်ထပ် **${timeLeft} စက္ကန့်** စောင့်ပြီးမှ ပြန်ရိုက်ပါ။`,
+            `⏳ Slow down! Please wait **${timeLeft}s** before using this command again.`
+          )
+        );
       } else if (userData.spamCount === 2) {
-        return message.reply(`⏳ ခဏလေး စောင့်ပေးပါဦးနော် (**${timeLeft}s** ကျန်ပါသေးတယ်)။`);
+        return message.reply(
+          L(
+            uid,
+            `⏳ ခဏလေး စောင့်ပေးပါဦးနော် (**${timeLeft}s** ကျန်ပါသေးတယ်)။`,
+            `⏳ Please wait a moment (**${timeLeft}s** remaining).`
+          )
+        );
       }
       // ၃ ကြိမ်နှင့်အထက် ဆက်တိုက် Spam ပါက Channel မရှုပ်အောင် တိတ်ဆိတ်စွာ လျစ်လျူရှုမည်
       return;
@@ -116,21 +139,34 @@ const commandName = args.shift().toLowerCase();
   const timeoutId = setTimeout(() => cooldowns.delete(cooldownKey), cooldownAmount);
   cooldowns.set(cooldownKey, { timestamp: nowTime, spamCount: 0, timeoutId });
 
-  processingUsers.add(message.author.id);
+  processingUsers.add(uid);
   try {
-    const user = await getUser(message.author.id, message.author.username);
+    const user = await getUser(uid, message.author.username);
+    setLangCache(uid, user.lang);
 
     // Bot အသုံးပြုခွင့် ပိတ်ခံထားရသော User စစ်ဆေးခြင်း
-    if (user.isBanned && !isOwner(message.author.id)) {
-      return message.reply('🚫 သင်သည် Keo Bot အသုံးပြုခွင့် ပိတ်ပင်ခံထားရပါသည်။');
+    if (user.isBanned && !isOwner(uid)) {
+      return message.reply(
+        L(
+          user,
+          '🚫 သင်သည် Keo Bot အသုံးပြုခွင့် ပိတ်ပင်ခံထားရပါသည်။',
+          '🚫 You are banned from using Keo Bot.'
+        )
+      );
     }
 
     await commandObj.execute(message, args, user, commandName);
   } catch (err) {
     console.error(`Command Error (${commandName}):`, err);
-    await message.reply('⚠️ Command လုပ်ဆောင်ရာတွင် ယာယီအမှားတစ်ခု ဖြစ်ပွားသွားပါတယ်။ ခဏနေမှ ထပ်စမ်းကြည့်ပါ။').catch(() => {});
+    await message.reply(
+      L(
+        uid,
+        '⚠️ Command လုပ်ဆောင်ရာတွင် ယာယီအမှားတစ်ခု ဖြစ်ပွားသွားပါတယ်။ ခဏနေမှ ထပ်စမ်းကြည့်ပါ။',
+        '⚠️ A temporary error occurred while running that command. Please try again shortly.'
+      )
+    ).catch(() => {});
   } finally {
-    processingUsers.delete(message.author.id);
+    processingUsers.delete(uid);
   }
 });
 

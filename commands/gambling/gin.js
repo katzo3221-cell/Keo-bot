@@ -8,24 +8,37 @@ const {
 const { getUser } = require('../../models/User');
 const { isOwner } = require('../../utils/helpers');
 const { activeGambling, sleep, validateBet } = require('../../utils/gamblingState');
+const { L, isEn } = require('../../utils/i18n');
 
 // နှိပ်သူတစ်ဦးတည်းသာ မြင်ရစေမည့် Ephemeral Flag (64)
 const EPHEMERAL_FLAG = MessageFlags?.Ephemeral ?? 64;
 
 const GIN_ANIMALS = [
-  { id: 'tiger', emoji: '🐯', name: 'ကျား', aliases: ['tiger', 't', 'ကျား'] },
-  { id: 'rooster', emoji: '🐓', name: 'ကြက်', aliases: ['rooster', 'chicken', 'r', 'c', 'ကြက်'] },
-  { id: 'fish', emoji: '🐟', name: 'ငါး', aliases: ['fish', 'f', 'ငါး'] },
-  { id: 'crab', emoji: '🦀', name: 'ဂဏန်း', aliases: ['crab', 'cr', 'ဂဏန်း'] },
-  { id: 'shrimp', emoji: '🦐', name: 'ပုစွန်', aliases: ['shrimp', 'prawn', 's', 'p', 'ပုစွန်'] },
-  { id: 'gourd', emoji: '🍐', name: 'ဘူးသီး', aliases: ['gourd', 'calabash', 'g', 'b', 'ဘူးသီး'] },
+  { id: 'tiger', emoji: '🐯', name: 'ကျား', enName: 'Tiger', aliases: ['tiger', 't', 'ကျား'] },
+  { id: 'rooster', emoji: '🐓', name: 'ကြက်', enName: 'Rooster', aliases: ['rooster', 'chicken', 'r', 'c', 'ကြက်'] },
+  { id: 'fish', emoji: '🐟', name: 'ငါး', enName: 'Fish', aliases: ['fish', 'f', 'ငါး'] },
+  { id: 'crab', emoji: '🦀', name: 'ဂဏန်း', enName: 'Crab', aliases: ['crab', 'cr', 'ဂဏန်း'] },
+  { id: 'shrimp', emoji: '🦐', name: 'ပုစွန်', enName: 'Shrimp', aliases: ['shrimp', 'prawn', 's', 'p', 'ပုစွန်'] },
+  { id: 'gourd', emoji: '🍐', name: 'ဘူးသီး', enName: 'Gourd', aliases: ['gourd', 'calabash', 'g', 'b', 'ဘူးသီး'] },
 ];
 
-const GIN_RULES_TEXT =
-  'ℹ️ **ခြောက်ကောင်ဂျင် ကစားနည်း**\n' +
-  '• 🐯 ကျား • 🐓 ကြက် • 🐟 ငါး • 🦀 ဂဏန်း • 🦐 ပုစွန် • 🍐 ဘူးသီး ထဲမှ ၁ ကောင်ရွေးလောင်းပါ။\n' +
-  '• ၁ ကောင်တူ = **1x** | ၂ ကောင်တူ = **2x** | ၃ ကောင်လုံးတူ = **5x JACKPOT!**\n' +
-  '• အမြန်လောင်းရန်: `Kgin <amount> <အကောင်>` သို့မဟုတ် `Kgin <အကောင်> <amount>`';
+function getAnimalName(animal, langTarget) {
+  return isEn(langTarget) ? animal.enName : animal.name;
+}
+
+function getGinRulesText(langTarget) {
+  return L(
+    langTarget,
+    'ℹ️ **ခြောက်ကောင်ဂျင် ကစားနည်း**\n' +
+    '• 🐯 ကျား • 🐓 ကြက် • 🐟 ငါး • 🦀 ဂဏန်း • 🦐 ပုစွန် • 🍐 ဘူးသီး ထဲမှ ၁ ကောင်ရွေးလောင်းပါ။\n' +
+    '• ၁ ကောင်တူ = **1x** | ၂ ကောင်တူ = **2x** | ၃ ကောင်လုံးတူ = **5x JACKPOT!**\n' +
+    '• အမြန်လောင်းရန်: `Kgin <amount> <အကောင်>` သို့မဟုတ် `Kgin <အကောင်> <amount>`',
+    'ℹ️ **How to Play 6-Animal Gin**\n' +
+    '• Pick one animal: 🐯 Tiger • 🐓 Rooster • 🐟 Fish • 🦀 Crab • 🦐 Shrimp • 🍐 Gourd.\n' +
+    '• 1 match = **1x** | 2 matches = **2x** | 3 matches = **5x JACKPOT!**\n' +
+    '• Quick bet: `Kgin <amount> <animal>` or `Kgin <animal> <amount>`'
+  );
+}
 
 // User တစ်ဦးချင်းစီအတွက် နောက်တစ်လှည့်ကျမည့် အံစာ ၃ လုံး ကြိုသိမ်းထားခြင်း
 const nextGinQueue = new Map();
@@ -58,7 +71,7 @@ function consumeNextGinRoll(userId) {
 }
 
 // Owner ကြည့်ရန် ကြိုတင်ရလဒ်နှင့် အကောင်းဆုံးအကွက် စာသားထုတ်ပေးခြင်း
-function formatOwnerGinPeek(rolls, title) {
+function formatOwnerGinPeek(rolls, title, langTarget) {
   const [r1, r2, r3] = rolls;
   const counts = new Map();
   for (const r of rolls) {
@@ -72,12 +85,16 @@ function formatOwnerGinPeek(rolls, title) {
 
   const bestAnimals = GIN_ANIMALS.filter((a) => counts.get(a.id) === bestCount);
   const multLabel = bestCount === 3 ? '5x JACKPOT!' : `${bestCount}x`;
-  const bestText = bestAnimals.map((a) => `${a.emoji} ${a.name}`).join(' / ');
+  const bestText = bestAnimals.map((a) => `${a.emoji} ${getAnimalName(a, langTarget)}`).join(' / ');
 
   return (
     `👁️ **${title}**\n` +
-    `🎲 **[ ${r1.emoji} ${r1.name} | ${r2.emoji} ${r2.name} | ${r3.emoji} ${r3.name} ]**\n` +
-    `🏆 အကောင်းဆုံးအကွက်: **${bestText} (${multLabel})**`
+    `🎲 **[ ${r1.emoji} ${getAnimalName(r1, langTarget)} | ${r2.emoji} ${getAnimalName(r2, langTarget)} | ${r3.emoji} ${getAnimalName(r3, langTarget)} ]**\n` +
+    L(
+      langTarget,
+      `🏆 အကောင်းဆုံးအကွက်: **${bestText} (${multLabel})**`,
+      `🏆 Best pick: **${bestText} (${multLabel})**`
+    )
   );
 }
 
@@ -94,13 +111,17 @@ function attachResultInfoCollector(msg) {
       if (isOwner(btn.user.id)) {
         const nextRolls = peekNextGinRoll(btn.user.id);
         return btn.reply({
-          content: formatOwnerGinPeek(nextRolls, 'သင့်နောက်တစ်လှည့် ဂျင်ရလဒ် (Next Spin)'),
+          content: formatOwnerGinPeek(
+            nextRolls,
+            L(btn.user.id, 'သင့်နောက်တစ်လှည့် ဂျင်ရလဒ် (Next Spin)', 'Your Next Gin Spin'),
+            btn.user.id
+          ),
           flags: EPHEMERAL_FLAG,
         });
       }
 
       return btn.reply({
-        content: GIN_RULES_TEXT,
+        content: getGinRulesText(btn.user.id),
         flags: EPHEMERAL_FLAG,
       });
     } catch (err) {
@@ -114,15 +135,20 @@ function attachResultInfoCollector(msg) {
 }
 
 module.exports = [
-  // ခြောက်ကောင်ဂျင် (Kgin / Kkl / K6animal) — 1x / 2x / 5x (Winrate 42.1% | RTP 93.1%)
+  // ခြောက်ကောင်ဂျင် (Kgin / Kkl / K6animal) — 1x / 2x / 5x
   {
     names: ['gin', 'kl', '6animal'],
     async execute(message, args, user) {
       if (activeGambling.has(message.author.id)) {
-        return message.reply('🎲 သင်သည် လောင်းကစားပွဲတစ်ခု ကစားနေဆဲ ဖြစ်ပါတယ်! အရင်ပွဲ ပြီးအောင် စောင့်ပါ။');
+        return message.reply(
+          L(
+            user,
+            '🎲 သင်သည် လောင်းကစားပွဲတစ်ခု ကစားနေဆဲ ဖြစ်ပါတယ်! အရင်ပွဲ ပြီးအောင် စောင့်ပါ။',
+            '🎲 You already have an active gambling game! Finish it first.'
+          )
+        );
       }
 
-      // Kgin 1000 tiger ရော Kgin tiger 1000 ပါ နှစ်မျိုးလုံး လက်ခံခြင်း
       let betArg = args[0];
       let directAnimal = findGinAnimal(args[1]);
       if (!directAnimal && findGinAnimal(args[0])) {
@@ -130,7 +156,12 @@ module.exports = [
         betArg = args[1];
       }
 
-      const { bet, error } = validateBet(betArg, user.balance, 'ဥပမာ - `Kgin 1000` သို့မဟုတ် `Kgin 1000 tiger`');
+      const { bet, error } = validateBet(
+        betArg,
+        user.balance,
+        L(user, 'ဥပမာ - `Kgin 1000` သို့မဟုတ် `Kgin 1000 tiger`', 'e.g. `Kgin 1000` or `Kgin 1000 tiger`'),
+        user
+      );
       if (error) return message.reply(error);
 
       const runGinRoll = async (chosenAnimal, msgOrInteraction, isInteraction = false) => {
@@ -141,7 +172,7 @@ module.exports = [
 
           const freshUser = await getUser(message.author.id, message.author.username);
           if (freshUser.balance < bet) {
-            const errText = '❌ လက်ကျန်ငွေ မလုံလောက်တော့ပါ!';
+            const errText = L(user, '❌ လက်ကျန်ငွေ မလုံလောက်တော့ပါ!', '❌ Insufficient balance!');
             return isInteraction
               ? msgOrInteraction.editReply({ content: errText, embeds: [], components: [] })
               : message.reply(errText);
@@ -150,9 +181,12 @@ module.exports = [
           freshUser.balance -= bet;
           await freshUser.save();
 
-          const spinningText =
-            `🎲 **${chosenAnimal.emoji} ${chosenAnimal.name}** ကို **${bet.toLocaleString()} coins** လောင်းပြီး ခြောက်ကောင်ဂျင် ခေါက်လိုက်ပါပြီ...\n` +
-            `**[ 🔄 | 🔄 | 🔄 ]** *အံစာ ၃ လုံး လှိမ့်နေပါသည်...*`;
+          const chosenLabel = `${chosenAnimal.emoji} ${getAnimalName(chosenAnimal, user)}`;
+          const spinningText = L(
+            user,
+            `🎲 **${chosenLabel}** ကို **${bet.toLocaleString()} coins** လောင်းပြီး ခြောက်ကောင်ဂျင် ခေါက်လိုက်ပါပြီ...\n**[ 🔄 | 🔄 | 🔄 ]** *အံစာ ၃ လုံး လှိမ့်နေပါသည်...*`,
+            `🎲 Bet **${bet.toLocaleString()} coins** on **${chosenLabel}** and shook the Gin dice...\n**[ 🔄 | 🔄 | 🔄 ]** *Rolling 3 dice...*`
+          );
 
           let msg;
           if (isInteraction) {
@@ -167,7 +201,7 @@ module.exports = [
           const [r1, r2, r3] = rolls;
 
           const matches = rolls.filter((a) => a.id === chosenAnimal.id).length;
-          const board = `🎲 **[ ${r1.emoji} ${r1.name} | ${r2.emoji} ${r2.name} | ${r3.emoji} ${r3.name} ]**`;
+          const board = `🎲 **[ ${r1.emoji} ${getAnimalName(r1, user)} | ${r2.emoji} ${getAnimalName(r2, user)} | ${r3.emoji} ${getAnimalName(r3, user)} ]**`;
 
           const resultInfoRow = new ActionRowBuilder().addComponents(
             new ButtonBuilder()
@@ -177,7 +211,7 @@ module.exports = [
           );
 
           if (matches > 0) {
-            const mult = matches === 3 ? 5 : matches; // 1 ကောင်=1x | 2 ကောင်=2x | 3 ကောင်=5x
+            const mult = matches === 3 ? 5 : matches;
             const profit = bet * mult;
             const winUser = await getUser(message.author.id, message.author.username);
             winUser.balance += bet + profit;
@@ -185,9 +219,11 @@ module.exports = [
 
             const jackpotNote = matches === 3 ? ' 🔥 **(TRIPLE 5x JACKPOT!)**' : '';
             await msg.edit({
-              content:
-                `${board}\n🎉 **${chosenAnimal.emoji} ${chosenAnimal.name} ${matches} ကောင် တူသွားပါတယ်!**${jackpotNote}\n` +
-                `💰 **+${profit.toLocaleString()} coins** အနိုင်ရရှိပါတယ်!`,
+              content: L(
+                user,
+                `${board}\n🎉 **${chosenLabel} ${matches} ကောင် တူသွားပါတယ်!**${jackpotNote}\n💰 **+${profit.toLocaleString()} coins** အနိုင်ရရှိပါတယ်!`,
+                `${board}\n🎉 **${chosenLabel} matched ${matches} time(s)!**${jackpotNote}\n💰 You won **+${profit.toLocaleString()} coins**!`
+              ),
               components: [resultInfoRow],
             });
             attachResultInfoCollector(msg);
@@ -195,7 +231,11 @@ module.exports = [
           }
 
           await msg.edit({
-            content: `${board}\n💸 **${chosenAnimal.emoji} ${chosenAnimal.name}** တစ်ကောင်မှ မပါသဖြင့် **-${bet.toLocaleString()} coins** ရှုံးသွားပါတယ်။`,
+            content: L(
+              user,
+              `${board}\n💸 **${chosenLabel}** တစ်ကောင်မှ မပါသဖြင့် **-${bet.toLocaleString()} coins** ရှုံးသွားပါတယ်။`,
+              `${board}\n💸 No **${chosenLabel}** rolled! You lost **-${bet.toLocaleString()} coins**.`
+            ),
             components: [resultInfoRow],
           });
           attachResultInfoCollector(msg);
@@ -217,20 +257,35 @@ module.exports = [
       try {
         const pickEmbed = new EmbedBuilder()
           .setColor('#1ABC9C')
-          .setTitle(`🎲 ခြောက်ကောင်ဂျင် — လောင်းကြေး ${bet.toLocaleString()} coins`)
+          .setTitle(
+            L(
+              user,
+              `🎲 ခြောက်ကောင်ဂျင် — လောင်းကြေး ${bet.toLocaleString()} coins`,
+              `🎲 6-Animal Gin — Bet ${bet.toLocaleString()} coins`
+            )
+          )
           .setDescription(
-            'လောင်းမည့် အကောင်ကို အောက်ပါခလုတ်များမှ ရွေးချယ်ပါ *(၃၀ စက္ကန့်အတွင်း)*\n' +
-            '• ၁ ကောင်တူ = **1x** | ၂ ကောင်တူ = **2x** | ၃ ကောင်လုံးတူ = **5x JACKPOT!**'
+            L(
+              user,
+              'လောင်းမည့် အကောင်ကို အောက်ပါခလုတ်များမှ ရွေးချယ်ပါ *(၃၀ စက္ကန့်အတွင်း)*\n• ၁ ကောင်တူ = **1x** | ၂ ကောင်တူ = **2x** | ၃ ကောင်လုံးတူ = **5x JACKPOT!**',
+              'Choose an animal below within **30 seconds**\n• 1 match = **1x** | 2 matches = **2x** | 3 matches = **5x JACKPOT!**'
+            )
           );
 
         const row1 = new ActionRowBuilder().addComponents(
           GIN_ANIMALS.slice(0, 3).map((a) =>
-            new ButtonBuilder().setCustomId(`gin_${a.id}`).setLabel(`${a.emoji} ${a.name}`).setStyle(ButtonStyle.Secondary)
+            new ButtonBuilder()
+              .setCustomId(`gin_${a.id}`)
+              .setLabel(`${a.emoji} ${getAnimalName(a, user)}`)
+              .setStyle(ButtonStyle.Secondary)
           )
         );
         const row2 = new ActionRowBuilder().addComponents(
           GIN_ANIMALS.slice(3, 6).map((a) =>
-            new ButtonBuilder().setCustomId(`gin_${a.id}`).setLabel(`${a.emoji} ${a.name}`).setStyle(ButtonStyle.Secondary)
+            new ButtonBuilder()
+              .setCustomId(`gin_${a.id}`)
+              .setLabel(`${a.emoji} ${getAnimalName(a, user)}`)
+              .setStyle(ButtonStyle.Secondary)
           )
         );
         const row3 = new ActionRowBuilder().addComponents(
@@ -242,25 +297,36 @@ module.exports = [
 
         collector.on('collect', async (i) => {
           try {
-            // ℹ️ ခလုတ် — Owner နှိပ်လျှင် အခုလှည့်မည့် အံစာ ၃ လုံးကို ကြိုပြမည်
             if (i.customId === 'gin_info') {
               if (isOwner(i.user.id)) {
                 const upcoming = peekNextGinRoll(message.author.id);
                 return i.reply({
-                  content: formatOwnerGinPeek(upcoming, `${message.author.username} ၏ လက်ရှိလှည့်မည့် ဂျင်ရလဒ်`),
+                  content: formatOwnerGinPeek(
+                    upcoming,
+                    L(
+                      i.user.id,
+                      `${message.author.username} ၏ လက်ရှိလှည့်မည့် ဂျင်ရလဒ်`,
+                      `${message.author.username}'s Upcoming Gin Roll`
+                    ),
+                    i.user.id
+                  ),
                   flags: EPHEMERAL_FLAG,
                 });
               }
 
               return i.reply({
-                content: GIN_RULES_TEXT,
+                content: getGinRulesText(i.user.id),
                 flags: EPHEMERAL_FLAG,
               });
             }
 
             if (i.user.id !== message.author.id) {
               return i.reply({
-                content: '❌ ဒါက သင့်ရဲ့ ခြောက်ကောင်ဂျင်ပွဲ မဟုတ်ပါဘူး!',
+                content: L(
+                  i.user.id,
+                  '❌ ဒါက သင့်ရဲ့ ခြောက်ကောင်ဂျင်ပွဲ မဟုတ်ပါဘူး!',
+                  '❌ This is not your Gin game!'
+                ),
                 flags: EPHEMERAL_FLAG,
               });
             }
@@ -289,7 +355,15 @@ module.exports = [
           }
           if (reason === 'time') {
             await pickMsg
-              .edit({ content: '⏳ အချိန်စေ့သွားသဖြင့် ခြောက်ကောင်ဂျင်ပွဲ ပျက်ပြယ်သွားပါပြီ။', embeds: [], components: [] })
+              .edit({
+                content: L(
+                  user,
+                  '⏳ အချိန်စေ့သွားသဖြင့် ခြောက်ကောင်ဂျင်ပွဲ ပျက်ပြယ်သွားပါပြီ။',
+                  '⏳ Timed out! 6-Animal Gin game cancelled.'
+                ),
+                embeds: [],
+                components: [],
+              })
               .catch(() => {});
           }
         });

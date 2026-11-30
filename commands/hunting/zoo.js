@@ -14,10 +14,10 @@ const {
   syncZooStats,
   syncBattleTeam,
 } = require('../../utils/huntingHelper');
+const { L } = require('../../utils/i18n');
 
 const EPHEMERAL_FLAG = MessageFlags?.Ephemeral ?? 64;
 
-// jzoo စတိုင် Rank အတိုကောက် Tag များ
 const ZOO_RANK_CODES = {
   Common: 'C',
   Uncommon: 'U',
@@ -31,7 +31,6 @@ const ZOO_RANK_CODES = {
   Celestial: 'CL',
 };
 
-// Rank နာမည်အပြည့်၊ Space ခြား နှင့် အတိုကောက်အားလုံးကို ခွဲခြားသိရှိရန်
 const RANK_ALIASES = {
   c: '(Common)',
   com: '(Common)',
@@ -90,7 +89,7 @@ function resolveRankTag(rawArgs) {
 }
 
 module.exports = [
-  // ၁။ တိရစ္ဆာန်ရုံ ကြည့်ခြင်း (Kzoo / Kz / Kzoo id / Kzooid) — jzoo Style
+  // ၁။ တိရစ္ဆာန်ရုံ ကြည့်ခြင်း (Kzoo / Kz / Kzoo id / Kzooid)
   {
     names: ['zoo', 'z', 'zooid'],
     async execute(message, args, user, commandName) {
@@ -98,7 +97,13 @@ module.exports = [
       const hasAnimals = ANIMALS.some((a) => (Number(zooData[a.name]) || 0) > 0);
 
       if (!hasAnimals) {
-        return message.reply('🌿 သင့်တိရစ္ဆာန်ရုံထဲမှာ ဘာမှ မရှိသေးပါဘူး။ `Kh` ရိုက်ပြီး ဖမ်းကြည့်ပါ!');
+        return message.reply(
+          L(
+            user,
+            '🌿 သင့်တိရစ္ဆာန်ရုံထဲမှာ ဘာမှ မရှိသေးပါဘူး။ `Kh` ရိုက်ပြီး ဖမ်းကြည့်ပါ!',
+            '🌿 Your zoo is empty! Type `Kh` to start hunting!'
+          )
+        );
       }
 
       let showIds = commandName === 'zooid' || ['id', 'ids', 'list'].includes(args[0]?.toLowerCase());
@@ -110,7 +115,6 @@ module.exports = [
         const rankTotals = {};
         const rankLines = [];
 
-        // Rank အလိုက် စုစုပေါင်းအကောင်ရေနှင့် တန်ဖိုး တွက်ချက်ခြင်း
         for (const rankInfo of RANKS) {
           const rankTag = `(${rankInfo.name})`;
           const rankCode = ZOO_RANK_CODES[rankInfo.name] || rankInfo.name;
@@ -152,7 +156,6 @@ module.exports = [
           }
         }
 
-        // jzoo စတိုင် အောက်ခြေ Rank Summary Box (CL မှ C အထိ)
         const summaryText = [...RANKS]
           .reverse()
           .map((r) => {
@@ -203,7 +206,11 @@ module.exports = [
         const buttons = [
           new ButtonBuilder()
             .setCustomId('zoo_toggle_id')
-            .setLabel(showIds ? '🐾 အကျဉ်းကြည့်ရန်' : '🆔 ID များကြည့်ရန်')
+            .setLabel(
+              showIds
+                ? L(user, '🐾 အကျဉ်းကြည့်ရန်', '🐾 Compact View')
+                : L(user, '🆔 ID များကြည့်ရန်', '🆔 Show IDs')
+            )
             .setStyle(showIds ? ButtonStyle.Secondary : ButtonStyle.Primary),
         ];
 
@@ -211,12 +218,12 @@ module.exports = [
           buttons.push(
             new ButtonBuilder()
               .setCustomId('zoo_prev')
-              .setLabel('◀️ ရှေ့')
+              .setLabel(L(user, '◀️ ရှေ့', '◀️ Prev'))
               .setStyle(ButtonStyle.Secondary)
               .setDisabled(page === 0),
             new ButtonBuilder()
               .setCustomId('zoo_next')
-              .setLabel('နောက် ▶️')
+              .setLabel(L(user, 'နောက် ▶️', 'Next ▶️'))
               .setStyle(ButtonStyle.Secondary)
               .setDisabled(page === totalPages - 1)
           );
@@ -238,7 +245,11 @@ module.exports = [
         try {
           if (i.user.id !== message.author.id) {
             return i.reply({
-              content: '❌ ဒါက သင့်ရဲ့ တိရစ္ဆာန်ရုံ မဟုတ်ပါဘူး!',
+              content: L(
+                i.user.id,
+                '❌ ဒါက သင့်ရဲ့ တိရစ္ဆာန်ရုံ မဟုတ်ပါဘူး!',
+                '❌ This is not your zoo!'
+              ),
               flags: EPHEMERAL_FLAG,
             });
           }
@@ -277,10 +288,11 @@ module.exports = [
         .filter(([, count]) => count > 0);
 
       if (entries.length === 0) {
-        return message.reply('❌ ရောင်းစရာ တိရစ္ဆာန် တစ်ကောင်မှ မရှိပါဘူး။');
+        return message.reply(
+          L(user, '❌ ရောင်းစရာ တိရစ္ဆာန် တစ်ကောင်မှ မရှိပါဘူး။', '❌ You have no animals to sell.')
+        );
       }
 
-      // မရောင်းခင် Pokédex Collection ထဲ အရင်သိမ်းထားခြင်း
       syncCollection(user);
 
       const firstArg = args[0]?.toLowerCase();
@@ -324,8 +336,11 @@ module.exports = [
 
         if (soldTotal === 0) {
           return message.reply(
-            '🛡️ ရောင်းစရာ တိရစ္ဆာန် မရှိပါဘူး! လက်ကျန်အကောင်အားလုံးက **Battle Team** ထဲမှာ တပ်ဆင်ထားတဲ့ အကောင်တွေ ဖြစ်နေပါတယ်။\n' +
-            '*(အဲဒီအကောင်တွေကိုပါ ရောင်းချင်ရင် `Kteam clear` အရင်ရိုက်ပါ)*'
+            L(
+              user,
+              '🛡️ ရောင်းစရာ တိရစ္ဆာန် မရှိပါဘူး! လက်ကျန်အကောင်အားလုံးက **Battle Team** ထဲမှာ တပ်ဆင်ထားတဲ့ အကောင်တွေ ဖြစ်နေပါတယ်။\n*(အဲဒီအကောင်တွေကိုပါ ရောင်းချင်ရင် `Kteam clear` အရင်ရိုက်ပါ)*',
+              '🛡️ Nothing to sell! All remaining animals are protected in your **Battle Team**.\n*(Use `Kteam clear` first if you want to sell them)*'
+            )
           );
         }
 
@@ -337,18 +352,29 @@ module.exports = [
         await user.save();
 
         const keepNote = keptTotal > 0
-          ? `\n🛡️ *(Battle Team ထဲမှ အကောင် **${keptTotal} ကောင်** ကို မရောင်းဘဲ ချန်ထားပေးထားပါသည်)*`
+          ? L(
+              user,
+              `\n🛡️ *(Battle Team ထဲမှ အကောင် **${keptTotal} ကောင်** ကို မရောင်းဘဲ ချန်ထားပေးထားပါသည်)*`,
+              `\n🛡️ *(Protected **${keptTotal}** Battle Team pet(s) from being sold)*`
+            )
           : '';
 
         return message.reply(
-          `💵 တိရစ္ဆာန် စုစုပေါင်း **${soldTotal.toLocaleString()} ကောင်** ကို ရောင်းချလိုက်ရာ **+${totalEarned.toLocaleString()} coins** ရရှိပါပြီ!${keepNote}`
+          L(
+            user,
+            `💵 တိရစ္ဆာန် စုစုပေါင်း **${soldTotal.toLocaleString()} ကောင်** ကို ရောင်းချလိုက်ရာ **+${totalEarned.toLocaleString()} coins** ရရှိပါပြီ!${keepNote}`,
+            `💵 Sold **${soldTotal.toLocaleString()}** animal(s) for **+${totalEarned.toLocaleString()} coins**!${keepNote}`
+          )
         );
       }
 
       if (!firstArg) {
         return message.reply(
-          '❌ ရောင်းမယ့် အကောင် ID၊ Rank သို့မဟုတ် `all` ထည့်ပေးပါ!\n' +
-          'ဥပမာ - `Ksell ant` | `Ksell rabbit 3` | `Ksell common` | `Ksell super rare` | `Ksell all`'
+          L(
+            user,
+            '❌ ရောင်းမယ့် အကောင် ID၊ Rank သို့မဟုတ် `all` ထည့်ပေးပါ!\nဥပမာ - `Ksell ant` | `Ksell rabbit 3` | `Ksell common` | `Ksell super rare` | `Ksell all`',
+            '❌ Specify an animal ID, rank, or `all`!\nExample: `Ksell ant` | `Ksell rabbit 3` | `Ksell common` | `Ksell super rare` | `Ksell all`'
+          )
         );
       }
 
@@ -394,11 +420,20 @@ module.exports = [
         if (soldTotal === 0) {
           if (keptTotal > 0) {
             return message.reply(
-              `🛡️ ရောင်းစရာ **${matchedRankTag}** အကောင် မရှိပါဘူး! လက်ကျန် **${keptTotal} ကောင်** လုံးက **Battle Team** ထဲမှာ တပ်ဆင်ထားပါတယ်။\n` +
-              '*(အဲဒီအကောင်တွေကိုပါ ရောင်းချင်ရင် `Kteam clear` အရင်ရိုက်ပါ)*'
+              L(
+                user,
+                `🛡️ ရောင်းစရာ **${matchedRankTag}** အကောင် မရှိပါဘူး! လက်ကျန် **${keptTotal} ကောင်** လုံးက **Battle Team** ထဲမှာ တပ်ဆင်ထားပါတယ်။\n*(အဲဒီအကောင်တွေကိုပါ ရောင်းချင်ရင် \`Kteam clear\` အရင်ရိုက်ပါ)*`,
+                `🛡️ No **${matchedRankTag}** animals to sell! All **${keptTotal}** remaining are in your **Battle Team**.\n*(Use \`Kteam clear\` first to sell them)*`
+              )
             );
           }
-          return message.reply(`❌ သင့်တိရစ္ဆာန်ရုံထဲမှာ **${matchedRankTag}** အကောင် မရှိပါဘူး။`);
+          return message.reply(
+            L(
+              user,
+              `❌ သင့်တိရစ္ဆာန်ရုံထဲမှာ **${matchedRankTag}** အကောင် မရှိပါဘူး။`,
+              `❌ You don't have any **${matchedRankTag}** animals in your zoo.`
+            )
+          );
         }
 
         syncBattleTeam(user);
@@ -408,23 +443,43 @@ module.exports = [
         await user.save();
 
         const keepNote = keptTotal > 0
-          ? `\n🛡️ *(Battle Team ထဲမှ **${matchedRankTag}** အကောင် **${keptTotal} ကောင်** ကို မရောင်းဘဲ ချန်ထားပေးထားပါသည်)*`
+          ? L(
+              user,
+              `\n🛡️ *(Battle Team ထဲမှ **${matchedRankTag}** အကောင် **${keptTotal} ကောင်** ကို မရောင်းဘဲ ချန်ထားပေးထားပါသည်)*`,
+              `\n🛡️ *(Protected **${keptTotal}** **${matchedRankTag}** Battle Team pet(s))*`
+            )
           : '';
 
         return message.reply(
-          `💵 **${matchedRankTag}** တိရစ္ဆာန် စုစုပေါင်း **${soldTotal.toLocaleString()} ကောင်** ကို ရောင်းချလိုက်ရာ **+${rankEarned.toLocaleString()} coins** ရရှိပါပြီ!${keepNote}`
+          L(
+            user,
+            `💵 **${matchedRankTag}** တိရစ္ဆာန် စုစုပေါင်း **${soldTotal.toLocaleString()} ကောင်** ကို ရောင်းချလိုက်ရာ **+${rankEarned.toLocaleString()} coins** ရရှိပါပြီ!${keepNote}`,
+            `💵 Sold **${soldTotal.toLocaleString()}** **${matchedRankTag}** animal(s) for **+${rankEarned.toLocaleString()} coins**!${keepNote}`
+          )
         );
       }
 
       const targetAnimal = findAnimal(firstArg);
       if (!targetAnimal) {
-        return message.reply(`❌ \`${args.join(' ')}\` ဆိုတဲ့ တိရစ္ဆာန် ID သို့မဟုတ် Rank နာမည် မတွေ့ပါဘူး!`);
+        return message.reply(
+          L(
+            user,
+            `❌ \`${args.join(' ')}\` ဆိုတဲ့ တိရစ္ဆာန် ID သို့မဟုတ် Rank နာမည် မတွေ့ပါဘူး!`,
+            `❌ Animal ID or rank \`${args.join(' ')}\` not found!`
+          )
+        );
       }
 
       const ownedCount = Number(user.zoo && user.zoo[targetAnimal.name]) || 0;
       if (ownedCount <= 0) {
         const meta = getAnimalMeta(targetAnimal);
-        return message.reply(`❌ သင့်တိရစ္ဆာန်ရုံထဲမှာ ${meta.rankEmoji} ${targetAnimal.emoji} (\`${targetAnimal.id}\`) မရှိပါဘူး။`);
+        return message.reply(
+          L(
+            user,
+            `❌ သင့်တိရစ္ဆာန်ရုံထဲမှာ ${meta.rankEmoji} ${targetAnimal.emoji} (\`${targetAnimal.id}\`) မရှိပါဘူး။`,
+            `❌ You don't have ${meta.rankEmoji} ${targetAnimal.emoji} (\`${targetAnimal.id}\`) in your zoo.`
+          )
+        );
       }
 
       const qtyArg = args[1]?.toLowerCase();
@@ -435,11 +490,23 @@ module.exports = [
       } else if (qtyArg !== undefined) {
         sellCount = parseInt(qtyArg, 10);
         if (isNaN(sellCount) || sellCount <= 0) {
-          return message.reply('❌ ရောင်းမယ့် အရေအတွက် မှန်ကန်စွာ ထည့်ပါ! (ဥပမာ - `Ksell rabbit 2` သို့မဟုတ် `Ksell rabbit all`)');
+          return message.reply(
+            L(
+              user,
+              '❌ ရောင်းမယ့် အရေအတွက် မှန်ကန်စွာ ထည့်ပါ! (ဥပမာ - `Ksell rabbit 2` သို့မဟုတ် `Ksell rabbit all`)',
+              '❌ Enter a valid quantity! (e.g. `Ksell rabbit 2` or `Ksell rabbit all`)'
+            )
+          );
         }
         if (sellCount > ownedCount) {
           const meta = getAnimalMeta(targetAnimal);
-          return message.reply(`❌ သင့်မှာ ${meta.rankEmoji} ${targetAnimal.emoji} စုစုပေါင်း **${ownedCount} ကောင်** ပဲ ရှိပါတယ်။`);
+          return message.reply(
+            L(
+              user,
+              `❌ သင့်မှာ ${meta.rankEmoji} ${targetAnimal.emoji} စုစုပေါင်း **${ownedCount} ကောင်** ပဲ ရှိပါတယ်။`,
+              `❌ You only have **${ownedCount}** ${meta.rankEmoji} ${targetAnimal.emoji}.`
+            )
+          );
         }
       }
 
@@ -458,7 +525,11 @@ module.exports = [
 
       const meta = getAnimalMeta(targetAnimal);
       return message.reply(
-        `💵 ${meta.rankEmoji} ${targetAnimal.emoji} (\`${targetAnimal.id}\`) × \`${sellCount}\` ကို ရောင်းချလိုက်ရာ **+${earned.toLocaleString()} coins** ရရှိပါပြီ!`
+        L(
+          user,
+          `💵 ${meta.rankEmoji} ${targetAnimal.emoji} (\`${targetAnimal.id}\`) × \`${sellCount}\` ကို ရောင်းချလိုက်ရာ **+${earned.toLocaleString()} coins** ရရှိပါပြီ!`,
+          `💵 Sold ${meta.rankEmoji} ${targetAnimal.emoji} (\`${targetAnimal.id}\`) × \`${sellCount}\` for **+${earned.toLocaleString()} coins**!`
+        )
       );
     },
   },

@@ -4,6 +4,7 @@ const {
   ButtonBuilder,
   ButtonStyle,
   AttachmentBuilder,
+  MessageFlags,
 } = require('discord.js');
 const {
   getUser,
@@ -24,23 +25,31 @@ const {
   pickArenaAndEnemy,
 } = require('../../utils/battleEngine');
 const { renderBattleCard } = require('../../utils/battleCanvas');
+const { CRATE_CODE, CRATE_EMOJI } = require('../../data/shopItems');
+const { L, isEn } = require('../../utils/i18n');
 
+const EPHEMERAL_FLAG = MessageFlags?.Ephemeral ?? 64;
 const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
-function formatPvpLevelUp(username, userObj, expRes) {
+function formatPvpLevelUp(langTarget, username, userObj, expRes) {
   if (!expRes.leveledUp) return '';
-  const crateNote = expRes.rewardCrates > 0 ? ` နှင့် **Lucky Crate (\`lc\`) +${expRes.rewardCrates} လုံး**` : '';
+  const crateNote =
+    expRes.rewardCrates > 0
+      ? L(
+          langTarget,
+          ` နှင့် \`${CRATE_CODE}\` ${CRATE_EMOJI} **+${expRes.rewardCrates} လုံး**`,
+          ` & \`${CRATE_CODE}\` ${CRATE_EMOJI} **+${expRes.rewardCrates}**`
+        )
+      : '';
   return `\n🔥 **BATTLE LEVEL UP!** **${username}** ➔ **Battle Lv.${userObj.battleLevel}** (+${expRes.rewardCoins.toLocaleString()} coins${crateNote})`;
 }
 
-// OwO စတိုင် အကောင်နာမည်မပါဘဲ Emoji + Class အကျဉ်းသာ ပြသခြင်း
 function formatCompactRoster(units, level) {
   return units
     .map((u) => `\`Lv.${level}\` ${u.rankEmoji}${u.emoji} — ${u.cls.icon} *${u.cls.title}*`)
     .join('\n');
 }
 
-// Canvas Battle Card ပါဝင်သော Embed တည်ဆောက်ခြင်း
 function buildCardEmbed({
   color,
   authorName,
@@ -81,11 +90,20 @@ module.exports = [
       const myStats = getBattleStats(user);
       if (myStats.team.length === 0) {
         if (!hasAnyAnimal(user)) {
-          return message.reply('❌ တိုက်ပွဲဝင်ဖို့ တိရစ္ဆာန် တစ်ကောင်မှ မရှိသေးပါဘူး! `Khunt` ရိုက်ပြီး အရင်ဖမ်းပါ။');
+          return message.reply(
+            L(
+              user,
+              '❌ တိုက်ပွဲဝင်ဖို့ တိရစ္ဆာန် တစ်ကောင်မှ မရှိသေးပါဘူး! `Khunt` ရိုက်ပြီး အရင်ဖမ်းပါ။',
+              '❌ You have no animals to battle with! Type `Khunt` to catch some first.'
+            )
+          );
         }
         return message.reply(
-          '❌ တိုက်ပွဲဝင်ဖို့ **Battle Team** မရွေးချယ်ရသေးပါဘူး!\n' +
-          'အရင်ဆုံး `Kteam <id1> [id2] [id3]` ရိုက်ပြီး တိုက်ပွဲဝင်မယ့် အကောင်တွေကို ကိုယ်တိုင်ရွေးချယ်ပါ။'
+          L(
+            user,
+            '❌ တိုက်ပွဲဝင်ဖို့ **Battle Team** မရွေးချယ်ရသေးပါဘူး!\nအရင်ဆုံး `Kteam <id1> [id2] [id3]` ရိုက်ပြီး တိုက်ပွဲဝင်မယ့် အကောင်တွေကို ကိုယ်တိုင်ရွေးချယ်ပါ။',
+            '❌ You have not set a **Battle Team** yet!\nUse `Kteam <id1> [id2] [id3]` to choose your battle pets first.'
+          )
         );
       }
 
@@ -94,16 +112,26 @@ module.exports = [
       // ================= PvP CANVAS BATTLE =================
       if (opponentMention) {
         if (opponentMention.bot) {
-          return message.reply('❌ Bot များကို စိန်ခေါ်၍ မရပါ။');
+          return message.reply(
+            L(user, '❌ Bot များကို စိန်ခေါ်၍ မရပါ။', '❌ You cannot challenge bots.')
+          );
         }
         if (opponentMention.id === message.author.id) {
-          return message.reply('❌ ကိုယ့်ကိုယ်ကိုယ် ပြန်စိန်ခေါ်၍ မရပါ။');
+          return message.reply(
+            L(user, '❌ ကိုယ့်ကိုယ်ကိုယ် ပြန်စိန်ခေါ်၍ မရပါ။', '❌ You cannot challenge yourself.')
+          );
         }
 
         const oppUser = await getUser(opponentMention.id, opponentMention.username);
         const oppStats = getBattleStats(oppUser);
         if (oppStats.team.length === 0) {
-          return message.reply(`❌ **${opponentMention.username}** သည် Battle Team မရွေးချယ်ရသေးပါ။ (\`Kteam <id1> [id2] [id3]\` ဖြင့် အရင်ရွေးချယ်ရပါမည်)`);
+          return message.reply(
+            L(
+              user,
+              `❌ **${opponentMention.username}** သည် Battle Team မရွေးချယ်ရသေးပါ။ (\`Kteam <id1> [id2] [id3]\` ဖြင့် အရင်ရွေးချယ်ရပါမည်)`,
+              `❌ **${opponentMention.username}** has not set a Battle Team yet. (They need \`Kteam <id1> [id2] [id3]\`)`
+            )
+          );
         }
 
         const previewMyUnits = buildBattleUnits(myStats.team, myStats.battleLevel, 1.0);
@@ -113,8 +141,11 @@ module.exports = [
           .setColor('#9B59B6')
           .setTitle(`⚔️ PvP Arena: ${message.author.username} VS ${opponentMention.username}`)
           .setDescription(
-            `**${message.author.username}** က **${opponentMention.username}** ကို တိုက်ပွဲစိန်ခေါ်လိုက်ပါပြီ!\n` +
-            `<@${opponentMention.id}> အနေဖြင့် **၃၀ စက္ကန့်အတွင်း** ရွေးချယ်ပါ —`
+            L(
+              user,
+              `**${message.author.username}** က **${opponentMention.username}** ကို တိုက်ပွဲစိန်ခေါ်လိုက်ပါပြီ!\n<@${opponentMention.id}> အနေဖြင့် **၃၀ စက္ကန့်အတွင်း** ရွေးချယ်ပါ —`,
+              `**${message.author.username}** challenged **${opponentMention.username}** to a battle!\n<@${opponentMention.id}>, choose within **30 seconds** —`
+            )
           )
           .addFields(
             { name: `🛡️ ${message.author.username} (Lv.${myStats.battleLevel})`, value: formatCompactRoster(previewMyUnits, myStats.battleLevel), inline: true },
@@ -122,8 +153,14 @@ module.exports = [
           );
 
         const row = new ActionRowBuilder().addComponents(
-          new ButtonBuilder().setCustomId('pvp_accept').setLabel('⚔️ Accept (လက်ခံမည်)').setStyle(ButtonStyle.Success),
-          new ButtonBuilder().setCustomId('pvp_reject').setLabel('🏳️ Reject (ငြင်းပယ်မည်)').setStyle(ButtonStyle.Danger)
+          new ButtonBuilder()
+            .setCustomId('pvp_accept')
+            .setLabel(L(user, '⚔️ Accept (လက်ခံမည်)', '⚔️ Accept'))
+            .setStyle(ButtonStyle.Success),
+          new ButtonBuilder()
+            .setCustomId('pvp_reject')
+            .setLabel(L(user, '🏳️ Reject (ငြင်းပယ်မည်)', '🏳️ Reject'))
+            .setStyle(ButtonStyle.Danger)
         );
 
         const challengeMsg = await message.reply({
@@ -137,34 +174,85 @@ module.exports = [
 
         collector.on('collect', async (i) => {
           try {
-            if (i.user.id !== opponentMention.id) {
-              return i.reply({ content: '❌ ဒီစိန်ခေါ်မှုက သင့်ကို ခေါ်ထားတာ မဟုတ်ပါဘူး!', ephemeral: true });
+            if (handled) {
+              return i.deferUpdate().catch(() => {});
             }
-            if (handled) return;
-            handled = true;
 
             if (i.customId === 'pvp_reject') {
+              if (i.user.id !== opponentMention.id && i.user.id !== message.author.id) {
+                return i.reply({
+                  content: L(
+                    i.user.id,
+                    '❌ ဒီစိန်ခေါ်မှုက သင့်အတွက် မဟုတ်ပါဘူး!',
+                    '❌ This challenge is not for you!'
+                  ),
+                  flags: EPHEMERAL_FLAG,
+                });
+              }
+
+              handled = true;
               collector.stop('rejected');
+              const isSelfCancel = i.user.id === message.author.id;
               const rejectEmbed = new EmbedBuilder()
                 .setColor('#E74C3C')
-                .setTitle('🏳️ စိန်ခေါ်မှုကို ငြင်းပယ်လိုက်ပါပြီ')
-                .setDescription(`**${opponentMention.username}** က **${message.author.username}** ၏ PvP တိုက်ပွဲစိန်ခေါ်မှုကို ငြင်းပယ်လိုက်ပါပြီ။`);
-              return i.update({ content: '', embeds: [rejectEmbed], components: [] });
+                .setTitle(
+                  isSelfCancel
+                    ? L(user, '🏳️ စိန်ခေါ်မှုကို ပယ်ဖျက်လိုက်ပါပြီ', '🏳️ Challenge Cancelled')
+                    : L(user, '🏳️ စိန်ခေါ်မှုကို ငြင်းပယ်လိုက်ပါပြီ', '🏳️ Challenge Declined')
+                )
+                .setDescription(
+                  isSelfCancel
+                    ? L(
+                        user,
+                        `**${message.author.username}** က PvP တိုက်ပွဲစိန်ခေါ်မှုကို ပြန်လည်ပယ်ဖျက်လိုက်ပါပြီ။`,
+                        `**${message.author.username}** cancelled the PvP battle challenge.`
+                      )
+                    : L(
+                        user,
+                        `**${opponentMention.username}** က **${message.author.username}** ၏ PvP တိုက်ပွဲစိန်ခေါ်မှုကို ငြင်းပယ်လိုက်ပါပြီ။`,
+                        `**${opponentMention.username}** declined **${message.author.username}**'s PvP battle challenge.`
+                      )
+                );
+              return i
+                .update({ content: '', embeds: [rejectEmbed], components: [] })
+                .catch(() => challengeMsg.edit({ content: '', embeds: [rejectEmbed], components: [] }).catch(() => {}));
+            }
+
+            if (i.user.id !== opponentMention.id) {
+              return i.reply({
+                content: L(
+                  i.user.id,
+                  '❌ ဒီစိန်ခေါ်မှုက သင့်ကို ခေါ်ထားတာ မဟုတ်ပါဘူး!',
+                  '❌ This challenge was not sent to you!'
+                ),
+                flags: EPHEMERAL_FLAG,
+              });
             }
 
             if (i.customId === 'pvp_accept') {
+              handled = true;
               collector.stop('accepted');
 
-              const freshUser = await getUser(message.author.id, message.author.username);
-              const freshOppUser = await getUser(opponentMention.id, opponentMention.username);
+              await i.deferUpdate();
+
+              const [freshUser, freshOppUser] = await Promise.all([
+                getUser(message.author.id, message.author.username),
+                getUser(opponentMention.id, opponentMention.username),
+              ]);
               const freshMyStats = getBattleStats(freshUser);
               const freshOppStats = getBattleStats(freshOppUser);
 
               if (freshMyStats.team.length === 0 || freshOppStats.team.length === 0) {
                 const errEmbed = new EmbedBuilder()
                   .setColor('#E74C3C')
-                  .setDescription('❌ ကစားသမားတစ်ဦးတွင် Battle Team မရှိတော့သဖြင့် တိုက်ပွဲပျက်ပြယ်သွားပါပြီ။');
-                return i.update({ content: '', embeds: [errEmbed], components: [] });
+                  .setDescription(
+                    L(
+                      user,
+                      '❌ ကစားသမားတစ်ဦးတွင် Battle Team မရှိတော့သဖြင့် တိုက်ပွဲပျက်ပြယ်သွားပါပြီ။',
+                      '❌ Battle cancelled because one player no longer has a Battle Team.'
+                    )
+                  );
+                return i.editReply({ content: '', embeds: [errEmbed], components: [] });
               }
 
               const { arena } = pickArenaAndEnemy();
@@ -184,30 +272,44 @@ module.exports = [
                 const loseExpRes = addBattleExpReward(freshOppUser, 10);
                 const crateRes = tryDropBattleCrate(freshUser, 0.20);
 
-                await freshUser.save();
-                await freshOppUser.save();
+                await Promise.all([freshUser.save(), freshOppUser.save()]);
 
                 if (crateRes.dropped) {
-                  bonusText += `\n🎁 **${message.author.username}** သည် Lucky Crate +1 ရရှိပါတယ်! (${crateRes.dailyCount}/${DAILY_BATTLE_CRATE_LIMIT})`;
+                  bonusText += L(
+                    user,
+                    `\n${CRATE_EMOJI} **${message.author.username}** သည် \`${CRATE_CODE}\` +1 ရရှိပါတယ်! (${crateRes.dailyCount}/${DAILY_BATTLE_CRATE_LIMIT})`,
+                    `\n${CRATE_EMOJI} **${message.author.username}** won \`${CRATE_CODE}\` +1! (${crateRes.dailyCount}/${DAILY_BATTLE_CRATE_LIMIT})`
+                  );
                 }
-                bonusText += formatPvpLevelUp(message.author.username, freshUser, winExpRes);
-                bonusText += formatPvpLevelUp(opponentMention.username, freshOppUser, loseExpRes);
-                footerResult = `🏆 ${message.author.username} အနိုင်ရရှိပါပြီ (${sim.totalTurns} ကျော့) | +${gainedExp} Battle EXP`;
+                bonusText += formatPvpLevelUp(user, message.author.username, freshUser, winExpRes);
+                bonusText += formatPvpLevelUp(user, opponentMention.username, freshOppUser, loseExpRes);
+                footerResult = L(
+                  user,
+                  `🏆 ${message.author.username} အနိုင်ရရှိပါပြီ (${sim.totalTurns} ကျော့) | +${gainedExp} Battle EXP`,
+                  `🏆 ${message.author.username} won in ${sim.totalTurns} turns! | +${gainedExp} Battle EXP`
+                );
               } else {
                 const winExpRes = addBattleExpReward(freshOppUser, gainedExp);
                 updateQuestProgress(freshOppUser, 'battleWin', 1);
                 const loseExpRes = addBattleExpReward(freshUser, 10);
                 const crateRes = tryDropBattleCrate(freshOppUser, 0.20);
 
-                await freshUser.save();
-                await freshOppUser.save();
+                await Promise.all([freshUser.save(), freshOppUser.save()]);
 
                 if (crateRes.dropped) {
-                  bonusText += `\n🎁 **${opponentMention.username}** သည် Lucky Crate +1 ရရှိပါတယ်! (${crateRes.dailyCount}/${DAILY_BATTLE_CRATE_LIMIT})`;
+                  bonusText += L(
+                    user,
+                    `\n${CRATE_EMOJI} **${opponentMention.username}** သည် \`${CRATE_CODE}\` +1 ရရှိပါတယ်! (${crateRes.dailyCount}/${DAILY_BATTLE_CRATE_LIMIT})`,
+                    `\n${CRATE_EMOJI} **${opponentMention.username}** won \`${CRATE_CODE}\` +1! (${crateRes.dailyCount}/${DAILY_BATTLE_CRATE_LIMIT})`
+                  );
                 }
-                bonusText += formatPvpLevelUp(opponentMention.username, freshOppUser, winExpRes);
-                bonusText += formatPvpLevelUp(message.author.username, freshUser, loseExpRes);
-                footerResult = `🏆 ${opponentMention.username} အနိုင်ရရှိပါပြီ (${sim.totalTurns} ကျော့) | +${gainedExp} Battle EXP`;
+                bonusText += formatPvpLevelUp(user, opponentMention.username, freshOppUser, winExpRes);
+                bonusText += formatPvpLevelUp(user, message.author.username, freshUser, loseExpRes);
+                footerResult = L(
+                  user,
+                  `🏆 ${opponentMention.username} အနိုင်ရရှိပါပြီ (${sim.totalTurns} ကျော့) | +${gainedExp} Battle EXP`,
+                  `🏆 ${opponentMention.username} won in ${sim.totalTurns} turns! | +${gainedExp} Battle EXP`
+                );
               }
 
               const leftTitle = `🛡️ ${message.author.username}'s Team`;
@@ -215,11 +317,7 @@ module.exports = [
               const leftRoster = formatCompactRoster(myUnits, freshMyStats.battleLevel);
               const rightRoster = formatCompactRoster(oppUnits, freshOppStats.battleLevel);
 
-              const [startBuf, finalBuf] = await Promise.all([
-                renderBattleCard(myUnits, oppUnits),
-                renderBattleCard(finalFrame.teamA, finalFrame.teamB),
-              ]);
-
+              const startBuf = await renderBattleCard(myUnits, oppUnits);
               const startFile = new AttachmentBuilder(startBuf, { name: 'pvp-start.png' });
               const startEmbed = buildCardEmbed({
                 color: '#F39C12',
@@ -231,12 +329,15 @@ module.exports = [
                 rightTitle,
                 rightRoster,
                 imageFileName: 'pvp-start.png',
-                footerText: '⚔️ PvP တိုက်ပွဲ တိုက်ခိုက်နေပါသည်...',
+                footerText: L(user, '⚔️ PvP တိုက်ပွဲ တိုက်ခိုက်နေပါသည်...', '⚔️ PvP battle in progress...'),
               });
 
-              await i.update({ content: '', embeds: [startEmbed], components: [], files: [startFile] });
+              await i.editReply({ content: '', embeds: [startEmbed], components: [], files: [startFile] });
 
-              await sleep(1300);
+              const [, finalBuf] = await Promise.all([
+                sleep(1300),
+                renderBattleCard(finalFrame.teamA, finalFrame.teamB),
+              ]);
 
               const finalFile = new AttachmentBuilder(finalBuf, { name: 'pvp-final.png' });
               const finalEmbed = buildCardEmbed({
@@ -263,7 +364,13 @@ module.exports = [
           if (reason === 'time' && !handled) {
             const timeoutEmbed = new EmbedBuilder()
               .setColor('#95A5A6')
-              .setDescription(`⏳ **${opponentMention.username}** မှ ၃၀ စက္ကန့်အတွင်း ပြန်လည်ဖြေကြားခြင်း မရှိသဖြင့် PvP စိန်ခေါ်မှု ပျက်ပြယ်သွားပါပြီ။`);
+              .setDescription(
+                L(
+                  user,
+                  `⏳ **${opponentMention.username}** မှ ၃၀ စက္ကန့်အတွင်း ပြန်လည်ဖြေကြားခြင်း မရှိသဖြင့် PvP စိန်ခေါ်မှု ပျက်ပြယ်သွားပါပြီ။`,
+                  `⏳ **${opponentMention.username}** did not respond within 30 seconds. PvP challenge expired.`
+                )
+              );
             await challengeMsg.edit({ content: '', embeds: [timeoutEmbed], components: [] }).catch(() => {});
           }
         });
@@ -274,6 +381,7 @@ module.exports = [
       // ================= SOLO CANVAS BATTLE =================
       const wild = generateWildEnemy(myStats);
       const { arena, enemySquad } = pickArenaAndEnemy();
+      const diffLabel = isEn(user) ? (wild.difficulty.labelEn || wild.difficulty.label) : wild.difficulty.label;
 
       const myUnits = buildBattleUnits(myStats.team, myStats.battleLevel, 1.0);
       const enemyUnits = buildBattleUnits(wild.team, wild.wildLevel, wild.difficulty.powerScale);
@@ -281,7 +389,6 @@ module.exports = [
       const finalFrame = sim.frames[sim.frames.length - 1];
       const playerWon = sim.winner === 'A';
 
-      // Database ထဲ ချက်ချင်း Save လုပ်ခြင်း (အခြား Command များ ဆက်တိုက်ရိုက်နိုင်ရန်)
       let bonusText = '';
       let finalColor = '#E74C3C';
       let finalFooter = '';
@@ -297,10 +404,18 @@ module.exports = [
 
         const bLevel = user.battleLevel || 1;
         finalColor = '#2ECC71';
-        finalFooter = `🏆 ${sim.totalTurns} ကျော့မြောက်တွင် အနိုင်ရရှိပါပြီ! | +${gainedExp} Battle EXP (${user.battleExp}/${bLevel * 100})`;
+        finalFooter = L(
+          user,
+          `🏆 ${sim.totalTurns} ကျော့မြောက်တွင် အနိုင်ရရှိပါပြီ! | +${gainedExp} Battle EXP (${user.battleExp}/${bLevel * 100})`,
+          `🏆 Victory in ${sim.totalTurns} turns! | +${gainedExp} Battle EXP (${user.battleExp}/${bLevel * 100})`
+        );
 
         if (crateRes.dropped) {
-          bonusText += `\n🎁 **Lucky Crate +1** သိမ်းပိုက်ရရှိပါတယ်! *(ယနေ့ Limit: ${crateRes.dailyCount}/${DAILY_BATTLE_CRATE_LIMIT})*`;
+          bonusText += L(
+            user,
+            `\n${CRATE_EMOJI} \`${CRATE_CODE}\` **+1** သိမ်းပိုက်ရရှိပါတယ်! *(ယနေ့ Limit: ${crateRes.dailyCount}/${DAILY_BATTLE_CRATE_LIMIT})*`,
+            `\n${CRATE_EMOJI} Won \`${CRATE_CODE}\` **+1**! *(Daily limit: ${crateRes.dailyCount}/${DAILY_BATTLE_CRATE_LIMIT})*`
+          );
         }
         if (expRes.levelUpText) {
           bonusText += expRes.levelUpText;
@@ -311,7 +426,11 @@ module.exports = [
         await user.save();
 
         const bLevel = user.battleLevel || 1;
-        finalFooter = `💀 ${sim.totalTurns} ကျော့မြောက်တွင် ရှုံးနိမ့်သွားပါပြီ | +${loseExp} Battle EXP (${user.battleExp}/${bLevel * 100})`;
+        finalFooter = L(
+          user,
+          `💀 ${sim.totalTurns} ကျော့မြောက်တွင် ရှုံးနိမ့်သွားပါပြီ | +${loseExp} Battle EXP (${user.battleExp}/${bLevel * 100})`,
+          `💀 Defeated in ${sim.totalTurns} turns | +${loseExp} Battle EXP (${user.battleExp}/${bLevel * 100})`
+        );
         if (expRes.levelUpText) {
           bonusText += expRes.levelUpText;
         }
@@ -322,36 +441,35 @@ module.exports = [
       const leftRoster = formatCompactRoster(myUnits, myStats.battleLevel);
       const rightRoster = formatCompactRoster(enemyUnits, wild.wildLevel);
 
-      const [startBuf, finalBuf] = await Promise.all([
-        renderBattleCard(myUnits, enemyUnits),
-        renderBattleCard(finalFrame.teamA, finalFrame.teamB),
-      ]);
-
+      const startBuf = await renderBattleCard(myUnits, enemyUnits);
       const startFile = new AttachmentBuilder(startBuf, { name: 'battle-start.png' });
       const startEmbed = buildCardEmbed({
         color: wild.difficulty.color,
         authorName: `${message.author.username} goes into battle!`,
         authorIcon: message.author.displayAvatarURL(),
-        description: `**${arena}** • ${wild.difficulty.label}`,
+        description: `**${arena}** • ${diffLabel}`,
         leftTitle,
         leftRoster,
         rightTitle,
         rightRoster,
         imageFileName: 'battle-start.png',
-        footerText: '⚔️ တိုက်ပွဲ တိုက်ခိုက်နေပါသည်...',
+        footerText: L(user, '⚔️ တိုက်ပွဲ တိုက်ခိုက်နေပါသည်...', '⚔️ Battle in progress...'),
       });
 
       const msg = await message.reply({ embeds: [startEmbed], files: [startFile] });
 
       (async () => {
-        await sleep(1300);
+        const [, finalBuf] = await Promise.all([
+          sleep(1300),
+          renderBattleCard(finalFrame.teamA, finalFrame.teamB),
+        ]);
 
         const finalFile = new AttachmentBuilder(finalBuf, { name: 'battle-final.png' });
         const finalEmbed = buildCardEmbed({
           color: finalColor,
           authorName: `${message.author.username} goes into battle!`,
           authorIcon: message.author.displayAvatarURL(),
-          description: `**${arena}** • ${wild.difficulty.label}${bonusText}`,
+          description: `**${arena}** • ${diffLabel}${bonusText}`,
           leftTitle,
           leftRoster,
           rightTitle,
