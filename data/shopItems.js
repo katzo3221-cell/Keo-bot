@@ -23,32 +23,53 @@ const CRATE_CODE = '000';
 const CRATE_EMOJI = '🎁';
 
 const ITEM_EMOJIS = {
-  // Luck Items (011 - 017)
-  '011': '💚',
-  '012': '💙',
-  '013': '💜',
-  '014': '🧡',
-  '015': '❤️',
-  '016': '🩷',
-  '017': '🌌',
+  // 🍀 Luck (011 - 017)
+// 011 (Common)
+emoji: '<:23575clover:1576434757170888795>',
+// 012 (Uncommon)
+emoji: '<:876428gummyclover:1576434751802187927>',
+// 013 (Rare)
+emoji: '<:64066purpleclover:1576434776171085985>',
+// 014 (Epic)
+emoji: '<:91177pinkfourleafclover:1576434754297794560>',
+// 015 (Legendary)
+emoji: '<:485099goldclover:1576434744969924700>',
+// 016 (Mythical)
+emoji: '<:992361winterclover:1576434760711143545>',
+// 017 (Celestial)
+emoji: '<:481316rainbowclover:1576434748862103562>',
 
-  // Extra Catch Items (021 - 027)
-  '021': '🟢',
-  '022': '🔵',
-  '023': '🟣',
-  '024': '🟠',
-  '025': '🔴',
-  '026': '🔮',
-  '027': '✨',
+// 🕸️ Extra Catch (021 - 027)
+// 021 (Common)
+emoji: '<:9830_bugnet:1576462460691681400>',
+// 022 (Uncommon)
+emoji: '<:631992bugcatcher:1576462469164040394>',
+// 023 (Rare)
+emoji: '<:55781cobweb:1576462466282426510>',
+// 024 (Epic)
+emoji: '<:255450cobweb:1576462456711155712>',
+// 025 (Legendary)
+emoji: '<:242063blackgothspidernet:1576462473509216317>',
+// 026 (Mythical)
+emoji: '<a:459463spiderinweb:1576462454068617247>',
+// 027 (Celestial)
+emoji: '<:786684shockweb:1576462463325577319>',
 
-  // Multiplier Items (031 - 037)
-  '031': '🟩',
-  '032': '🟦',
-  '033': '🟪',
-  '034': '🟧',
-  '035': '🟥',
-  '036': '🟨',
-  '037': '⭐',
+// 💎 Multiplier (031 - 037)
+// 031 (Common)
+emoji: '<:234213pastelpeachgem:1576465896883359784>',
+// 032 (Uncommon)
+emoji: '<:645019skybluegem:1576465883973554307>',
+// 033 (Rare)
+emoji: '<:379126lightorangecrystalgem:1576465886662099125>',
+// 034 (Epic)
+emoji: '<:801556lightredgem:1576465893918253127>',
+// 035 (Legendary)
+emoji: '<a:754533diamondheart:1576465891229700106>',
+// 036 (Mythical)
+emoji: '<a:673464orbsparklegemstone:1576465881339269165>',
+// 037 (Celestial)
+emoji: '<:689929heartcrystalgemstoneopal:1576465900767543477>',
 };
 
 const SHOP_ITEMS = [
