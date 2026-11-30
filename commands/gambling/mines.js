@@ -8,11 +8,10 @@ const {
 const { User } = require('../../models/User');
 const { activeGambling, validateBet } = require('../../utils/gamblingState');
 const { isOwner } = require('../../utils/helpers');
+const { L } = require('../../utils/i18n');
 
-// နှိပ်သူတစ်ဦးတည်းသာ မြင်ရစေမည့် Ephemeral Flag (64)
 const EPHEMERAL_FLAG = MessageFlags?.Ephemeral ?? 64;
 
-// Mines Multiplier တွက်ချက်ခြင်း (3x3 = 9 ကွက် | 4x4 = 16 ကွက်)
 function calcMinesMultiplier(revealedCount, bombsCount, totalCells = 16) {
   if (revealedCount <= 0) return 1;
   if (revealedCount > totalCells - bombsCount) return 0;
@@ -23,7 +22,6 @@ function calcMinesMultiplier(revealedCount, bombsCount, totalCells = 16) {
   return Math.max(1.05, Math.round((0.96 / prob) * 100) / 100);
 }
 
-// Owner အတွက် ဗုံး (💣) နှင့် စိန် (💎) နေရာပြ ဇယားကွက် ဆွဲပေးခြင်း
 function buildOwnerMineMap(gridSize, bombs, opened) {
   const hasItem = (col, idx) => (col instanceof Set ? col.has(idx) : Array.isArray(col) && col.includes(idx));
   const rows = [];
@@ -52,7 +50,13 @@ module.exports = [
     names: ['mines', 'mine'],
     async execute(message, args, user, commandName) {
       if (activeGambling.has(message.author.id)) {
-        return message.reply('💣 သင်သည် လောင်းကစားပွဲတစ်ခု ကစားနေဆဲ ဖြစ်ပါတယ်! အရင်ပွဲ ပြီးအောင် ဆော့ပါ။');
+        return message.reply(
+          L(
+            user,
+            '💣 သင်သည် လောင်းကစားပွဲတစ်ခု ကစားနေဆဲ ဖြစ်ပါတယ်! အရင်ပွဲ ပြီးအောင် ဆော့ပါ။',
+            '💣 You already have an active gambling game! Finish it first.'
+          )
+        );
       }
 
       const isSmallGrid = commandName === 'mine';
@@ -65,7 +69,12 @@ module.exports = [
       const { bet, error } = validateBet(
         args[0],
         user.balance,
-        `ဥပမာ - \`${cmdLabel} 1000\` သို့မဟုတ် \`${cmdLabel} 1000 ${defaultBombs}\``
+        L(
+          user,
+          `ဥပမာ - \`${cmdLabel} 1000\` သို့မဟုတ် \`${cmdLabel} 1000 ${defaultBombs}\``,
+          `e.g. \`${cmdLabel} 1000\` or \`${cmdLabel} 1000 ${defaultBombs}\``
+        ),
+        user
       );
       if (error) return message.reply(error);
 
@@ -74,7 +83,11 @@ module.exports = [
         const parsedBombs = parseInt(args[1], 10);
         if (isNaN(parsedBombs) || parsedBombs < 1 || parsedBombs > maxBombs) {
           return message.reply(
-            `❌ **${gridSize}×${gridSize}** အတွက် ဗုံးအရေအတွက်ကို **၁ လုံးမှ ${maxBombs} လုံး** အတွင်းသာ ထည့်ပေးပါ! (ဥပမာ - \`${cmdLabel} 1000 ${defaultBombs}\`)`
+            L(
+              user,
+              `❌ **${gridSize}×${gridSize}** အတွက် ဗုံးအရေအတွက်ကို **၁ လုံးမှ ${maxBombs} လုံး** အတွင်းသာ ထည့်ပေးပါ! (ဥပမာ - \`${cmdLabel} 1000 ${defaultBombs}\`)`,
+              `❌ For **${gridSize}×${gridSize}**, choose between **1 and ${maxBombs} bombs**! (e.g. \`${cmdLabel} 1000 ${defaultBombs}\`)`
+            )
           );
         }
         bombsCount = parsedBombs;
@@ -83,14 +96,15 @@ module.exports = [
       activeGambling.add(message.author.id);
 
       try {
-        // Atomic Update ဖြင့် လောင်းကြေးနုတ်ယူခြင်း
         const deducted = await User.findOneAndUpdate(
           { userId: message.author.id, balance: { $gte: bet } },
           { $inc: { balance: -bet } }
         );
         if (!deducted) {
           activeGambling.delete(message.author.id);
-          return message.reply('❌ လက်ကျန်ငွေ မလုံလောက်တော့ပါ!');
+          return message.reply(
+            L(user, '❌ လက်ကျန်ငွေ မလုံလောက်တော့ပါ!', '❌ Insufficient balance!')
+          );
         }
 
         const bombIndices = new Set();
@@ -151,8 +165,16 @@ module.exports = [
               .setCustomId('mine_cashout')
               .setLabel(
                 revealed.size > 0
-                  ? `💰 ငွေသိမ်းမည် (${cashoutAmount.toLocaleString()} coins • ${mult}x)`
-                  : '💰 ငွေသိမ်းမည် (အနည်းဆုံး ၁ ကွက်ဖွင့်ပါ)'
+                  ? L(
+                      user,
+                      `💰 ငွေသိမ်းမည် (${cashoutAmount.toLocaleString()} coins • ${mult}x)`,
+                      `💰 Cashout (${cashoutAmount.toLocaleString()} coins • ${mult}x)`
+                    )
+                  : L(
+                      user,
+                      '💰 ငွေသိမ်းမည် (အနည်းဆုံး ၁ ကွက်ဖွင့်ပါ)',
+                      '💰 Cashout (Open at least 1 tile)'
+                    )
               )
               .setStyle(ButtonStyle.Primary)
               .setDisabled(gameOver || revealed.size === 0),
@@ -169,21 +191,38 @@ module.exports = [
         const buildEmbed = (statusText, color = '#3498DB') => {
           const mult = calcMinesMultiplier(revealed.size, bombsCount, totalCells);
           const nextMult = calcMinesMultiplier(revealed.size + 1, bombsCount, totalCells);
-          const nextText = nextMult > 0 ? ` *(နောက် ၁ ကွက်: ${nextMult}x)*` : ' *(MAX)*';
+          const nextText =
+            nextMult > 0
+              ? L(user, ` *(နောက် ၁ ကွက်: ${nextMult}x)*`, ` *(Next: ${nextMult}x)*`)
+              : ' *(MAX)*';
 
           return new EmbedBuilder()
             .setColor(color)
-            .setTitle(`💎 ${message.author.username} ၏ Mines ${gridSize}×${gridSize} (💣 ဗုံး ${bombsCount} လုံး)`)
+            .setTitle(
+              L(
+                user,
+                `💎 ${message.author.username} ၏ Mines ${gridSize}×${gridSize} (💣 ဗုံး ${bombsCount} လုံး)`,
+                `💎 ${message.author.username}'s Mines ${gridSize}×${gridSize} (💣 ${bombsCount} Bombs)`
+              )
+            )
             .setDescription(statusText)
             .addFields(
-              { name: '💰 လောင်းကြေး', value: `**${bet.toLocaleString()} coins**`, inline: true },
-              { name: '💎 ဖွင့်ပြီး', value: `**${revealed.size} / ${safeTotal}**`, inline: true },
-              { name: '📈 လက်ရှိအဆ', value: `**${mult}x**${nextText}`, inline: true }
+              { name: L(user, '💰 လောင်းကြေး', '💰 Bet'), value: `**${bet.toLocaleString()} coins**`, inline: true },
+              { name: L(user, '💎 ဖွင့်ပြီး', '💎 Opened'), value: `**${revealed.size} / ${safeTotal}**`, inline: true },
+              { name: L(user, '📈 လက်ရှိအဆ', '📈 Multiplier'), value: `**${mult}x**${nextText}`, inline: true }
             );
         };
 
         const gameMsg = await message.reply({
-          embeds: [buildEmbed('ဗုံး 💣 မထိအောင် စိန်တုံး 💎 များကို ဖွင့်ပါ! ကြိုက်တဲ့အချိန် **ငွေသိမ်းမည်** နှိပ်နိုင်ပါတယ်။')],
+          embeds: [
+            buildEmbed(
+              L(
+                user,
+                'ဗုံး 💣 မထိအောင် စိန်တုံး 💎 များကို ဖွင့်ပါ! ကြိုက်တဲ့အချိန် **ငွေသိမ်းမည်** နှိပ်နိုင်ပါတယ်။',
+                'Open tiles to find gems 💎 and avoid bombs 💣! Press **Cashout** anytime.'
+              )
+            ),
+          ],
           components: buildBoardRows(false),
         });
 
@@ -192,7 +231,6 @@ module.exports = [
 
         collector.on('collect', async (i) => {
           try {
-            // ℹ️ ခလုတ် — Owner နှိပ်လျှင် ဗုံးနေရာပြမည် (Owner တစ်ဦးတည်းသာ မြင်ရမည်)
             if (i.customId === 'mine_info') {
               if (isOwner(i.user.id)) {
                 const mapText = buildOwnerMineMap(gridSize, bombIndices, revealed);
@@ -200,23 +238,32 @@ module.exports = [
                   content:
                     `👁️ **Mines Map (${gridSize}×${gridSize} • 💣 ${bombsCount})**\n` +
                     `${mapText}\n\n` +
-                    `*(💣 ဗုံး • 💎 စိန် • ✅ ဖွင့်ပြီး)*`,
+                    L(i.user.id, '*(💣 ဗုံး • 💎 စိန် • ✅ ဖွင့်ပြီး)*', '*(💣 Bomb • 💎 Gem • ✅ Opened)*'),
                   flags: EPHEMERAL_FLAG,
                 });
               }
 
               return i.reply({
-                content:
+                content: L(
+                  i.user.id,
                   `ℹ️ **Mines ${gridSize}×${gridSize} ကစားနည်း**\n` +
                   `• ဗုံး (💣) မထိအောင် ⬜ အကွက်များကို ဖွင့်ပြီး စိန်တုံး (💎) များ ရှာပါ။\n` +
                   `• စိန်တုံးများများ ဖွင့်နိုင်လေ အဆ (Multiplier) ပိုမြင့်လေဖြစ်ပြီး ကြိုက်တဲ့အချိန် **💰 ငွေသိမ်းမည်** နှိပ်နိုင်ပါတယ်။`,
+                  `ℹ️ **How to Play Mines ${gridSize}×${gridSize}**\n` +
+                  `• Click ⬜ tiles to uncover gems (💎) while avoiding bombs (💣).\n` +
+                  `• Each gem raises your multiplier—click **💰 Cashout** anytime to secure your payout.`
+                ),
                 flags: EPHEMERAL_FLAG,
               });
             }
 
             if (i.user.id !== message.author.id) {
               return i.reply({
-                content: '❌ ဒါက သင့်ရဲ့ Mines ပွဲမဟုတ်ပါဘူး!',
+                content: L(
+                  i.user.id,
+                  '❌ ဒါက သင့်ရဲ့ Mines ပွဲမဟုတ်ပါဘူး!',
+                  '❌ This is not your Mines game!'
+                ),
                 flags: EPHEMERAL_FLAG,
               });
             }
@@ -225,11 +272,14 @@ module.exports = [
               return i.deferUpdate().catch(() => {});
             }
 
-            // ငွေသိမ်းခြင်း (Cashout)
             if (i.customId === 'mine_cashout') {
               if (revealed.size === 0) {
                 return i.reply({
-                  content: '❌ အနည်းဆုံး စိန် ၁ ကွက် အရင်ဖွင့်ပါ!',
+                  content: L(
+                    i.user.id,
+                    '❌ အနည်းဆုံး စိန် ၁ ကွက် အရင်ဖွင့်ပါ!',
+                    '❌ Open at least 1 gem first!'
+                  ),
                   flags: EPHEMERAL_FLAG,
                 });
               }
@@ -240,7 +290,11 @@ module.exports = [
               const profit = payout - bet;
 
               const cashoutEmbed = buildEmbed(
-                `🎉 **ငွေသိမ်းလိုက်ပါပြီ! (${mult}x)**\n💰 စုစုပေါင်း **${payout.toLocaleString()} coins** *(အမြတ်: +${profit.toLocaleString()} coins)* ရရှိပါတယ်!`,
+                L(
+                  user,
+                  `🎉 **ငွေသိမ်းလိုက်ပါပြီ! (${mult}x)**\n💰 စုစုပေါင်း **${payout.toLocaleString()} coins** *(အမြတ်: +${profit.toLocaleString()} coins)* ရရှိပါတယ်!`,
+                  `🎉 **Cashed Out! (${mult}x)**\n💰 Total payout: **${payout.toLocaleString()} coins** *(Profit: +${profit.toLocaleString()} coins)*!`
+                ),
                 '#2ECC71'
               );
               const finalRows = buildBoardRows(true);
@@ -259,11 +313,14 @@ module.exports = [
               return i.deferUpdate().catch(() => {});
             }
 
-            // ဗုံးထိခြင်း
             if (bombIndices.has(idx)) {
               ended = true;
               const bombEmbed = buildEmbed(
-                `💥 **BOOM! ဗုံးထိသွားပါပြီ!**\n💸 **-${bet.toLocaleString()} coins** ဆုံးရှုံးသွားပါတယ်။`,
+                L(
+                  user,
+                  `💥 **BOOM! ဗုံးထိသွားပါပြီ!**\n💸 **-${bet.toLocaleString()} coins** ဆုံးရှုံးသွားပါတယ်။`,
+                  `💥 **BOOM! You hit a bomb!**\n💸 You lost **-${bet.toLocaleString()} coins**.`
+                ),
                 '#E74C3C'
               );
               const finalRows = buildBoardRows(true, idx);
@@ -276,7 +333,6 @@ module.exports = [
 
             revealed.add(idx);
 
-            // စိန်တုံးအားလုံး ရှင်းလင်းနိုင်ခြင်း (MAX WIN)
             if (revealed.size >= safeTotal) {
               ended = true;
               const mult = calcMinesMultiplier(revealed.size, bombsCount, totalCells);
@@ -284,7 +340,11 @@ module.exports = [
               const profit = payout - bet;
 
               const maxEmbed = buildEmbed(
-                `🔥 **စိန်တုံးအားလုံး ရှင်းလင်းနိုင်ပါပြီ! (${mult}x MAX WIN)**\n💰 စုစုပေါင်း **${payout.toLocaleString()} coins** *(အမြတ်: +${profit.toLocaleString()} coins)* ရရှိပါတယ်!`,
+                L(
+                  user,
+                  `🔥 **စိန်တုံးအားလုံး ရှင်းလင်းနိုင်ပါပြီ! (${mult}x MAX WIN)**\n💰 စုစုပေါင်း **${payout.toLocaleString()} coins** *(အမြတ်: +${profit.toLocaleString()} coins)* ရရှိပါတယ်!`,
+                  `🔥 **Board Cleared! (${mult}x MAX WIN)**\n💰 Total payout: **${payout.toLocaleString()} coins** *(Profit: +${profit.toLocaleString()} coins)*!`
+                ),
                 '#FFD700'
               );
               const finalRows = buildBoardRows(true);
@@ -298,8 +358,13 @@ module.exports = [
               return;
             }
 
-            // ပုံမှန် စိန်တုံးဖွင့်ခြင်း (API ၁ ခါတည်းဖြင့် ချက်ချင်းပြ)
-            const nextEmbed = buildEmbed('✨ စိန်တုံး 💎 တွေ့ပါပြီ! ဆက်ဖွင့်မလား၊ ငွေသိမ်းမလား ရွေးချယ်ပါ။');
+            const nextEmbed = buildEmbed(
+              L(
+                user,
+                '✨ စိန်တုံး 💎 တွေ့ပါပြီ! ဆက်ဖွင့်မလား၊ ငွေသိမ်းမလား ရွေးချယ်ပါ။',
+                '✨ Gem 💎 found! Keep opening or cash out now.'
+              )
+            );
             const nextRows = buildBoardRows(false);
 
             await i.update({ embeds: [nextEmbed], components: nextRows })
@@ -323,10 +388,16 @@ module.exports = [
               );
 
               await gameMsg.edit({
-                embeds: [buildEmbed(
-                  `⏳ အချိန်စေ့သွားသဖြင့် **${mult}x** ဖြင့် အလိုအလျောက် ငွေသိမ်းပေးလိုက်ပါပြီ! (**${payout.toLocaleString()} coins**)`,
-                  '#2ECC71'
-                )],
+                embeds: [
+                  buildEmbed(
+                    L(
+                      user,
+                      `⏳ အချိန်စေ့သွားသဖြင့် **${mult}x** ဖြင့် အလိုအလျောက် ငွေသိမ်းပေးလိုက်ပါပြီ! (**${payout.toLocaleString()} coins**)`,
+                      `⏳ Timed out—automatically cashed out at **${mult}x**! (**${payout.toLocaleString()} coins**)`
+                    ),
+                    '#2ECC71'
+                  ),
+                ],
                 components: buildBoardRows(true),
               }).catch(() => {});
             } else {
@@ -336,10 +407,16 @@ module.exports = [
               );
 
               await gameMsg.edit({
-                embeds: [buildEmbed(
-                  `⏳ ဘာမှမဖွင့်ဘဲ အချိန်စေ့သွားသဖြင့် လောင်းကြေး **${bet.toLocaleString()} coins** ပြန်အမ်းပေးလိုက်ပါပြီ။`,
-                  '#95A5A6'
-                )],
+                embeds: [
+                  buildEmbed(
+                    L(
+                      user,
+                      `⏳ ဘာမှမဖွင့်ဘဲ အချိန်စေ့သွားသဖြင့် လောင်းကြေး **${bet.toLocaleString()} coins** ပြန်အမ်းပေးလိုက်ပါပြီ။`,
+                      `⏳ Timed out with no tiles opened. Refunded **${bet.toLocaleString()} coins**.`
+                    ),
+                    '#95A5A6'
+                  ),
+                ],
                 components: buildBoardRows(true),
               }).catch(() => {});
             }
