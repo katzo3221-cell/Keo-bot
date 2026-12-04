@@ -40,17 +40,44 @@ async function resolvePartnerName(targetDbUser, profileDoc, client) {
   return '';
 }
 
-function formatMarriageDate(marriedAt, viewerUser) {
-  if (!marriedAt) return null;
-  const dateObj = marriedAt instanceof Date ? marriedAt : new Date(marriedAt);
-  if (Number.isNaN(dateObj.getTime())) return null;
+function formatMarriageDuration(marriedAt, viewerUser) {
+  if (!marriedAt) return L(viewerUser, '*—*', '*—*');
+  const start = marriedAt instanceof Date ? marriedAt : new Date(marriedAt);
+  if (Number.isNaN(start.getTime())) return L(viewerUser, '*—*', '*—*');
 
-  const locale = viewerUser?.lang === 'en' ? 'en-US' : 'en-GB';
-  return dateObj.toLocaleDateString(locale, {
-    year: 'numeric',
-    month: 'short',
-    day: 'numeric',
-  });
+  const diffMs = Math.max(0, Date.now() - start.getTime());
+  const totalMinutes = Math.floor(diffMs / 60000);
+  const totalHours = Math.floor(totalMinutes / 60);
+  const totalDays = Math.floor(totalHours / 24);
+
+  if (totalDays >= 365) {
+    const years = Math.floor(totalDays / 365);
+    const remDays = totalDays % 365;
+    return remDays > 0
+      ? L(viewerUser, `⏳ **${years} နှစ် ${remDays} ရက်**`, `⏳ **${years}y ${remDays}d**`)
+      : L(viewerUser, `⏳ **${years} နှစ်**`, `⏳ **${years}y**`);
+  }
+
+  if (totalDays >= 30) {
+    const months = Math.floor(totalDays / 30);
+    const remDays = totalDays % 30;
+    return remDays > 0
+      ? L(viewerUser, `⏳ **${months} လ ${remDays} ရက်**`, `⏳ **${months}mo ${remDays}d**`)
+      : L(viewerUser, `⏳ **${months} လ**`, `⏳ **${months}mo**`);
+  }
+
+  if (totalDays >= 1) {
+    const remHours = totalHours % 24;
+    return remHours > 0
+      ? L(viewerUser, `⏳ **${totalDays} ရက် ${remHours} နာရီ**`, `⏳ **${totalDays}d ${remHours}h**`)
+      : L(viewerUser, `⏳ **${totalDays} ရက်**`, `⏳ **${totalDays}d**`);
+  }
+
+  if (totalHours >= 1) {
+    return L(viewerUser, `⏳ **${totalHours} နာရီ**`, `⏳ **${totalHours}h**`);
+  }
+
+  return L(viewerUser, `⏳ **${Math.max(1, totalMinutes)} မိနစ်**`, `⏳ **${Math.max(1, totalMinutes)}m**`);
 }
 
 function resolveRingInfo(profileDoc, targetDbUser, partnerName, viewerUser) {
@@ -63,16 +90,16 @@ function resolveRingInfo(profileDoc, targetDbUser, partnerName, viewerUser) {
 
   const matched = findRing(rawRingRef);
   const partner = (partnerName || '').trim();
-  const formattedDate = formatMarriageDate(targetDbUser?.marriedAt, viewerUser);
+  const durationText = formatMarriageDuration(targetDbUser?.marriedAt, viewerUser);
   const isMarried = Boolean(
-    targetDbUser?.marriedTo || partner || matched || rawRingRef || formattedDate
+    targetDbUser?.marriedTo || partner || matched || rawRingRef || targetDbUser?.marriedAt
   );
 
   if (!isMarried) {
     return {
       ringOnlyText: L(viewerUser, '💍 *လက်စွပ် မရှိသေးပါ*', '💍 *No ring*'),
       marriageText: L(viewerUser, '*Partner မရှိသေးပါ*', '*Single*'),
-      marriageDateText: L(viewerUser, '*—*', '*—*'),
+      durationText: L(viewerUser, '*—*', '*—*'),
     };
   }
 
@@ -90,20 +117,13 @@ function resolveRingInfo(profileDoc, targetDbUser, partnerName, viewerUser) {
     ? `❤️ **${partner}**`
     : L(viewerUser, '*Partner မရှိသေးပါ*', '*Single*');
 
-  const baseMarriage =
+  // Keep date out of the partner line; display clean ring + partner only
+  const marriageText =
     matched || rawRingRef
       ? `${ringOnlyText} • ${partnerDisplay}`
       : partnerDisplay;
 
-  const marriageText = formattedDate
-    ? `${baseMarriage} • 📅 **${formattedDate}**`
-    : baseMarriage;
-
-  const marriageDateText = formattedDate
-    ? `📅 **${formattedDate}**`
-    : L(viewerUser, '*ရက်စွဲ မရှိသေးပါ*', '*Not set*');
-
-  return { ringOnlyText, marriageText, marriageDateText };
+  return { ringOnlyText, marriageText, durationText };
 }
 
 function buildLevelInfo(targetDbUser, profileDoc) {
@@ -124,7 +144,7 @@ function buildProfileEmbed({
   viewerUser,
   view = 'overview',
 }) {
-  const { ringOnlyText, marriageText, marriageDateText } = resolveRingInfo(
+  const { ringOnlyText, marriageText, durationText } = resolveRingInfo(
     profileDoc,
     targetDbUser,
     partnerName,
@@ -166,8 +186,8 @@ function buildProfileEmbed({
           inline: true,
         },
         {
-          name: L(viewerUser, '📅 Marriage Date', '📅 Marriage Date'),
-          value: marriageDateText,
+          name: L(viewerUser, '⏳ Duration', '⏳ Duration'),
+          value: durationText,
           inline: true,
         },
         {
@@ -210,7 +230,7 @@ function buildProfileEmbed({
       .setDescription(`${marriageText}\n\n**${L(viewerUser, '🛡️ My Team', '🛡️ My Team')}**\n${teamText}`)
       .addFields(
         { name: L(viewerUser, '💍 Ring', '💍 Ring'), value: ringOnlyText, inline: true },
-        { name: L(viewerUser, '📅 Marriage Date', '📅 Marriage Date'), value: marriageDateText, inline: true },
+        { name: L(viewerUser, '⏳ Duration', '⏳ Duration'), value: durationText, inline: true },
         { name: L(viewerUser, '🏅 Badges', '🏅 Badges'), value: badgesText, inline: false }
       );
   } else {
@@ -231,8 +251,8 @@ function buildProfileEmbed({
           inline: true,
         },
         {
-          name: L(viewerUser, '📅 Marriage Date', '📅 Marriage Date'),
-          value: marriageDateText,
+          name: L(viewerUser, '⏳ Duration', '⏳ Duration'),
+          value: durationText,
           inline: true,
         },
         {
@@ -275,7 +295,7 @@ function buildProfileComponents(targetUserId, viewerUser, activeView = 'overview
         },
         {
           label: 'Stats',
-          description: L(viewerUser, 'ပွဲအရေအတွက်၊ Marriage Date နှင့် အမြတ်', 'Games, Marriage Date & Biggest Win'),
+          description: L(viewerUser, 'ပွဲအရေအတွက်၊ Duration နှင့် အမြတ်', 'Games, Duration & Biggest Win'),
           value: 'stats',
           emoji: '📊',
         },
