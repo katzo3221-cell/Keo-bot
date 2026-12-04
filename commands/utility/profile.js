@@ -6,7 +6,7 @@ const {
   StringSelectMenuBuilder,
   MessageFlags,
 } = require('discord.js');
-const { getUser } = require('../../models/User');
+const { User, getUser } = require('../../models/User');
 const { getOrCreateProfile } = require('../../models/Profile');
 const { findRing } = require('../../data/rings');
 const { L } = require('../../utils/i18n');
@@ -142,6 +142,31 @@ function resolveRingInfo(profileDoc, targetDbUser, partnerName, viewerUser) {
   return { ringOnlyText, marriageText, marriageDateText };
 }
 
+async function resolveKtopRankNumber(targetDbUser) {
+  if (!targetDbUser || targetDbUser.isBanned) return null;
+
+  const targetLevel = Math.max(1, Number(targetDbUser.level ?? 1) || 1);
+  const targetExp = Math.max(0, Number(targetDbUser.exp ?? 0) || 0);
+
+  const higherCount = await User.countDocuments({
+    isBanned: { $ne: true },
+    $or: [
+      { level: { $gt: targetLevel } },
+      { level: targetLevel, exp: { $gt: targetExp } },
+    ],
+  });
+
+  return higherCount + 1;
+}
+
+function formatKtopRankDisplay(rankNumber, viewerUser) {
+  if (!rankNumber) return L(viewerUser, '*—*', '*—*');
+  if (rankNumber === 1) return '🥇 **#1**';
+  if (rankNumber === 2) return '🥈 **#2**';
+  if (rankNumber === 3) return '🥉 **#3**';
+  return `🏅 **#${rankNumber.toLocaleString()}**`;
+}
+
 function buildLevelInfo(targetDbUser, profileDoc) {
   const level = Math.max(1, Number(targetDbUser?.level ?? 1) || 1);
   const exp = Math.max(0, Number(targetDbUser?.exp ?? profileDoc?.xp ?? 0) || 0);
@@ -157,6 +182,7 @@ function buildProfileEmbed({
   targetDbUser,
   profileDoc,
   partnerName,
+  ktopRankNumber,
   viewerUser,
   view = 'overview',
 }) {
@@ -170,8 +196,8 @@ function buildProfileEmbed({
     (profileDoc.bio || '').trim() ||
     L(viewerUser, '*About me မရှိသေးပါ*', '*No bio set yet.*');
   const titleText = (profileDoc.title || '').trim();
-  const balance = Number(targetDbUser?.balance ?? 0);
   const { level, exp, neededExp, bar } = buildLevelInfo(targetDbUser, profileDoc);
+  const rankDisplay = formatKtopRankDisplay(ktopRankNumber, viewerUser);
   const stats = profileDoc.stats || {};
 
   const embed = new EmbedBuilder()
@@ -257,8 +283,8 @@ function buildProfileEmbed({
       )
       .addFields(
         {
-          name: L(viewerUser, '💰 Balance', '💰 Balance'),
-          value: `**${balance.toLocaleString()} coins**`,
+          name: L(viewerUser, '🏆 Rank', '🏆 Rank'),
+          value: rankDisplay,
           inline: true,
         },
         {
@@ -305,7 +331,7 @@ function buildProfileComponents(targetUserId, viewerUser, activeView = 'overview
       .addOptions(
         {
           label: 'Overview',
-          description: L(viewerUser, 'Bio, Ring/Partner, Balance နှင့် Level', 'Bio, Ring/Partner, Balance & Level'),
+          description: L(viewerUser, 'Bio, Ring/Partner, Rank နှင့် Level', 'Bio, Ring/Partner, Rank & Level'),
           value: 'overview',
           emoji: '🪪',
         },
@@ -334,7 +360,10 @@ module.exports = [
       const targetUser = message.mentions.users.first() || message.author;
       const targetDbUser = await getUser(targetUser.id, targetUser.username);
       const profileDoc = await getOrCreateProfile(targetUser.id, targetUser.username);
-      const partnerName = await resolvePartnerName(targetDbUser, profileDoc, message.client);
+      const [partnerName, ktopRankNumber] = await Promise.all([
+        resolvePartnerName(targetDbUser, profileDoc, message.client),
+        resolveKtopRankNumber(targetDbUser),
+      ]);
 
       let currentView = 'overview';
 
@@ -345,6 +374,7 @@ module.exports = [
             targetDbUser,
             profileDoc,
             partnerName,
+            ktopRankNumber,
             viewerUser: user,
             view: currentView,
           }),
@@ -376,11 +406,10 @@ module.exports = [
 
           const freshDbUser = await getUser(targetUser.id, targetUser.username);
           const freshProfile = await getOrCreateProfile(targetUser.id, targetUser.username);
-          const freshPartnerName = await resolvePartnerName(
-            freshDbUser,
-            freshProfile,
-            message.client
-          );
+          const [freshPartnerName, freshRankNumber] = await Promise.all([
+            resolvePartnerName(freshDbUser, freshProfile, message.client),
+            resolveKtopRankNumber(freshDbUser),
+          ]);
 
           await i.update({
             embeds: [
@@ -389,6 +418,7 @@ module.exports = [
                 targetDbUser: freshDbUser,
                 profileDoc: freshProfile,
                 partnerName: freshPartnerName,
+                ktopRankNumber: freshRankNumber,
                 viewerUser: user,
                 view: currentView,
               }),
