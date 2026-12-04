@@ -8,22 +8,9 @@ const { getUser } = require('../../models/User');
 const { activeGambling, sleep, validateBet } = require('../../utils/gamblingState');
 const { L } = require('../../utils/i18n');
 
-const EPHEMERAL_FLAG = MessageFlags?.Ephemeral ?? 64;
 const MAX_BET = 250000;
-
-const channelPatterns = new Map();
 const winStreaks = new Map();
 const MAX_CACHE = 2000;
-
-function getChannelPattern(channelId) {
-  if (!channelPatterns.has(channelId)) {
-    if (channelPatterns.size >= MAX_CACHE) {
-      channelPatterns.delete(channelPatterns.keys().next().value);
-    }
-    channelPatterns.set(channelId, []);
-  }
-  return channelPatterns.get(channelId);
-}
 
 function getWinStreak(userId) {
   if (!winStreaks.has(userId)) {
@@ -55,31 +42,24 @@ function formatResultLabel(result, user) {
   return L(user, '🪙✨ ထောင်လျက် (EDGE 3x!)', '🪙✨ EDGE (3x!)');
 }
 
-function formatPatternBar(history) {
-  if (!history.length) return '—';
-  const icons = history
-    .map((item) => (item === 'heads' ? '👑' : item === 'tails' ? '🌸' : '🪙'))
-    .join(' ');
-  const hCount = history.filter((item) => item === 'heads').length;
-  const tCount = history.filter((item) => item === 'tails').length;
-  return `${icons} *(👑 ${hCount} • 🌸 ${tCount})*`;
-}
-
 function buildButtons(bet, lastWon, lastChoice, user, disabled = false) {
-  const doubleBet = bet * 2;
+  const safeBet = Math.max(1, Number(bet) || 1);
+  const doubleBet = safeBet * 2;
+  const side = lastChoice === 'tails' ? 'tails' : 'heads';
+
   const row = new ActionRowBuilder().addComponents(
     new ButtonBuilder()
-      .setCustomId(`cf_heads_${bet}`)
-      .setLabel(L(user, `👑 ခေါင်း (${bet.toLocaleString()})`, `👑 Heads (${bet.toLocaleString()})`))
-      .setStyle(lastChoice === 'heads' ? ButtonStyle.Primary : ButtonStyle.Secondary)
+      .setCustomId(`cf_heads_${safeBet}`)
+      .setLabel(L(user, `👑 ခေါင်း (${safeBet.toLocaleString()})`, `👑 Heads (${safeBet.toLocaleString()})`))
+      .setStyle(side === 'heads' ? ButtonStyle.Primary : ButtonStyle.Secondary)
       .setDisabled(disabled),
     new ButtonBuilder()
-      .setCustomId(`cf_tails_${bet}`)
-      .setLabel(L(user, `🌸 ပန်း (${bet.toLocaleString()})`, `🌸 Tails (${bet.toLocaleString()})`))
-      .setStyle(lastChoice === 'tails' ? ButtonStyle.Primary : ButtonStyle.Secondary)
+      .setCustomId(`cf_tails_${safeBet}`)
+      .setLabel(L(user, `🌸 ပန်း (${safeBet.toLocaleString()})`, `🌸 Tails (${safeBet.toLocaleString()})`))
+      .setStyle(side === 'tails' ? ButtonStyle.Primary : ButtonStyle.Secondary)
       .setDisabled(disabled),
     new ButtonBuilder()
-      .setCustomId(`cf_${lastChoice}_${doubleBet}`)
+      .setCustomId(`cf_${side}_${doubleBet}`)
       .setLabel(
         lastWon
           ? L(user, `🔥 2x ဆက်ထိုး (${doubleBet.toLocaleString()})`, `🔥 Double (${doubleBet.toLocaleString()})`)
@@ -91,21 +71,26 @@ function buildButtons(bet, lastWon, lastChoice, user, disabled = false) {
   return [row];
 }
 
-// 1.5% rare Edge (3x) + 49.25% standard win (2x) — no pity, balanced randomness
 function rollOutcome(choice) {
   const roll = Math.random();
   if (roll < 0.015) {
     return { result: 'edge', won: true, mult: 3 };
   }
-  const won = Math.random() < 0.4925;
+  const won = Math.random() < 0.5;
   const result = won ? choice : choice === 'heads' ? 'tails' : 'heads';
   return { result, won, mult: won ? 2 : 0 };
+}
+
+async function replyEphemeral(interaction, content) {
+  const payload = MessageFlags?.Ephemeral
+    ? { content, flags: MessageFlags.Ephemeral }
+    : { content, ephemeral: true };
+  return interaction.reply(payload).catch(() => {});
 }
 
 async function playRound(targetMsg, isReply, message, bet, choice, user) {
   const userId = message.author.id;
   const username = message.author.username;
-  const pattern = getChannelPattern(message.channel.id);
   const choiceText = formatChoiceLabel(choice, user);
 
   const flipContent = L(
@@ -124,14 +109,11 @@ async function playRound(targetMsg, isReply, message, bet, choice, user) {
         components: buildButtons(bet, false, choice, user, true),
       });
 
-  await sleep(1100);
+  await sleep(1000);
 
   const outcome = rollOutcome(choice);
   const totalReturn = Math.floor(bet * outcome.mult);
   const netProfit = totalReturn - bet;
-
-  pattern.push(outcome.result);
-  if (pattern.length > 12) pattern.shift();
 
   let currentStreak = getWinStreak(userId);
   if (outcome.won) {
@@ -147,18 +129,13 @@ async function playRound(targetMsg, isReply, message, bet, choice, user) {
   }
 
   const resultText = formatResultLabel(outcome.result, user);
-  const patternLine = L(
-    user,
-    `📊 Pattern (၁၂ ပွဲ): ${formatPatternBar(pattern)}`,
-    `📊 Pattern (Last 12): ${formatPatternBar(pattern)}`
-  );
 
   let finalText;
   if (outcome.result === 'edge') {
     finalText = L(
       user,
-      `🪙 အကြွေစေ့ ကျသွားပါပြီ — **${resultText}**!\n✨ **RARE EDGE (3x)!** **+${netProfit.toLocaleString()} coins** အမြတ်ရရှိပါတယ်!\n${patternLine}`,
-      `🪙 The coin landed on **${resultText}**!\n✨ **RARE EDGE (3x)!** You profited **+${netProfit.toLocaleString()} coins**!\n${patternLine}`
+      `🪙 အကြွေစေ့ ကျသွားပါပြီ — **${resultText}**!\n✨ **RARE EDGE (3x)!** **+${netProfit.toLocaleString()} coins** အမြတ်ရရှိပါတယ်!`,
+      `🪙 The coin landed on **${resultText}**!\n✨ **RARE EDGE (3x)!** You profited **+${netProfit.toLocaleString()} coins**!`
     );
   } else if (outcome.won) {
     const streakText =
@@ -167,21 +144,23 @@ async function playRound(targetMsg, isReply, message, bet, choice, user) {
         : '';
     finalText = L(
       user,
-      `🪙 အကြွေစေ့ ကျသွားပါပြီ — **${resultText}**!\n🎉 **နိုင်ပါတယ်! (2x)**${streakText} **+${netProfit.toLocaleString()} coins** ရရှိပါတယ်။\n${patternLine}`,
-      `🪙 The coin landed on **${resultText}**!\n🎉 **You won! (2x)**${streakText} **+${netProfit.toLocaleString()} coins**.\n${patternLine}`
+      `🪙 အကြွေစေ့ ကျသွားပါပြီ — **${resultText}**!\n🎉 **နိုင်ပါတယ်! (2x)**${streakText} **+${netProfit.toLocaleString()} coins** ရရှိပါတယ်။`,
+      `🪙 The coin landed on **${resultText}**!\n🎉 **You won! (2x)**${streakText} **+${netProfit.toLocaleString()} coins**.`
     );
   } else {
     finalText = L(
       user,
-      `🪙 အကြွေစေ့ ကျသွားပါပြီ — **${resultText}**!\n😢 **ရှုံးသွားပါတယ်!** **-${bet.toLocaleString()} coins** ဆုံးရှုံးသွားပါတယ်။\n${patternLine}`,
-      `🪙 The coin landed on **${resultText}**!\n😢 **You lost!** **-${bet.toLocaleString()} coins**.\n${patternLine}`
+      `🪙 အကြွေစေ့ ကျသွားပါပြီ — **${resultText}**!\n😢 **ရှုံးသွားပါတယ်!** **-${bet.toLocaleString()} coins** ဆုံးရှုံးသွားပါတယ်။`,
+      `🪙 The coin landed on **${resultText}**!\n😢 **You lost!** **-${bet.toLocaleString()} coins**.`
     );
   }
 
-  await msg.edit({
-    content: finalText,
-    components: buildButtons(bet, outcome.won, choice, user, false),
-  }).catch(() => {});
+  await msg
+    .edit({
+      content: finalText,
+      components: buildButtons(bet, outcome.won, choice, user, false),
+    })
+    .catch(() => {});
 
   return { msg, lastWon: outcome.won, lastChoice: choice };
 }
@@ -201,11 +180,13 @@ module.exports = [
         );
       }
 
-      let betArg = args[0];
-      let sideArg = args[1];
-      if (parseSide(args[0]) && args[1]) {
-        sideArg = args[0];
-        betArg = args[1];
+      const safeArgs = Array.isArray(args) ? args : [];
+      let betArg = safeArgs[0];
+      let sideArg = safeArgs[1];
+
+      if (parseSide(safeArgs[0]) && safeArgs[1]) {
+        sideArg = safeArgs[0];
+        betArg = safeArgs[1];
       }
 
       const { bet, error } = validateBet(
@@ -237,11 +218,16 @@ module.exports = [
         gameMsg = res.msg;
         lastWon = res.lastWon;
         lastChoice = res.lastChoice;
+      } catch (err) {
+        console.error('Coinflip initial play error:', err);
+        return message.reply(
+          L(user, '❌ Coinflip လုပ်ဆောင်နေစဉ် မှားယွင်းသွားပါတယ်။', '❌ Something went wrong while flipping the coin.')
+        );
       } finally {
         activeGambling.delete(userId);
       }
 
-      if (!gameMsg) return;
+      if (!gameMsg || typeof gameMsg.createMessageComponentCollector !== 'function') return;
 
       const collector = gameMsg.createMessageComponentCollector({ idle: 45000 });
       let flipping = false;
@@ -249,34 +235,36 @@ module.exports = [
       collector.on('collect', async (i) => {
         try {
           if (i.user.id !== userId) {
-            return i.reply({
-              content: L(user, '❌ ဒါက သင့်ရဲ့ Coinflip ပွဲမဟုတ်ပါဘူး!', '❌ This is not your Coinflip game!'),
-              flags: EPHEMERAL_FLAG,
-            });
+            return replyEphemeral(
+              i,
+              L(user, '❌ ဒါက သင့်ရဲ့ Coinflip ပွဲမဟုတ်ပါဘူး!', '❌ This is not your Coinflip game!')
+            );
           }
 
           if (flipping || activeGambling.has(userId)) {
-            return i.reply({
-              content: L(user, '⏳ အကြွေစေ့ လည်နေတုန်း ခဏစောင့်ပါ!', '⏳ Wait for the coin flip to finish!'),
-              flags: EPHEMERAL_FLAG,
-            });
+            return replyEphemeral(
+              i,
+              L(user, '⏳ အကြွေစေ့ လည်နေတုန်း ခဏစောင့်ပါ!', '⏳ Wait for the coin flip to finish!')
+            );
           }
 
-          const [, nextChoice, rawBet] = i.customId.split('_');
-          const nextBet = parseInt(rawBet, 10);
+          const parts = String(i.customId || '').split('_');
+          const nextChoice = parts[1];
+          const nextBet = parseInt(parts[2], 10);
+
           if (!['heads', 'tails'].includes(nextChoice) || isNaN(nextBet) || nextBet < 1 || nextBet > MAX_BET) {
-            return i.reply({
-              content: L(user, '❌ လောင်းကြေး မမှန်ကန်ပါ!', '❌ Invalid bet amount!'),
-              flags: EPHEMERAL_FLAG,
-            });
+            return replyEphemeral(
+              i,
+              L(user, '❌ လောင်းကြေး မမှန်ကန်ပါ!', '❌ Invalid bet amount!')
+            );
           }
 
           const freshUser = await getUser(userId, message.author.username);
           if (freshUser.balance < nextBet) {
-            return i.reply({
-              content: L(user, '❌ လက်ကျန်ငွေ မလုံလောက်တော့ပါ!', '❌ Insufficient balance!'),
-              flags: EPHEMERAL_FLAG,
-            });
+            return replyEphemeral(
+              i,
+              L(user, '❌ လက်ကျန်ငွေ မလုံလောက်တော့ပါ!', '❌ Insufficient balance!')
+            );
           }
 
           flipping = true;
@@ -304,9 +292,11 @@ module.exports = [
 
       collector.on('end', async () => {
         if (!flipping) {
-          await gameMsg.edit({
-            components: buildButtons(currentBet, lastWon, lastChoice, user, true),
-          }).catch(() => {});
+          await gameMsg
+            .edit({
+              components: buildButtons(currentBet, lastWon, lastChoice, user, true),
+            })
+            .catch(() => {});
         }
       });
     },

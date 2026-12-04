@@ -19,19 +19,6 @@ const SYMBOLS = [
 const HIGH_SYMBOLS = SYMBOLS.slice(0, 3);
 const LOW_SYMBOLS = SYMBOLS.slice(3);
 
-const slotRecentMap = new Map();
-const MAX_STATES = 2000;
-
-function getRecentList(userId) {
-  if (!slotRecentMap.has(userId)) {
-    if (slotRecentMap.size >= MAX_STATES) {
-      slotRecentMap.delete(slotRecentMap.keys().next().value);
-    }
-    slotRecentMap.set(userId, []);
-  }
-  return slotRecentMap.get(userId);
-}
-
 function pickRandom(arr) {
   return arr[Math.floor(Math.random() * arr.length)];
 }
@@ -138,12 +125,6 @@ module.exports = [
         const [slot1, slot2, slot3] = outcome.reels;
         const payout = Math.floor(bet * outcome.mult);
 
-        const recent = getRecentList(message.author.id);
-        if (outcome.kind === 'loss') recent.push('❌');
-        else if (outcome.kind === 'lowPair') recent.push('🛡️');
-        else recent.push(outcome.sym.emoji);
-        if (recent.length > 10) recent.shift();
-
         const spinText = L(user, '*Slot စက်လှည့်နေပါသည်...*', '*Spinning the slots...*');
         const msg = await message.reply(
           `🎰 **[ ${SPIN_EMOJI} | ${SPIN_EMOJI} | ${SPIN_EMOJI} ]** 🎰\n${spinText}`
@@ -171,7 +152,6 @@ module.exports = [
         }
 
         const board = `🎰 **[ ${slot1} | ${slot2} | ${slot3} ]** 🎰`;
-        const recentLine = `📊 ${recent.join(' ') || '—'}`;
         const wildTag = outcome.reels.includes(WILD) ? ' *(🌟 WILD)*' : '';
 
         if (outcome.kind === 'triple') {
@@ -179,8 +159,8 @@ module.exports = [
           return msg.edit(
             L(
               user,
-              `${board}\n🎉 **${label} (${outcome.mult}x)**${wildTag} — **+${payout.toLocaleString()} coins** အနိုင်ရရှိပါတယ်!\n${recentLine}`,
-              `${board}\n🎉 **${label} (${outcome.mult}x)**${wildTag} — You won **+${payout.toLocaleString()} coins**!\n${recentLine}`
+              `${board}\n🎉 **${label} (${outcome.mult}x)**${wildTag} — **+${payout.toLocaleString()} coins** အနိုင်ရရှိပါတယ်!`,
+              `${board}\n🎉 **${label} (${outcome.mult}x)**${wildTag} — You won **+${payout.toLocaleString()} coins**!`
             )
           );
         }
@@ -189,8 +169,8 @@ module.exports = [
           return msg.edit(
             L(
               user,
-              `${board}\n✨ **High Pair (1.2x)**${wildTag} — **+${payout.toLocaleString()} coins** ရရှိပါတယ်!\n${recentLine}`,
-              `${board}\n✨ **High Pair (1.2x)**${wildTag} — You got **+${payout.toLocaleString()} coins**!\n${recentLine}`
+              `${board}\n✨ **High Pair (1.2x)**${wildTag} — **+${payout.toLocaleString()} coins** ရရှိပါတယ်!`,
+              `${board}\n✨ **High Pair (1.2x)**${wildTag} — You got **+${payout.toLocaleString()} coins**!`
             )
           );
         }
@@ -199,8 +179,8 @@ module.exports = [
           return msg.edit(
             L(
               user,
-              `${board}\n🛡️ **Fruit Pair (0.75x Cashback)**${wildTag} — **+${payout.toLocaleString()} coins** ပြန်ရပါတယ်!\n${recentLine}`,
-              `${board}\n🛡️ **Fruit Pair (0.75x Cashback)**${wildTag} — Returned **+${payout.toLocaleString()} coins**!\n${recentLine}`
+              `${board}\n🛡️ **Fruit Pair (0.75x Cashback)**${wildTag} — **+${payout.toLocaleString()} coins** ပြန်ရပါတယ်!`,
+              `${board}\n🛡️ **Fruit Pair (0.75x Cashback)**${wildTag} — Returned **+${payout.toLocaleString()} coins**!`
             )
           );
         }
@@ -208,8 +188,8 @@ module.exports = [
         return msg.edit(
           L(
             user,
-            `${board}\n💸 ဘာမှ မတူလို့ **-${bet.toLocaleString()} coins** ရှုံးသွားပါတယ်။\n${recentLine}`,
-            `${board}\n💸 No matches! You lost **-${bet.toLocaleString()} coins**.\n${recentLine}`
+            `${board}\n💸 ဘာမှ မတူလို့ **-${bet.toLocaleString()} coins** ရှုံးသွားပါတယ်။`,
+            `${board}\n💸 No matches! You lost **-${bet.toLocaleString()} coins**.`
           )
         );
       } finally {
