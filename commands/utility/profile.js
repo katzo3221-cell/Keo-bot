@@ -40,6 +40,19 @@ async function resolvePartnerName(targetDbUser, profileDoc, client) {
   return '';
 }
 
+function formatMarriageDate(marriedAt, viewerUser) {
+  if (!marriedAt) return null;
+  const dateObj = marriedAt instanceof Date ? marriedAt : new Date(marriedAt);
+  if (Number.isNaN(dateObj.getTime())) return null;
+
+  const locale = viewerUser?.lang === 'en' ? 'en-US' : 'en-GB';
+  return dateObj.toLocaleDateString(locale, {
+    year: 'numeric',
+    month: 'short',
+    day: 'numeric',
+  });
+}
+
 function resolveRingInfo(profileDoc, targetDbUser, partnerName, viewerUser) {
   const rawRingRef =
     targetDbUser?.marriedRing ||
@@ -50,12 +63,16 @@ function resolveRingInfo(profileDoc, targetDbUser, partnerName, viewerUser) {
 
   const matched = findRing(rawRingRef);
   const partner = (partnerName || '').trim();
-  const isMarried = Boolean(targetDbUser?.marriedTo || partner || matched || rawRingRef);
+  const formattedDate = formatMarriageDate(targetDbUser?.marriedAt, viewerUser);
+  const isMarried = Boolean(
+    targetDbUser?.marriedTo || partner || matched || rawRingRef || formattedDate
+  );
 
   if (!isMarried) {
     return {
       ringOnlyText: L(viewerUser, '💍 *လက်စွပ် မရှိသေးပါ*', '💍 *No ring*'),
       marriageText: L(viewerUser, '*Partner မရှိသေးပါ*', '*Single*'),
+      marriageDateText: L(viewerUser, '*—*', '*—*'),
     };
   }
 
@@ -73,12 +90,20 @@ function resolveRingInfo(profileDoc, targetDbUser, partnerName, viewerUser) {
     ? `❤️ **${partner}**`
     : L(viewerUser, '*Partner မရှိသေးပါ*', '*Single*');
 
-  const marriageText =
+  const baseMarriage =
     matched || rawRingRef
       ? `${ringOnlyText} • ${partnerDisplay}`
       : partnerDisplay;
 
-  return { ringOnlyText, marriageText };
+  const marriageText = formattedDate
+    ? `${baseMarriage} • 📅 **${formattedDate}**`
+    : baseMarriage;
+
+  const marriageDateText = formattedDate
+    ? `📅 **${formattedDate}**`
+    : L(viewerUser, '*ရက်စွဲ မရှိသေးပါ*', '*Not set*');
+
+  return { ringOnlyText, marriageText, marriageDateText };
 }
 
 function buildLevelInfo(targetDbUser, profileDoc) {
@@ -91,13 +116,6 @@ function buildLevelInfo(targetDbUser, profileDoc) {
   return { level, exp, neededExp, bar };
 }
 
-function formatWinRate(stats) {
-  const played = Number(stats?.gamesPlayed || 0);
-  const won = Number(stats?.gamesWon || 0);
-  if (played <= 0) return '0%';
-  return `${Math.round((won / played) * 100)}%`;
-}
-
 function buildProfileEmbed({
   targetUser,
   targetDbUser,
@@ -106,7 +124,7 @@ function buildProfileEmbed({
   viewerUser,
   view = 'overview',
 }) {
-  const { ringOnlyText, marriageText } = resolveRingInfo(
+  const { ringOnlyText, marriageText, marriageDateText } = resolveRingInfo(
     profileDoc,
     targetDbUser,
     partnerName,
@@ -148,8 +166,8 @@ function buildProfileEmbed({
           inline: true,
         },
         {
-          name: L(viewerUser, '📈 Win Rate', '📈 Win Rate'),
-          value: `**${formatWinRate(stats)}**`,
+          name: L(viewerUser, '📅 Marriage Date', '📅 Marriage Date'),
+          value: marriageDateText,
           inline: true,
         },
         {
@@ -192,6 +210,7 @@ function buildProfileEmbed({
       .setDescription(`${marriageText}\n\n**${L(viewerUser, '🛡️ My Team', '🛡️ My Team')}**\n${teamText}`)
       .addFields(
         { name: L(viewerUser, '💍 Ring', '💍 Ring'), value: ringOnlyText, inline: true },
+        { name: L(viewerUser, '📅 Marriage Date', '📅 Marriage Date'), value: marriageDateText, inline: true },
         { name: L(viewerUser, '🏅 Badges', '🏅 Badges'), value: badgesText, inline: false }
       );
   } else {
@@ -212,8 +231,8 @@ function buildProfileEmbed({
           inline: true,
         },
         {
-          name: L(viewerUser, '📊 Win Rate', '📊 Win Rate'),
-          value: `**${formatWinRate(stats)}**`,
+          name: L(viewerUser, '📅 Marriage Date', '📅 Marriage Date'),
+          value: marriageDateText,
           inline: true,
         },
         {
@@ -256,7 +275,7 @@ function buildProfileComponents(targetUserId, viewerUser, activeView = 'overview
         },
         {
           label: 'Stats',
-          description: L(viewerUser, 'ပွဲအရေအတွက်၊ Win Rate နှင့် အမြတ်', 'Games, Win Rate & Biggest Win'),
+          description: L(viewerUser, 'ပွဲအရေအတွက်၊ Marriage Date နှင့် အမြတ်', 'Games, Marriage Date & Biggest Win'),
           value: 'stats',
           emoji: '📊',
         },
