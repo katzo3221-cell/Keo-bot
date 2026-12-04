@@ -1,203 +1,359 @@
-const { EmbedBuilder } = require('discord.js');
 const {
-  getUser,
-  DAILY_PROFILE_EXP_LIMIT,
-  DAILY_BATTLE_CRATE_LIMIT,
-} = require('../../models/User');
-const ANIMALS = require('../../data/animals');
-const { RINGS } = require('../../data/rings');
-const { CRATE_CODE, CRATE_EMOJI } = require('../../data/shopItems');
-const { getTodayMyanmarDate } = require('../../utils/helpers');
+  EmbedBuilder,
+  ActionRowBuilder,
+  ButtonBuilder,
+  ButtonStyle,
+  StringSelectMenuBuilder,
+  MessageFlags,
+} = require('discord.js');
+const { getUser } = require('../../models/User');
+const { getOrCreateProfile } = require('../../models/Profile');
+const { findRing } = require('../../data/rings');
 const { L } = require('../../utils/i18n');
 
-function buildProgressBar(current, max, size = 10) {
-  const ratio = max > 0 ? Math.min(1, Math.max(0, current / max)) : 0;
-  const filled = Math.round(ratio * size);
-  return '🟦'.repeat(filled) + '⬜'.repeat(size - filled);
+const EPHEMERAL_FLAG = MessageFlags?.Ephemeral ?? 64;
+
+function resolveRingInfo(profileDoc, targetDbUser, viewerUser) {
+  const rawRingRef =
+    profileDoc?.ringId ||
+    profileDoc?.ringCode ||
+    profileDoc?.ringName ||
+    targetDbUser?.ringId ||
+    targetDbUser?.ringCode ||
+    targetDbUser?.ringName ||
+    '';
+
+  const matched = findRing(rawRingRef);
+  const partner = (
+    profileDoc?.partnerName ||
+    targetDbUser?.partnerName ||
+    targetDbUser?.partner ||
+    ''
+  ).trim();
+
+  if (!matched && !rawRingRef && !partner) {
+    return {
+      ringOnlyText: L(viewerUser, '💍 *လက်စွပ် မရှိသေးပါ*', '💍 *No ring*'),
+      marriageText: L(viewerUser, '*Partner မရှိသေးပါ*', '*Single*'),
+    };
+  }
+
+  const ringEmoji = matched?.emoji || '💍';
+  const ringLabel = matched
+    ? L(viewerUser, `${matched.mmName} (${matched.name})`, matched.name)
+    : String(rawRingRef).trim() || L(viewerUser, 'လက်စွပ်', 'Ring');
+
+  const ringOnlyText =
+    matched || rawRingRef
+      ? `${ringEmoji} **${ringLabel}**`
+      : L(viewerUser, '💍 *လက်စွပ် မရှိသေးပါ*', '💍 *No ring*');
+
+  const marriageText = partner
+    ? `${ringEmoji} **${ringLabel}** • ❤️ **${partner}**`
+    : ringOnlyText;
+
+  return { ringOnlyText, marriageText };
 }
 
-function formatRemaining(ms, user) {
-  if (ms <= 0) return L(user, '✅ အဆင်သင့်ဖြစ်ပြီ', '✅ Ready');
-  const totalSec = Math.ceil(ms / 1000);
-  const h = Math.floor(totalSec / 3600);
-  const m = Math.floor((totalSec % 3600) / 60);
-  const s = totalSec % 60;
-  if (h > 0) return `⏳ **${h}h ${m}m ${s}s**`;
-  if (m > 0) return `⏳ **${m}m ${s}s**`;
-  return `⏳ **${s}s**`;
+function buildLevelInfo(xp = 0) {
+  const safeXp = Math.max(0, Number(xp) || 0);
+  const level = Math.floor(Math.sqrt(safeXp / 100)) + 1;
+  const currentLevelXp = (level - 1) * (level - 1) * 100;
+  const nextLevelXp = level * level * 100;
+  const progress = Math.max(
+    0,
+    Math.min(1, (safeXp - currentLevelXp) / Math.max(1, nextLevelXp - currentLevelXp))
+  );
+  const filled = Math.round(progress * 10);
+  const bar = '▰'.repeat(filled) + '▱'.repeat(10 - filled);
+  return { level, safeXp, nextLevelXp, bar };
+}
+
+function formatWinRate(stats) {
+  const played = Number(stats?.gamesPlayed || 0);
+  const won = Number(stats?.gamesWon || 0);
+  if (played <= 0) return '0%';
+  return `${Math.round((won / played) * 100)}%`;
+}
+
+function buildProfileEmbed({ targetUser, targetDbUser, profileDoc, viewerUser, view = 'overview' }) {
+  const { ringOnlyText, marriageText } = resolveRingInfo(profileDoc, targetDbUser, viewerUser);
+  const bioText =
+    (profileDoc.bio || '').trim() ||
+    L(viewerUser, '*About me မရှိသေးပါ*', '*No bio set yet.*');
+  const titleText = (profileDoc.title || '').trim();
+  const balance = Number(targetDbUser?.balance ?? 0);
+  const { level, safeXp, nextLevelXp, bar } = buildLevelInfo(
+    targetDbUser?.xp ?? profileDoc.xp ?? 0
+  );
+  const stats = profileDoc.stats || {};
+
+  const embed = new EmbedBuilder()
+    .setColor(profileDoc.color || '#7C5CFF')
+    .setAuthor({
+      name: `${targetUser.username} (@${targetUser.username})`,
+      iconURL: targetUser.displayAvatarURL(),
+    })
+    .setThumbnail(targetUser.displayAvatarURL({ size: 256 }));
+
+  if (profileDoc.bannerUrl) {
+    embed.setImage(profileDoc.bannerUrl);
+  }
+
+  if (view === 'stats') {
+    embed
+      .setTitle(L(viewerUser, `📊 ${targetUser.username} ၏ Stats`, `📊 ${targetUser.username}'s Stats`))
+      .setDescription(`${marriageText}${titleText ? ` • *${titleText}*` : ''}`)
+      .addFields(
+        {
+          name: L(viewerUser, '🎲 ကစားခဲ့သောပွဲ', '🎲 Games Played'),
+          value: `**${Number(stats.gamesPlayed || 0).toLocaleString()}**`,
+          inline: true,
+        },
+        {
+          name: L(viewerUser, '🏆 အနိုင်ရပွဲ', '🏆 Games Won'),
+          value: `**${Number(stats.gamesWon || 0).toLocaleString()}**`,
+          inline: true,
+        },
+        {
+          name: L(viewerUser, '📈 Win Rate', '📈 Win Rate'),
+          value: `**${formatWinRate(stats)}**`,
+          inline: true,
+        },
+        {
+          name: L(viewerUser, '💸 စုစုပေါင်းလောင်းကြေး', '💸 Total Wagered'),
+          value: `**${Number(stats.totalWagered || 0).toLocaleString()}**`,
+          inline: true,
+        },
+        {
+          name: L(viewerUser, '🔥 အကြီးဆုံးနိုင်ပွဲ', '🔥 Biggest Win'),
+          value: `**${Number(stats.biggestWin || 0).toLocaleString()}**`,
+          inline: true,
+        },
+        {
+          name: L(viewerUser, '✨ Drops / Wishes', '✨ Drops / Wishes'),
+          value: `**${Number(stats.drops || 0)} / ${Number(stats.wishes || 0)}**`,
+          inline: true,
+        }
+      );
+  } else if (view === 'collection') {
+    const teamText =
+      Array.isArray(profileDoc.teamPreview) && profileDoc.teamPreview.length
+        ? profileDoc.teamPreview.slice(0, 3).join(' • ')
+        : L(viewerUser, '*Team မသတ်မှတ်ရသေးပါ*', '*No team set yet.*');
+
+    const badgesText =
+      Array.isArray(profileDoc.badges) && profileDoc.badges.length
+        ? profileDoc.badges.join(' ')
+        : L(viewerUser, '*Badge မရှိသေးပါ*', '*No badges yet.*');
+
+    embed
+      .setTitle(
+        L(
+          viewerUser,
+          `🎒 ${targetUser.username} ၏ Collection`,
+          `🎒 ${targetUser.username}'s Collection`
+        )
+      )
+      .setDescription(`${marriageText}\n\n**${L(viewerUser, '🛡️ My Team', '🛡️ My Team')}**\n${teamText}`)
+      .addFields(
+        { name: L(viewerUser, '💍 Ring', '💍 Ring'), value: ringOnlyText, inline: true },
+        { name: L(viewerUser, '🏅 Badges', '🏅 Badges'), value: badgesText, inline: false }
+      );
+  } else {
+    embed
+      .setTitle(titleText ? `${targetUser.username} • ${titleText}` : `${targetUser.username}`)
+      .setDescription(
+        `**${L(viewerUser, 'About Me', 'About Me')}**\n${bioText}\n\n${marriageText}`
+      )
+      .addFields(
+        {
+          name: L(viewerUser, '💰 Balance', '💰 Balance'),
+          value: `**${balance.toLocaleString()} coins**`,
+          inline: true,
+        },
+        {
+          name: L(viewerUser, '⭐ Level', '⭐ Level'),
+          value: `**Lv. ${level}**`,
+          inline: true,
+        },
+        {
+          name: L(viewerUser, '📊 Win Rate', '📊 Win Rate'),
+          value: `**${formatWinRate(stats)}**`,
+          inline: true,
+        },
+        {
+          name: L(viewerUser, '✨ XP Progress', '✨ XP Progress'),
+          value: `${bar}\n\`${safeXp.toLocaleString()} / ${nextLevelXp.toLocaleString()} XP\``,
+          inline: false,
+        }
+      );
+  }
+
+  return embed;
+}
+
+function buildProfileComponents(targetUserId, viewerUser, activeView = 'overview') {
+  const rowButtons = new ActionRowBuilder().addComponents(
+    new ButtonBuilder()
+      .setCustomId(`kp_view_overview_${targetUserId}`)
+      .setLabel(L(viewerUser, 'Overview', 'Overview'))
+      .setStyle(activeView === 'overview' ? ButtonStyle.Primary : ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`kp_view_stats_${targetUserId}`)
+      .setLabel(L(viewerUser, 'Stats', 'Stats'))
+      .setStyle(activeView === 'stats' ? ButtonStyle.Primary : ButtonStyle.Secondary),
+    new ButtonBuilder()
+      .setCustomId(`kp_view_collection_${targetUserId}`)
+      .setLabel(L(viewerUser, 'Collection', 'Collection'))
+      .setStyle(activeView === 'collection' ? ButtonStyle.Primary : ButtonStyle.Secondary)
+  );
+
+  const rowMenu = new ActionRowBuilder().addComponents(
+    new StringSelectMenuBuilder()
+      .setCustomId(`kp_menu_${targetUserId}`)
+      .setPlaceholder(L(viewerUser, 'Profile Menu ရွေးချယ်ရန်...', 'Select Profile Section...'))
+      .addOptions(
+        {
+          label: 'Overview',
+          description: L(viewerUser, 'Bio, Ring/Partner, Balance နှင့် Level', 'Bio, Ring/Partner, Balance & Level'),
+          value: 'overview',
+          emoji: '🪪',
+        },
+        {
+          label: 'Stats',
+          description: L(viewerUser, 'ပွဲအရေအတွက်၊ Win Rate နှင့် အမြတ်', 'Games, Win Rate & Biggest Win'),
+          value: 'stats',
+          emoji: '📊',
+        },
+        {
+          label: 'Collection',
+          description: L(viewerUser, 'Ring, Team နှင့် Badges', 'Ring, Team & Badges'),
+          value: 'collection',
+          emoji: '🎒',
+        }
+      )
+  );
+
+  return [rowButtons, rowMenu];
 }
 
 module.exports = [
-  // ၁။ Profile နှင့် Level ကြည့်ခြင်း (Kprofile [@user] / Kp / Klvl / Klevel)
   {
-    names: ['profile', 'p', 'lvl', 'level'],
+    names: ['p', 'profile', 'kprofile'],
     async execute(message, args, user) {
-      const targetDiscord = message.mentions.users.first() || message.author;
-      if (targetDiscord.bot) {
+      const targetUser = message.mentions.users.first() || message.author;
+      const targetDbUser = await getUser(targetUser.id, targetUser.username);
+      const profileDoc = await getOrCreateProfile(targetUser.id, targetUser.username);
+
+      let currentView = 'overview';
+
+      const msg = await message.reply({
+        embeds: [
+          buildProfileEmbed({
+            targetUser,
+            targetDbUser,
+            profileDoc,
+            viewerUser: user,
+            view: currentView,
+          }),
+        ],
+        components: buildProfileComponents(targetUser.id, user, currentView),
+      });
+
+      const collector = msg.createMessageComponentCollector({ idle: 60000 });
+
+      collector.on('collect', async (i) => {
+        try {
+          if (i.user.id !== message.author.id) {
+            return i.reply({
+              content: L(
+                user,
+                '❌ ဒီ Profile Menu ကို command ခေါ်သူသာ အသုံးပြုနိုင်ပါတယ်။',
+                '❌ Only the command sender can switch profile tabs.'
+              ),
+              flags: EPHEMERAL_FLAG,
+            });
+          }
+
+          if (i.isButton()) {
+            const parts = i.customId.split('_');
+            currentView = parts[2] || 'overview';
+          } else if (i.isStringSelectMenu()) {
+            currentView = i.values?.[0] || 'overview';
+          }
+
+          const freshDbUser = await getUser(targetUser.id, targetUser.username);
+          const freshProfile = await getOrCreateProfile(targetUser.id, targetUser.username);
+
+          await i.update({
+            embeds: [
+              buildProfileEmbed({
+                targetUser,
+                targetDbUser: freshDbUser,
+                profileDoc: freshProfile,
+                viewerUser: user,
+                view: currentView,
+              }),
+            ],
+            components: buildProfileComponents(targetUser.id, user, currentView),
+          });
+        } catch (err) {
+          console.error('Profile collector error:', err);
+        }
+      });
+
+      collector.on('end', async () => {
+        await msg.edit({ components: [] }).catch(() => {});
+      });
+    },
+  },
+  {
+    names: ['setbio', 'ksetbio'],
+    async execute(message, args, user) {
+      const bio = args.join(' ').trim();
+      if (!bio) {
         return message.reply(
-          L(user, '❌ Bot များ၏ Profile ကို ကြည့်၍ မရပါ။', '❌ You cannot view a bot profile.')
+          L(user, '❌ ဥပမာ — `Ksetbio Keo bot player`', '❌ Example — `Ksetbio Keo bot player`')
+        );
+      }
+      if (bio.length > 240) {
+        return message.reply(
+          L(user, '❌ Bio ကို 240 characters အတွင်းသာ ထည့်ပါ။', '❌ Bio must be 240 characters or fewer.')
         );
       }
 
-      const targetUser =
-        targetDiscord.id === message.author.id
-          ? user
-          : await getUser(targetDiscord.id, targetDiscord.username);
+      const profileDoc = await getOrCreateProfile(message.author.id, message.author.username);
+      profileDoc.bio = bio;
+      await profileDoc.save();
 
-      const todayStr = getTodayMyanmarDate();
-      const profileLvl = targetUser.level || 1;
-      const profileExp = targetUser.exp || 0;
-      const profileNeeded = profileLvl * 150;
-      const dailyExpUsed =
-        targetUser.dailyProfileExpDate === todayStr ? targetUser.dailyProfileExpCount || 0 : 0;
-
-      const battleLvl = targetUser.battleLevel || 1;
-      const battleExp = targetUser.battleExp || 0;
-      const battleNeeded = battleLvl * 100;
-
-      const totalSpecies = ANIMALS.length;
-      const colCount = targetUser.collectedCount || (targetUser.collectedAnimals || []).length;
-
-      // လက်ထပ်ထားပါက လက်စွပ်အရောင်ကို Profile Border Color အဖြစ် သုံးမည်
-      const ringInfo = targetUser.marriedRing
-        ? RINGS.find((r) => r.id === targetUser.marriedRing)
-        : null;
-      const borderColor = targetUser.marriedTo && ringInfo ? ringInfo.color : '#5865F2';
-
-      let marriageValue = L(user, '💔 တစ်ကိုယ်တည်း (Single)', '💔 Single');
-      if (targetUser.marriedTo) {
-        const ringDisplay = ringInfo ? `\`${ringInfo.code}\` ${ringInfo.emoji}` : '💍';
-        const dateStr = targetUser.marriedAt
-          ? new Date(targetUser.marriedAt).toLocaleDateString('en-GB')
-          : '';
-        marriageValue =
-          `${ringDisplay} <@${targetUser.marriedTo}>` +
-          (dateStr ? `\n📅 \`${dateStr}\`` : '');
+      return message.reply(
+        L(user, '✅ Bio ကို ပြောင်းလဲသိမ်းဆည်းပြီးပါပြီ!', '✅ Profile bio updated!')
+      );
+    },
+  },
+  {
+    names: ['settitle', 'ksettitle'],
+    async execute(message, args, user) {
+      const title = args.join(' ').trim();
+      if (!title) {
+        return message.reply(
+          L(user, '❌ ဥပမာ — `Ksettitle Lucky Spinner`', '❌ Example — `Ksettitle Lucky Spinner`')
+        );
+      }
+      if (title.length > 60) {
+        return message.reply(
+          L(user, '❌ Title ကို 60 characters အတွင်းသာ ထည့်ပါ။', '❌ Title must be 60 characters or fewer.')
+        );
       }
 
-      const embed = new EmbedBuilder()
-        .setColor(borderColor)
-        .setAuthor({
-          name: L(user, `${targetDiscord.username} ၏ Profile`, `${targetDiscord.username}'s Profile`),
-          iconURL: targetDiscord.displayAvatarURL({ size: 256 }),
-        })
-        .setThumbnail(targetDiscord.displayAvatarURL({ size: 256 }))
-        .addFields(
-          {
-            name: L(user, `🏅 Profile Level — Lv.${profileLvl}`, `🏅 Profile Level — Lv.${profileLvl}`),
-            value:
-              `${buildProgressBar(profileExp, profileNeeded)} \`${profileExp.toLocaleString()}/${profileNeeded.toLocaleString()} EXP\`\n` +
-              L(
-                user,
-                `*(ယနေ့ EXP: ${dailyExpUsed.toLocaleString()}/${DAILY_PROFILE_EXP_LIMIT.toLocaleString()})*`,
-                `*(Today EXP: ${dailyExpUsed.toLocaleString()}/${DAILY_PROFILE_EXP_LIMIT.toLocaleString()})*`
-              ),
-            inline: false,
-          },
-          {
-            name: `⚔️ Battle Level — Lv.${battleLvl}`,
-            value: `${buildProgressBar(battleExp, battleNeeded)} \`${battleExp.toLocaleString()}/${battleNeeded.toLocaleString()} EXP\``,
-            inline: false,
-          },
-          {
-            name: L(user, '💰 ငွေကြေး နှင့် Crate', '💰 Wallet & Crates'),
-            value:
-              `💰 **${(targetUser.balance || 0).toLocaleString()} coins**\n` +
-              `\`${CRATE_CODE}\` ${CRATE_EMOJI} **×${(targetUser.boxes || 0).toLocaleString()}**`,
-            inline: true,
-          },
-          {
-            name: L(user, '🦁 တိရစ္ဆာန်ရုံ & Collection', '🦁 Zoo & Collection'),
-            value:
-              `💰 **${(targetUser.zooValue || 0).toLocaleString()} coins**\n` +
-              `📖 **${colCount} / ${totalSpecies}** \`(${Math.round((colCount / totalSpecies) * 100)}%)\``,
-            inline: true,
-          },
-          {
-            name: L(user, '💍 လက်ထပ်မှု အခြေအနေ', '💍 Marriage'),
-            value: marriageValue,
-            inline: false,
-          }
-        )
-        .setFooter({
-          text: L(
-            user,
-            `🔥 Daily Streak: ${targetUser.dailyStreak || 0} ရက်`,
-            `🔥 Daily Streak: ${targetUser.dailyStreak || 0} days`
-          ),
-        });
+      const profileDoc = await getOrCreateProfile(message.author.id, message.author.username);
+      profileDoc.title = title;
+      await profileDoc.save();
 
-      return message.reply({ embeds: [embed] });
-    },
-  },
-
-  // ၂။ Cooldown နှင့် Daily Limits စစ်ဆေးခြင်း (Kcd / Kcooldown / Klimits)
-  {
-    names: ['cd', 'cooldown', 'cooldowns', 'limits'],
-    async execute(message, args, user) {
-      const now = Date.now();
-      const todayStr = getTodayMyanmarDate();
-
-      const dailyRem = 24 * 60 * 60 * 1000 - (now - (user.lastDaily || 0));
-      const workRem = 30 * 60 * 1000 - (now - (user.lastWork || 0));
-
-      const dailyExpUsed =
-        user.dailyProfileExpDate === todayStr ? user.dailyProfileExpCount || 0 : 0;
-      const dailyHuntItemUsed =
-        user.dailyHuntItemDate === todayStr ? user.dailyHuntItemCount || 0 : 0;
-      const dailyBattleCrateUsed =
-        user.dailyBattleCrateDate === todayStr ? user.dailyBattleCrateCount || 0 : 0;
-
-      const embed = new EmbedBuilder()
-        .setColor('#3498DB')
-        .setTitle(
-          L(
-            user,
-            `⏱️ ${message.author.username} ၏ Cooldown & နေ့စဉ် Limit များ`,
-            `⏱️ ${message.author.username}'s Cooldowns & Daily Limits`
-          )
-        )
-        .addFields(
-          {
-            name: L(user, '⏳ Command Cooldowns', '⏳ Command Cooldowns'),
-            value:
-              `• \`Kdaily\`: ${formatRemaining(dailyRem, user)}\n` +
-              `• \`Kwork\`: ${formatRemaining(workRem, user)}`,
-            inline: false,
-          },
-          {
-            name: L(user, '📊 နေ့စဉ် ကန့်သတ်ချက်များ (Myanmar Time Reset)', '📊 Daily Limits (Myanmar Time Reset)'),
-            value:
-              L(
-                user,
-                `• ✨ Profile EXP: **${dailyExpUsed.toLocaleString()} / ${DAILY_PROFILE_EXP_LIMIT.toLocaleString()}**\n` +
-                `• 🎒 Hunt Item Drop: **${dailyHuntItemUsed} / 3**\n` +
-                `• ${CRATE_EMOJI} Battle Crate Drop: **${dailyBattleCrateUsed} / ${DAILY_BATTLE_CRATE_LIMIT}**`,
-                `• ✨ Profile EXP: **${dailyExpUsed.toLocaleString()} / ${DAILY_PROFILE_EXP_LIMIT.toLocaleString()}**\n` +
-                `• 🎒 Hunt Item Drop: **${dailyHuntItemUsed} / 3**\n` +
-                `• ${CRATE_EMOJI} Battle Crate Drop: **${dailyBattleCrateUsed} / ${DAILY_BATTLE_CRATE_LIMIT}**`
-              ),
-            inline: false,
-          }
-        );
-
-      return message.reply({ embeds: [embed] });
-    },
-  },
-
-  // ၃။ Avatar ပုံကြည့်ခြင်း (Kavatar [@user] / Kav / Kpfp)
-  {
-    names: ['avater', 'avatar', 'av', 'pfp'],
-    async execute(message, args, user) {
-      const target = message.mentions.users.first() || message.author;
-      const avatarUrl = target.displayAvatarURL({ size: 1024, extension: 'png' });
-
-      const embed = new EmbedBuilder()
-        .setColor('#5865F2')
-        .setTitle(L(user, `🖼️ ${target.username} ၏ Avatar`, `🖼️ ${target.username}'s Avatar`))
-        .setImage(avatarUrl);
-
-      return message.reply({ embeds: [embed] });
+      return message.reply(
+        L(user, '✅ Title ကို ပြောင်းလဲသိမ်းဆည်းပြီးပါပြီ!', '✅ Profile title updated!')
+      );
     },
   },
 ];
