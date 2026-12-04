@@ -12,7 +12,7 @@ const EPHEMERAL_FLAG = MessageFlags?.Ephemeral ?? 64;
 const MAX_BET = 250000;
 
 const channelPatterns = new Map();
-const cfUserStates = new Map();
+const winStreaks = new Map();
 const MAX_CACHE = 2000;
 
 function getChannelPattern(channelId) {
@@ -25,14 +25,14 @@ function getChannelPattern(channelId) {
   return channelPatterns.get(channelId);
 }
 
-function getCfState(userId) {
-  if (!cfUserStates.has(userId)) {
-    if (cfUserStates.size >= MAX_CACHE) {
-      cfUserStates.delete(cfUserStates.keys().next().value);
+function getWinStreak(userId) {
+  if (!winStreaks.has(userId)) {
+    if (winStreaks.size >= MAX_CACHE) {
+      winStreaks.delete(winStreaks.keys().next().value);
     }
-    cfUserStates.set(userId, { winStreak: 0, lossStreak: 0, lossBetSum: 0 });
+    winStreaks.set(userId, 0);
   }
-  return cfUserStates.get(userId);
+  return winStreaks.get(userId);
 }
 
 function parseSide(raw) {
@@ -91,25 +91,13 @@ function buildButtons(bet, lastWon, lastChoice, user, disabled = false) {
   return [row];
 }
 
-function rollOutcome(choice, bet, state) {
-  if (state.lossStreak > 0) {
-    const avgLossBet = state.lossBetSum / state.lossStreak;
-    if (bet > Math.max(100, avgLossBet * 2.5)) {
-      state.lossStreak = 0;
-      state.lossBetSum = 0;
-    }
-  }
-
-  if (Math.random() < 0.015) {
+// 1.5% rare Edge (3x) + 49.25% standard win (2x) — no pity, balanced randomness
+function rollOutcome(choice) {
+  const roll = Math.random();
+  if (roll < 0.015) {
     return { result: 'edge', won: true, mult: 3 };
   }
-
-  let winChance = 0.475;
-  if (state.lossStreak >= 5) winChance = 0.72;
-  else if (state.lossStreak === 4) winChance = 0.62;
-  else if (state.lossStreak === 3) winChance = 0.54;
-
-  const won = Math.random() < winChance;
+  const won = Math.random() < 0.4925;
   const result = won ? choice : choice === 'heads' ? 'tails' : 'heads';
   return { result, won, mult: won ? 2 : 0 };
 }
@@ -117,7 +105,6 @@ function rollOutcome(choice, bet, state) {
 async function playRound(targetMsg, isReply, message, bet, choice, user) {
   const userId = message.author.id;
   const username = message.author.username;
-  const state = getCfState(userId);
   const pattern = getChannelPattern(message.channel.id);
   const choiceText = formatChoiceLabel(choice, user);
 
@@ -139,25 +126,24 @@ async function playRound(targetMsg, isReply, message, bet, choice, user) {
 
   await sleep(1100);
 
-  const outcome = rollOutcome(choice, bet, state);
+  const outcome = rollOutcome(choice);
   const totalReturn = Math.floor(bet * outcome.mult);
   const netProfit = totalReturn - bet;
 
   pattern.push(outcome.result);
   if (pattern.length > 12) pattern.shift();
 
+  let currentStreak = getWinStreak(userId);
   if (outcome.won) {
-    state.winStreak += 1;
-    state.lossStreak = 0;
-    state.lossBetSum = 0;
+    currentStreak += 1;
+    winStreaks.set(userId, currentStreak);
 
     const freshUser = await getUser(userId, username);
     freshUser.balance += totalReturn;
     await freshUser.save();
   } else {
-    state.winStreak = 0;
-    state.lossStreak += 1;
-    state.lossBetSum += bet;
+    currentStreak = 0;
+    winStreaks.set(userId, 0);
   }
 
   const resultText = formatResultLabel(outcome.result, user);
@@ -176,8 +162,8 @@ async function playRound(targetMsg, isReply, message, bet, choice, user) {
     );
   } else if (outcome.won) {
     const streakText =
-      state.winStreak >= 2
-        ? L(user, ` • 🔥 **${state.winStreak} ပွဲဆက်နိုင်!**`, ` • 🔥 **${state.winStreak} Win Streak!**`)
+      currentStreak >= 2
+        ? L(user, ` • 🔥 **${currentStreak} ပွဲဆက်နိုင်!**`, ` • 🔥 **${currentStreak} Win Streak!**`)
         : '';
     finalText = L(
       user,
@@ -201,7 +187,6 @@ async function playRound(targetMsg, isReply, message, bet, choice, user) {
 }
 
 module.exports = [
-  // Coinflip ကစားခြင်း (Kcf / Kcoinflip) — Pattern Bar + Soft Pity + Rare 3x Edge + Replay Buttons
   {
     names: ['cf', 'coinflip'],
     async execute(message, args, user) {

@@ -5,7 +5,6 @@ const { L } = require('../../utils/i18n');
 // Discord Application Animated Emoji (e.g. '<a:slot_spin:1234567890123456789>') or fallback emoji
 const SPIN_EMOJI = '🔄';
 const WILD = '🌟';
-const MAX_BET = 250000;
 
 const SYMBOLS = [
   { key: 'seven', emoji: '7️⃣', mult: 20, mm: 'ဂျက်ပေါ့ (7️⃣)', en: 'JACKPOT (7️⃣)' },
@@ -17,20 +16,20 @@ const SYMBOLS = [
   { key: 'cherry', emoji: '🍒', mult: 1.5, mm: 'ချယ်ရီသီး (🍒)', en: 'CHERRY (🍒)' },
 ];
 
-const HIGH_SYMBOLS = SYMBOLS.slice(0, 3); // 7️⃣, 💎, 🔔
-const LOW_SYMBOLS = SYMBOLS.slice(3);     // 🍉, 🍇, 🍋, 🍒
+const HIGH_SYMBOLS = SYMBOLS.slice(0, 3);
+const LOW_SYMBOLS = SYMBOLS.slice(3);
 
-const slotStates = new Map();
+const slotRecentMap = new Map();
 const MAX_STATES = 2000;
 
-function getSlotState(userId) {
-  if (!slotStates.has(userId)) {
-    if (slotStates.size >= MAX_STATES) {
-      slotStates.delete(slotStates.keys().next().value);
+function getRecentList(userId) {
+  if (!slotRecentMap.has(userId)) {
+    if (slotRecentMap.size >= MAX_STATES) {
+      slotRecentMap.delete(slotRecentMap.keys().next().value);
     }
-    slotStates.set(userId, { fever: 0, feverBetSum: 0, recent: [] });
+    slotRecentMap.set(userId, []);
   }
-  return slotStates.get(userId);
+  return slotRecentMap.get(userId);
 }
 
 function pickRandom(arr) {
@@ -64,29 +63,19 @@ function makeLossReels() {
   return [pool[0].emoji, pool[1].emoji, pool[2].emoji];
 }
 
-function rollSlotOutcome(isFever) {
-  const table = isFever
-    ? [
-        { type: 'triple', sym: SYMBOLS[0], weight: 2.0 },
-        { type: 'triple', sym: SYMBOLS[1], weight: 5.0 },
-        { type: 'triple', sym: SYMBOLS[2], weight: 10.0 },
-        { type: 'triple', sym: SYMBOLS[3], weight: 15.0 },
-        { type: 'triple', sym: SYMBOLS[4], weight: 20.0 },
-        { type: 'triple', sym: SYMBOLS[5], weight: 25.0 },
-        { type: 'triple', sym: SYMBOLS[6], weight: 23.0 },
-      ]
-    : [
-        { type: 'triple', sym: SYMBOLS[0], weight: 0.4 },
-        { type: 'triple', sym: SYMBOLS[1], weight: 0.8 },
-        { type: 'triple', sym: SYMBOLS[2], weight: 1.5 },
-        { type: 'triple', sym: SYMBOLS[3], weight: 2.8 },
-        { type: 'triple', sym: SYMBOLS[4], weight: 4.5 },
-        { type: 'triple', sym: SYMBOLS[5], weight: 7.0 },
-        { type: 'triple', sym: SYMBOLS[6], weight: 9.0 },
-        { type: 'highPair', weight: 8.0 },
-        { type: 'lowPair', weight: 14.0 },
-        { type: 'loss', weight: 52.0 },
-      ];
+function rollSlotOutcome() {
+  const table = [
+    { type: 'triple', sym: SYMBOLS[0], weight: 0.4 },
+    { type: 'triple', sym: SYMBOLS[1], weight: 0.8 },
+    { type: 'triple', sym: SYMBOLS[2], weight: 1.5 },
+    { type: 'triple', sym: SYMBOLS[3], weight: 2.8 },
+    { type: 'triple', sym: SYMBOLS[4], weight: 4.5 },
+    { type: 'triple', sym: SYMBOLS[5], weight: 7.0 },
+    { type: 'triple', sym: SYMBOLS[6], weight: 9.0 },
+    { type: 'highPair', weight: 8.0 },
+    { type: 'lowPair', weight: 14.0 },
+    { type: 'loss', weight: 52.0 },
+  ];
 
   const total = table.reduce((sum, item) => sum + item.weight, 0);
   let r = Math.random() * total;
@@ -100,12 +89,7 @@ function rollSlotOutcome(isFever) {
   }
 
   if (picked.type === 'triple') {
-    return {
-      kind: 'triple',
-      sym: picked.sym,
-      mult: picked.sym.mult,
-      reels: makeTripleReels(picked.sym),
-    };
+    return { kind: 'triple', sym: picked.sym, mult: picked.sym.mult, reels: makeTripleReels(picked.sym) };
   }
   if (picked.type === 'highPair') {
     const sym = pickRandom(HIGH_SYMBOLS);
@@ -118,13 +102,7 @@ function rollSlotOutcome(isFever) {
   return { kind: 'loss', sym: null, mult: 0, reels: makeLossReels() };
 }
 
-function formatFeverBar(fever) {
-  const filled = Math.min(5, Math.max(0, fever));
-  return '🔥'.repeat(filled) + '▫️'.repeat(5 - filled) + ` (${filled}/5)`;
-}
-
 module.exports = [
-  // Slots ကစားခြင်း (Ks / Kslots) — Option 1: 1-Row Spin GIF + Tiered Multipliers + Fever Meter
   {
     names: ['s', 'slots'],
     async execute(message, args, user) {
@@ -156,54 +134,23 @@ module.exports = [
         currentUser.balance -= bet;
         await currentUser.save();
 
-        const state = getSlotState(message.author.id);
-        let isFever = false;
-        let feverNote = '';
-
-        if (state.fever >= 5) {
-          const maxFeverBet = Math.max(100, (state.feverBetSum / 5) * 2.5);
-          if (bet <= maxFeverBet) {
-            isFever = true;
-            state.fever = 0;
-            state.feverBetSum = 0;
-          } else {
-            feverNote = L(
-              user,
-              `\n*(ℹ️ Fever သုံးရန် **${Math.floor(maxFeverBet).toLocaleString()} coins** အောက် လောင်းပါ — Fever သိမ်းထားပါတယ်)*`,
-              `\n*(ℹ️ Bet ≤ **${Math.floor(maxFeverBet).toLocaleString()} coins** to trigger saved Fever Spin)*`
-            );
-          }
-        }
-
-        const outcome = rollSlotOutcome(isFever);
+        const outcome = rollSlotOutcome();
         const [slot1, slot2, slot3] = outcome.reels;
         const payout = Math.floor(bet * outcome.mult);
 
-        if (outcome.kind === 'loss') {
-          if (state.fever < 5) {
-            state.fever += 1;
-            state.feverBetSum += bet;
-          }
-          state.recent.push('❌');
-        } else if (outcome.kind === 'lowPair') {
-          state.recent.push('🛡️');
-        } else {
-          state.recent.push(outcome.sym.emoji);
-        }
-        if (state.recent.length > 10) state.recent.shift();
+        const recent = getRecentList(message.author.id);
+        if (outcome.kind === 'loss') recent.push('❌');
+        else if (outcome.kind === 'lowPair') recent.push('🛡️');
+        else recent.push(outcome.sym.emoji);
+        if (recent.length > 10) recent.shift();
 
-        const header = isFever
-          ? L(user, '🔥 **FEVER SPIN!**', '🔥 **FEVER SPIN!**')
-          : L(user, '*Slot စက်လှည့်နေပါသည်...*', '*Spinning the slots...*');
-
+        const spinText = L(user, '*Slot စက်လှည့်နေပါသည်...*', '*Spinning the slots...*');
         const msg = await message.reply(
-          `🎰 **[ ${SPIN_EMOJI} | ${SPIN_EMOJI} | ${SPIN_EMOJI} ]** 🎰\n${header}`
+          `🎰 **[ ${SPIN_EMOJI} | ${SPIN_EMOJI} | ${SPIN_EMOJI} ]** 🎰\n${spinText}`
         );
 
         await sleep(650);
-        await msg.edit(
-          `🎰 **[ ${slot1} | ${SPIN_EMOJI} | ${SPIN_EMOJI} ]** 🎰\n${header}`
-        );
+        await msg.edit(`🎰 **[ ${slot1} | ${SPIN_EMOJI} | ${SPIN_EMOJI} ]** 🎰\n${spinText}`);
 
         await sleep(650);
         const suspense = slot1 === slot2;
@@ -211,7 +158,7 @@ module.exports = [
           `🎰 **[ ${slot1} | ${slot2} | ${SPIN_EMOJI} ]** 🎰\n${
             suspense
               ? L(user, '⚡ **ဆက်တူနေပြီ! နောက်ဆုံးတစ်လုံး...**', '⚡ **MATCHING PAIR! Final reel...**')
-              : header
+              : spinText
           }`
         );
 
@@ -224,11 +171,7 @@ module.exports = [
         }
 
         const board = `🎰 **[ ${slot1} | ${slot2} | ${slot3} ]** 🎰`;
-        const feverLine = L(
-          user,
-          `🔥 Fever: ${formatFeverBar(state.fever)} • 📊 ${state.recent.join(' ') || '—'}`,
-          `🔥 Fever: ${formatFeverBar(state.fever)} • 📊 ${state.recent.join(' ') || '—'}`
-        );
+        const recentLine = `📊 ${recent.join(' ') || '—'}`;
         const wildTag = outcome.reels.includes(WILD) ? ' *(🌟 WILD)*' : '';
 
         if (outcome.kind === 'triple') {
@@ -236,8 +179,8 @@ module.exports = [
           return msg.edit(
             L(
               user,
-              `${board}\n🎉 **${label} (${outcome.mult}x)**${wildTag} — **+${payout.toLocaleString()} coins** အနိုင်ရရှိပါတယ်!\n${feverLine}${feverNote}`,
-              `${board}\n🎉 **${label} (${outcome.mult}x)**${wildTag} — You won **+${payout.toLocaleString()} coins**!\n${feverLine}${feverNote}`
+              `${board}\n🎉 **${label} (${outcome.mult}x)**${wildTag} — **+${payout.toLocaleString()} coins** အနိုင်ရရှိပါတယ်!\n${recentLine}`,
+              `${board}\n🎉 **${label} (${outcome.mult}x)**${wildTag} — You won **+${payout.toLocaleString()} coins**!\n${recentLine}`
             )
           );
         }
@@ -246,8 +189,8 @@ module.exports = [
           return msg.edit(
             L(
               user,
-              `${board}\n✨ **High Pair (1.2x)**${wildTag} — **+${payout.toLocaleString()} coins** ရရှိပါတယ်!\n${feverLine}${feverNote}`,
-              `${board}\n✨ **High Pair (1.2x)**${wildTag} — You got **+${payout.toLocaleString()} coins**!\n${feverLine}${feverNote}`
+              `${board}\n✨ **High Pair (1.2x)**${wildTag} — **+${payout.toLocaleString()} coins** ရရှိပါတယ်!\n${recentLine}`,
+              `${board}\n✨ **High Pair (1.2x)**${wildTag} — You got **+${payout.toLocaleString()} coins**!\n${recentLine}`
             )
           );
         }
@@ -256,8 +199,8 @@ module.exports = [
           return msg.edit(
             L(
               user,
-              `${board}\n🛡️ **Fruit Pair (0.75x Cashback)**${wildTag} — **+${payout.toLocaleString()} coins** ပြန်ရပါတယ်!\n${feverLine}${feverNote}`,
-              `${board}\n🛡️ **Fruit Pair (0.75x Cashback)**${wildTag} — Returned **+${payout.toLocaleString()} coins**!\n${feverLine}${feverNote}`
+              `${board}\n🛡️ **Fruit Pair (0.75x Cashback)**${wildTag} — **+${payout.toLocaleString()} coins** ပြန်ရပါတယ်!\n${recentLine}`,
+              `${board}\n🛡️ **Fruit Pair (0.75x Cashback)**${wildTag} — Returned **+${payout.toLocaleString()} coins**!\n${recentLine}`
             )
           );
         }
@@ -265,8 +208,8 @@ module.exports = [
         return msg.edit(
           L(
             user,
-            `${board}\n💸 ဘာမှ မတူလို့ **-${bet.toLocaleString()} coins** ရှုံးသွားပါတယ်။\n${feverLine}${feverNote}`,
-            `${board}\n💸 No matches! You lost **-${bet.toLocaleString()} coins**.\n${feverLine}${feverNote}`
+            `${board}\n💸 ဘာမှ မတူလို့ **-${bet.toLocaleString()} coins** ရှုံးသွားပါတယ်။\n${recentLine}`,
+            `${board}\n💸 No matches! You lost **-${bet.toLocaleString()} coins**.\n${recentLine}`
           )
         );
       } finally {
