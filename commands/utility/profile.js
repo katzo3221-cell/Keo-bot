@@ -13,25 +13,46 @@ const { L } = require('../../utils/i18n');
 
 const EPHEMERAL_FLAG = MessageFlags?.Ephemeral ?? 64;
 
-function resolveRingInfo(profileDoc, targetDbUser, viewerUser) {
+async function resolvePartnerName(targetDbUser, profileDoc, client) {
+  const directName = (
+    targetDbUser?.marriedToName ||
+    profileDoc?.partnerName ||
+    ''
+  ).trim();
+  if (directName) return directName;
+
+  const partnerId = (
+    targetDbUser?.marriedTo ||
+    profileDoc?.partnerId ||
+    ''
+  ).trim();
+  if (!partnerId) return '';
+
+  if (client) {
+    const cached = client.users.cache.get(partnerId);
+    if (cached?.username) return cached.username;
+    try {
+      const fetched = await client.users.fetch(partnerId);
+      if (fetched?.username) return fetched.username;
+    } catch (_) {}
+  }
+
+  return '';
+}
+
+function resolveRingInfo(profileDoc, targetDbUser, partnerName, viewerUser) {
   const rawRingRef =
+    targetDbUser?.marriedRing ||
     profileDoc?.ringId ||
     profileDoc?.ringCode ||
     profileDoc?.ringName ||
-    targetDbUser?.ringId ||
-    targetDbUser?.ringCode ||
-    targetDbUser?.ringName ||
     '';
 
   const matched = findRing(rawRingRef);
-  const partner = (
-    profileDoc?.partnerName ||
-    targetDbUser?.partnerName ||
-    targetDbUser?.partner ||
-    ''
-  ).trim();
+  const partner = (partnerName || '').trim();
+  const isMarried = Boolean(targetDbUser?.marriedTo || partner || matched || rawRingRef);
 
-  if (!matched && !rawRingRef && !partner) {
+  if (!isMarried) {
     return {
       ringOnlyText: L(viewerUser, '💍 *လက်စွပ် မရှိသေးပါ*', '💍 *No ring*'),
       marriageText: L(viewerUser, '*Partner မရှိသေးပါ*', '*Single*'),
@@ -48,25 +69,26 @@ function resolveRingInfo(profileDoc, targetDbUser, viewerUser) {
       ? `${ringEmoji} **${ringLabel}**`
       : L(viewerUser, '💍 *လက်စွပ် မရှိသေးပါ*', '💍 *No ring*');
 
-  const marriageText = partner
-    ? `${ringEmoji} **${ringLabel}** • ❤️ **${partner}**`
-    : ringOnlyText;
+  const partnerDisplay = partner
+    ? `❤️ **${partner}**`
+    : L(viewerUser, '*Partner မရှိသေးပါ*', '*Single*');
+
+  const marriageText =
+    matched || rawRingRef
+      ? `${ringOnlyText} • ${partnerDisplay}`
+      : partnerDisplay;
 
   return { ringOnlyText, marriageText };
 }
 
-function buildLevelInfo(xp = 0) {
-  const safeXp = Math.max(0, Number(xp) || 0);
-  const level = Math.floor(Math.sqrt(safeXp / 100)) + 1;
-  const currentLevelXp = (level - 1) * (level - 1) * 100;
-  const nextLevelXp = level * level * 100;
-  const progress = Math.max(
-    0,
-    Math.min(1, (safeXp - currentLevelXp) / Math.max(1, nextLevelXp - currentLevelXp))
-  );
+function buildLevelInfo(targetDbUser, profileDoc) {
+  const level = Math.max(1, Number(targetDbUser?.level ?? 1) || 1);
+  const exp = Math.max(0, Number(targetDbUser?.exp ?? profileDoc?.xp ?? 0) || 0);
+  const neededExp = level * 150;
+  const progress = Math.max(0, Math.min(1, exp / Math.max(1, neededExp)));
   const filled = Math.round(progress * 10);
   const bar = '▰'.repeat(filled) + '▱'.repeat(10 - filled);
-  return { level, safeXp, nextLevelXp, bar };
+  return { level, exp, neededExp, bar };
 }
 
 function formatWinRate(stats) {
@@ -76,16 +98,26 @@ function formatWinRate(stats) {
   return `${Math.round((won / played) * 100)}%`;
 }
 
-function buildProfileEmbed({ targetUser, targetDbUser, profileDoc, viewerUser, view = 'overview' }) {
-  const { ringOnlyText, marriageText } = resolveRingInfo(profileDoc, targetDbUser, viewerUser);
+function buildProfileEmbed({
+  targetUser,
+  targetDbUser,
+  profileDoc,
+  partnerName,
+  viewerUser,
+  view = 'overview',
+}) {
+  const { ringOnlyText, marriageText } = resolveRingInfo(
+    profileDoc,
+    targetDbUser,
+    partnerName,
+    viewerUser
+  );
   const bioText =
     (profileDoc.bio || '').trim() ||
     L(viewerUser, '*About me မရှိသေးပါ*', '*No bio set yet.*');
   const titleText = (profileDoc.title || '').trim();
   const balance = Number(targetDbUser?.balance ?? 0);
-  const { level, safeXp, nextLevelXp, bar } = buildLevelInfo(
-    targetDbUser?.xp ?? profileDoc.xp ?? 0
-  );
+  const { level, exp, neededExp, bar } = buildLevelInfo(targetDbUser, profileDoc);
   const stats = profileDoc.stats || {};
 
   const embed = new EmbedBuilder()
@@ -138,9 +170,11 @@ function buildProfileEmbed({ targetUser, targetDbUser, profileDoc, viewerUser, v
       );
   } else if (view === 'collection') {
     const teamText =
-      Array.isArray(profileDoc.teamPreview) && profileDoc.teamPreview.length
-        ? profileDoc.teamPreview.slice(0, 3).join(' • ')
-        : L(viewerUser, '*Team မသတ်မှတ်ရသေးပါ*', '*No team set yet.*');
+      Array.isArray(targetDbUser?.battleTeam) && targetDbUser.battleTeam.length
+        ? targetDbUser.battleTeam.slice(0, 3).join(' • ')
+        : Array.isArray(profileDoc.teamPreview) && profileDoc.teamPreview.length
+          ? profileDoc.teamPreview.slice(0, 3).join(' • ')
+          : L(viewerUser, '*Team မသတ်မှတ်ရသေးပါ*', '*No team set yet.*');
 
     const badgesText =
       Array.isArray(profileDoc.badges) && profileDoc.badges.length
@@ -184,7 +218,7 @@ function buildProfileEmbed({ targetUser, targetDbUser, profileDoc, viewerUser, v
         },
         {
           name: L(viewerUser, '✨ XP Progress', '✨ XP Progress'),
-          value: `${bar}\n\`${safeXp.toLocaleString()} / ${nextLevelXp.toLocaleString()} XP\``,
+          value: `${bar}\n\`${exp.toLocaleString()} / ${neededExp.toLocaleString()} XP\``,
           inline: false,
         }
       );
@@ -245,6 +279,7 @@ module.exports = [
       const targetUser = message.mentions.users.first() || message.author;
       const targetDbUser = await getUser(targetUser.id, targetUser.username);
       const profileDoc = await getOrCreateProfile(targetUser.id, targetUser.username);
+      const partnerName = await resolvePartnerName(targetDbUser, profileDoc, message.client);
 
       let currentView = 'overview';
 
@@ -254,6 +289,7 @@ module.exports = [
             targetUser,
             targetDbUser,
             profileDoc,
+            partnerName,
             viewerUser: user,
             view: currentView,
           }),
@@ -285,6 +321,11 @@ module.exports = [
 
           const freshDbUser = await getUser(targetUser.id, targetUser.username);
           const freshProfile = await getOrCreateProfile(targetUser.id, targetUser.username);
+          const freshPartnerName = await resolvePartnerName(
+            freshDbUser,
+            freshProfile,
+            message.client
+          );
 
           await i.update({
             embeds: [
@@ -292,6 +333,7 @@ module.exports = [
                 targetUser,
                 targetDbUser: freshDbUser,
                 profileDoc: freshProfile,
+                partnerName: freshPartnerName,
                 viewerUser: user,
                 view: currentView,
               }),
