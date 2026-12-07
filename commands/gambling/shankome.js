@@ -71,6 +71,7 @@ function compareSkmHands(h1, h2) {
 }
 
 module.exports = [
+  // ရှမ်းကိုးမီး — Solo & PvP (Kskm <amount> နှင့် Kskm @user <amount>)
   {
     names: ['skm', 'shan'],
     async execute(message, args, user) {
@@ -176,6 +177,7 @@ module.exports = [
                 return i.deferUpdate().catch(() => {});
               }
 
+              // Reject ခလုတ်ကို စိန်ခေါ်သူရော စိန်ခေါ်ခံရသူပါ ၂ ယောက်လုံး နှိပ်နိုင်မည်
               if (i.customId === 'skmpvp_reject') {
                 if (i.user.id !== opponent.id && i.user.id !== message.author.id) {
                   return i.reply({
@@ -493,6 +495,7 @@ module.exports = [
                 });
 
                 gameCollector.on('end', async (_, reason) => {
+                  // Admin က ပွဲကစားနေတုန်း Message ဖျက်လိုက်ပါက နှစ်ဖက်လုံး ငွေပြန်အမ်းပြီး Lock ဖြုတ်မည်
                   if (reason === 'messageDelete' && !resolved) {
                     resolved = true;
                     try {
@@ -574,6 +577,7 @@ module.exports = [
             const dEval = evaluateSkm(dealerHand, user);
             const freshUser = await getUser(message.author.id, message.author.username);
 
+            // အမှတ်တူပါက အဆ (mult) ပိုကြီးသူ အနိုင်ရမည် — အဆပါတူမှသာ ဒိုင်စားမည်
             let playerWon = false;
             let tieReasonNote = '';
 
@@ -585,7 +589,7 @@ module.exports = [
               playerWon = pEval.mult > dEval.mult;
               tieReasonNote = playerWon
                 ? L(user, ' *(အမှတ်တူ အဆပိုကြီး၍ အနိုင်ရပါသည်)*', ' *(Won tie with higher multiplier)*')
-                : L(user, ' *(အမှတ်တူ ဒိုင်အဆပိုကြီး၍ ရှုံးပါသည်)*', ' *(Lost tie to dealer\'s higher multiplier)*');
+                : L(user, ' *(အမှတ်တူ ဒိုင်အဆပိုကြီး၍ ရှုံးပါသည်)*', " *(Lost tie to dealer's higher multiplier)*");
             } else {
               playerWon = false;
               tieReasonNote = L(user, ' *(အမှတ်နှင့် အဆတူ ဒိုင်စားပါသည်)*', ' *(Dealer wins exact ties)*');
@@ -627,17 +631,33 @@ module.exports = [
                 )
               )
               .addFields(
-                { name: L(user, `🧑 သင့်ဖဲ (${pEval.label})`, `🧑 Your Hand (${pEval.label})`), value: formatHand(playerHand), inline: true },
-                { name: L(user, `🤖 ဒိုင်ဖဲ (${dEval.label})`, `🤖 Dealer (${dEval.label})`), value: formatHand(dealerHand), inline: true }
+                {
+                  name: L(user, `🧑 သင့်ဖဲ (${pEval.label})`, `🧑 Your Hand (${pEval.label})`),
+                  value: formatHand(playerHand),
+                  inline: true,
+                },
+                {
+                  name: L(user, `🤖 ဒိုင်ဖဲ (${dEval.label})`, `🤖 Dealer (${dEval.label})`),
+                  value: formatHand(dealerHand),
+                  inline: true,
+                }
               )
               .setDescription(desc);
 
-            if (interaction && !interaction.replied && !interaction.deferred) {
-              await interaction.update({ embeds: [finalEmbed], components: [] }).catch(async () => {
-                if (targetMsg) {
-                  await targetMsg.edit({ embeds: [finalEmbed], components: [] }).catch(() => {});
-                }
-              });
+            if (interaction) {
+              if (!interaction.replied && !interaction.deferred) {
+                await interaction.update({ embeds: [finalEmbed], components: [] }).catch(async () => {
+                  if (targetMsg) {
+                    await targetMsg.edit({ embeds: [finalEmbed], components: [] }).catch(() => {});
+                  }
+                });
+              } else {
+                await interaction.editReply({ embeds: [finalEmbed], components: [] }).catch(async () => {
+                  if (targetMsg) {
+                    await targetMsg.edit({ embeds: [finalEmbed], components: [] }).catch(() => {});
+                  }
+                });
+              }
             } else if (targetMsg) {
               await targetMsg.edit({ embeds: [finalEmbed], components: [] }).catch(() => {});
             } else {
