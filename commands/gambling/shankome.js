@@ -71,7 +71,6 @@ function compareSkmHands(h1, h2) {
 }
 
 module.exports = [
-  // ရှမ်းကိုးမီး — Solo & PvP (Kskm <amount> နှင့် Kskm @user <amount>)
   {
     names: ['skm', 'shan'],
     async execute(message, args, user) {
@@ -553,8 +552,9 @@ module.exports = [
 
       try {
         const deck = createShuffledDeck();
-        user.balance -= bet;
-        await user.save();
+        const freshStartUser = await getUser(message.author.id, message.author.username);
+        freshStartUser.balance -= bet;
+        await freshStartUser.save();
 
         const playerHand = [deck.pop(), deck.pop()];
         const dealerHand = [deck.pop(), deck.pop()];
@@ -632,7 +632,7 @@ module.exports = [
               )
               .setDescription(desc);
 
-            if (interaction) {
+            if (interaction && !interaction.replied && !interaction.deferred) {
               await interaction.update({ embeds: [finalEmbed], components: [] }).catch(async () => {
                 if (targetMsg) {
                   await targetMsg.edit({ embeds: [finalEmbed], components: [] }).catch(() => {});
