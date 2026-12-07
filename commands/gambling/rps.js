@@ -5,516 +5,1155 @@ const {
   ButtonStyle,
   MessageFlags,
 } = require('discord.js');
-const { getUser } = require('../../models/User');
-const { isOwner } = require('../../utils/helpers');
-const { activeGambling, validateBet, extractBetAndOpponent } = require('../../utils/gamblingState');
-const { L, isEn } = require('../../utils/i18n');
 
-// နှိပ်သူတစ်ဦးတည်းသာ မြင်ရစေမည့် Ephemeral Flag (64)
-const EPHEMERAL_FLAG = MessageFlags?.Ephemeral ?? 64;
+const {
+  User,
+  getUser,
+} = require('../../models/User');
 
-function getRpsLabels(langTarget) {
-  return isEn(langTarget)
-    ? { rock: '🪨 Rock', scissors: '✂️ Scissors', paper: '📄 Paper' }
-    : { rock: '🪨 ကျောက်တုံး', scissors: '✂️ ကတ်ကြေး', paper: '📄 စက္ကူ' };
+const {
+  activeGambling,
+  processingUsers,
+  validateBet,
+  extractBetAndOpponent,
+} = require('../../utils/gamblingState');
+
+const {
+  L,
+  isEn,
+} = require('../../utils/i18n');
+
+const EPHEMERAL_FLAG =
+  MessageFlags?.Ephemeral ?? 64;
+
+const INVITE_TIMEOUT = 30000;
+const GAME_TIMEOUT = 45000;
+
+const MOVES = [
+  'rock',
+  'paper',
+  'scissors',
+];
+
+// ======================================
+// RPS LABELS
+// ======================================
+
+function getRpsLabels(target) {
+  return isEn(target)
+    ? {
+        rock: '🪨 Rock',
+        scissors: '✂️ Scissors',
+        paper: '📄 Paper',
+      }
+    : {
+        rock: '🪨 ကျောက်တုံး',
+        scissors: '✂️ ကတ်ကြေး',
+        paper: '📄 စက္ကူ',
+      };
 }
 
-function getCounterLabels(langTarget) {
-  return isEn(langTarget)
-    ? { rock: '📄 Paper', scissors: '🪨 Rock', paper: '✂️ Scissors' }
-    : { rock: '📄 စက္ကူ', scissors: '🪨 ကျောက်တုံး', paper: '✂️ ကတ်ကြေး' };
+// ======================================
+// WINNER CALCULATION
+// ======================================
+
+function getWinner(p1, p2, c1, c2) {
+  if (!c1 && !c2) return null;
+  if (!c1) return p2;
+  if (!c2) return p1;
+  if (c1 === c2) return null;
+
+  const beats = {
+    rock: 'scissors',
+    scissors: 'paper',
+    paper: 'rock',
+  };
+
+  return beats[c1] === c2 ? p1 : p2;
 }
+
+// ======================================
+// EPHEMERAL RESPONSE
+// ======================================
+
+function privateReply(i, content) {
+  return i.reply({
+    content,
+    flags: EPHEMERAL_FLAG,
+  }).catch(err => {
+    console.error(
+      'RPS Interaction Reply:',
+      err
+    );
+  });
+}
+
+// ======================================
+// TRANSACTION ERROR
+// ======================================
+
+class TransferRejected extends Error {
+  constructor() {
+    super('RPS transfer rejected');
+  }
+}
+
+// ======================================
+// ATOMIC COIN TRANSFER
+// ======================================
+
+async function settleMatch(
+  winnerId,
+  loserId,
+  bet
+) {
+  if (
+    winnerId === loserId ||
+    !Number.isSafeInteger(bet) ||
+    bet <= 0
+  ) {
+    throw new Error(
+      'Invalid RPS settlement'
+    );
+  }
+
+  try {
+    await User.db.transaction(
+      async session => {
+
+        // Deduct loser balance
+
+        const debit =
+          await User.updateOne(
+            {
+              userId: loserId,
+
+              isBanned: {
+                $ne: true,
+              },
+
+              balance: {
+                $gte: bet,
+              },
+            },
+            {
+              $inc: {
+                balance: -bet,
+              },
+            },
+            { session }
+          );
+
+        if (debit.matchedCount !== 1) {
+          throw new TransferRejected();
+        }
+
+        // Credit winner balance
+
+        const credit =
+          await User.updateOne(
+            {
+              userId: winnerId,
+
+              isBanned: {
+                $ne: true,
+              },
+
+              balance: {
+                $gte: bet,
+                $lte:
+                  Number.MAX_SAFE_INTEGER -
+                  bet,
+              },
+            },
+            {
+              $inc: {
+                balance: bet,
+              },
+            },
+            { session }
+          );
+
+        if (credit.matchedCount !== 1) {
+          throw new TransferRejected();
+        }
+      }
+    );
+
+    return true;
+
+  } catch (err) {
+    if (err instanceof TransferRejected) {
+      return false;
+    }
+
+    throw err;
+  }
+}
+
+// ======================================
+// RPS COMMAND
+// ======================================
 
 module.exports = [
-  // သူငယ်ချင်းချင်း ကျောက်တုံး-ကတ်ကြေး-စက္ကူ လောင်းကစား (Krps / Kduel @user <amount>)
   {
     names: ['rps', 'duel'],
-    async execute(message, args, user) {
-      if (activeGambling.has(message.author.id)) {
-        return message.reply(
-          L(
-            user,
-            '🎲 သင်သည် လောင်းကစားပွဲတစ်ခု ကစားနေဆဲ ဖြစ်ပါတယ်! အရင်ပွဲ ပြီးအောင် စောင့်ပါ။',
-            '🎲 You already have an active gambling game! Finish it first.'
-          )
-        );
-      }
 
-      const { opponent, betArg } = extractBetAndOpponent(message, args);
+    async execute(message, args, user) {
+
+      const p1 = message.author;
+
+      const { opponent, betArg } =
+        extractBetAndOpponent(
+          message,
+          args
+        );
+
+      // ==================================
+      // VALIDATION
+      // ==================================
+
       if (!opponent || opponent.bot) {
         return message.reply(
           L(
             user,
-            '❌ စိန်ခေါ်မယ့် သူငယ်ချင်းကို Mention ခေါ်ပါ! (ဥပမာ - `Krps @User 1000`)',
-            '❌ Please mention a friend to challenge! (e.g. `Krps @User 1000`)'
+            '❌ စိန်ခေါ်မည့်သူကို Mention ခေါ်ပါ။ `Krps @User 1000`',
+            '❌ Mention a player. `Krps @User 1000`'
           )
         );
       }
-      if (opponent.id === message.author.id) {
-        return message.reply(
-          L(user, '❌ ကိုယ့်ကိုယ်ကိုယ် ပြန်စိန်ခေါ်၍ မရပါ။', '❌ You cannot challenge yourself.')
-        );
-      }
-      if (activeGambling.has(opponent.id)) {
+
+      const p2 = opponent;
+
+      if (p1.id === p2.id) {
         return message.reply(
           L(
             user,
-            `❌ **${opponent.username}** သည် လက်ရှိ အခြားလောင်းကစားပွဲ ကစားနေဆဲ ဖြစ်ပါတယ်။`,
-            `❌ **${opponent.username}** is currently in another gambling game.`
+            '❌ ကိုယ့်ကိုယ်ကိုယ် စိန်ခေါ်၍ မရပါ။',
+            '❌ You cannot challenge yourself.'
           )
         );
       }
 
-      const { bet, error } = validateBet(
-        betArg,
-        user.balance,
-        L(user, 'ဥပမာ - `Krps @User 1000`', 'e.g. `Krps @User 1000`'),
-        user
-      );
-      if (error) return message.reply(error);
+      if (
+        activeGambling.has(p1.id) ||
+        activeGambling.has(p2.id)
+      ) {
+        return message.reply(
+          L(
+            user,
+            '⏳ ကစားသမားတစ်ဦးသည် အခြားပွဲ ကစားနေပါသည်။',
+            '⏳ One player is already in another game.'
+          )
+        );
+      }
 
-      const oppUser = await getUser(opponent.id, opponent.username);
+      const { bet, error } =
+        validateBet(
+          betArg,
+          user.balance,
+
+          L(
+            user,
+            'ဥပမာ - `Krps @User 1000`',
+            'e.g. `Krps @User 1000`'
+          ),
+
+          user
+        );
+
+      if (error) {
+        return message.reply(error);
+      }
+
+      const oppUser = await getUser(
+        p2.id,
+        p2.username
+      );
+
+      if (oppUser.isBanned) {
+        return message.reply(
+          L(
+            user,
+            '❌ ဤကစားသမားနှင့် ကစား၍မရပါ။',
+            '❌ This player is unavailable.'
+          )
+        );
+      }
+
       if (oppUser.balance < bet) {
         return message.reply(
           L(
             user,
-            `❌ **${opponent.username}** တွင် လောင်းကြေး **${bet.toLocaleString()} coins** မလုံလောက်ပါ!`,
-            `❌ **${opponent.username}** doesn't have **${bet.toLocaleString()} coins** to match this bet!`
+            `❌ **${p2.username}** တွင် လက်ကျန်ငွေ မလုံလောက်ပါ။`,
+            `❌ **${p2.username}** has insufficient balance.`
           )
         );
       }
 
-      activeGambling.add(message.author.id);
+      // ==================================
+      // GAME LOCK
+      // ==================================
 
-      try {
-        const inviteEmbed = new EmbedBuilder()
-          .setColor('#9B59B6')
+      const token1 =
+        activeGambling.acquire(p1.id);
+
+      if (!token1) {
+        return message.reply(
+          L(
+            user,
+            '⏳ အခြားပွဲရှိနေပါသည်။',
+            '⏳ Another game is active.'
+          )
+        );
+      }
+
+      let token2 = null;
+      let phase = 'invite';
+
+      let challengeMsg = null;
+      let inviteCollector = null;
+      let gameCollector = null;
+
+      let editQueue = Promise.resolve();
+
+      const choices = new Map();
+
+      const labels =
+        getRpsLabels(user);
+
+      // ==================================
+      // CLEANUP
+      // ==================================
+
+      function releaseLocks() {
+        phase = 'done';
+
+        activeGambling.release(
+          p1.id,
+          token1
+        );
+
+        if (token2) {
+          activeGambling.release(
+            p2.id,
+            token2
+          );
+
+          token2 = null;
+        }
+      }
+
+      // ==================================
+      // SERIAL MESSAGE UPDATES
+      // ==================================
+
+      function editMessage(payload) {
+        editQueue = editQueue
+          .then(() =>
+            challengeMsg.edit(payload)
+          )
+          .catch(err => {
+            console.error(
+              'RPS Message Edit:',
+              err
+            );
+          });
+
+        return editQueue;
+      }
+
+      function showResult(
+        color,
+        description
+      ) {
+        return editMessage({
+          content: '',
+
+          embeds: [
+            new EmbedBuilder()
+              .setColor(color)
+              .setDescription(description),
+          ],
+
+          components: [],
+        });
+      }
+
+      // ==================================
+      // BUILD PLAY EMBED
+      // ==================================
+
+      function buildPlayEmbed() {
+        const status = id =>
+          choices.has(id)
+            ? L(
+                user,
+                '✅ ရွေးချယ်ပြီး',
+                '✅ Locked in'
+              )
+            : L(
+                user,
+                '⏳ စဉ်းစားနေဆဲ',
+                '⏳ Choosing...'
+              );
+
+        return new EmbedBuilder()
+          .setColor('#F39C12')
           .setTitle(
-            L(
-              user,
-              `🪨✂️📄 ကျောက်တုံး-ကတ်ကြေး-စက္ကူ စိန်ခေါ်မှု — ${bet.toLocaleString()} coins`,
-              `🪨✂️📄 Rock-Paper-Scissors Challenge — ${bet.toLocaleString()} coins`
-            )
+            `🪨✂️📄 ${p1.username} VS ${p2.username}`
           )
           .setDescription(
             L(
               user,
-              `**${message.author.username}** က **${opponent.username}** ကို **${bet.toLocaleString()} coins** လောင်းကြေးဖြင့် စိန်ခေါ်လိုက်ပါပြီ!\n<@${opponent.id}> အနေဖြင့် **၃၀ စက္ကန့်အတွင်း** လက်ခံမလား ရွေးချယ်ပါ —`,
-              `**${message.author.username}** challenged **${opponent.username}** for **${bet.toLocaleString()} coins**!\n<@${opponent.id}>, accept or decline within **30 seconds** —`
+
+              `💰 လောင်းကြေး — **${bet.toLocaleString()} coins** စီ\n` +
+              '၄၅ စက္ကန့်အတွင်း လျှို့ဝှက်စွာ ရွေးချယ်ပါ။',
+
+              `💰 Bet — **${bet.toLocaleString()} coins** each\n` +
+              'Choose your move secretly within 45 seconds.'
+            )
+          )
+          .addFields(
+            {
+              name: p1.username,
+              value: status(p1.id),
+              inline: true,
+            },
+            {
+              name: p2.username,
+              value: status(p2.id),
+              inline: true,
+            }
+          );
+      }
+
+      // ==================================
+      // BUILD GAME BUTTONS
+      // ==================================
+
+      function buildPlayRow() {
+        return new ActionRowBuilder()
+          .addComponents(
+            new ButtonBuilder()
+              .setCustomId('rps_rock')
+              .setLabel(labels.rock)
+              .setStyle(
+                ButtonStyle.Secondary
+              ),
+
+            new ButtonBuilder()
+              .setCustomId('rps_scissors')
+              .setLabel(labels.scissors)
+              .setStyle(
+                ButtonStyle.Secondary
+              ),
+
+            new ButtonBuilder()
+              .setCustomId('rps_paper')
+              .setLabel(labels.paper)
+              .setStyle(
+                ButtonStyle.Secondary
+              ),
+
+            new ButtonBuilder()
+              .setCustomId('rps_info')
+              .setEmoji('ℹ️')
+              .setStyle(
+                ButtonStyle.Primary
+              )
+          );
+      }
+
+      // ==================================
+      // FINISH GAME
+      // ==================================
+
+      async function finishGame(reason) {
+
+        if (phase !== 'playing') {
+          return;
+        }
+
+        phase = 'settling';
+
+        try {
+          const c1 =
+            choices.get(p1.id);
+
+          const c2 =
+            choices.get(p2.id);
+
+          if (
+            !['time', 'finished']
+              .includes(reason)
+          ) {
+            await showResult(
+              '#95A5A6',
+
+              L(
+                user,
+                '⚠️ ပွဲပျက်ပြယ်သွားပါပြီ။ Coins ဖြတ်ယူထားခြင်း မရှိပါ။',
+                '⚠️ Match cancelled. No coins deducted.'
+              )
+            );
+
+            return;
+          }
+
+          const winnerId = getWinner(
+            p1.id,
+            p2.id,
+            c1,
+            c2
+          );
+
+          let color = '#95A5A6';
+          let description;
+
+          // ==============================
+          // DRAW OR NO CHOICES
+          // ==============================
+
+          if (!winnerId) {
+            description = !c1 && !c2
+              ? L(
+                  user,
+                  '⏳ နှစ်ဖက်လုံး အချိန်မီ မရွေးချယ်ခဲ့ပါ။ Coins မဆုံးရှုံးပါ။',
+                  '⏳ Neither player chose. No coins lost.'
+                )
+              : L(
+                  user,
+                  '🤝 သရေကျပါတယ်။ Coins မဆုံးရှုံးပါ။',
+                  '🤝 Draw! No coins lost.'
+                );
+
+          } else {
+
+            // ============================
+            // WINNER / LOSER
+            // ============================
+
+            const winner =
+              winnerId === p1.id
+                ? p1
+                : p2;
+
+            const loser =
+              winnerId === p1.id
+                ? p2
+                : p1;
+
+            // ============================
+            // ATOMIC SETTLEMENT
+            // ============================
+
+            const settled =
+              await settleMatch(
+                winner.id,
+                loser.id,
+                bet
+              );
+
+            if (!settled) {
+              await showResult(
+                '#E67E22',
+
+                L(
+                  user,
+                  '⚠️ လက်ကျန်ငွေ သို့မဟုတ် ကစားသမားအခြေအနေ ပြောင်းလဲသွားသဖြင့် ပွဲပျက်ပြယ်ပါသည်။ Coins မလွှဲပါ။',
+                  '⚠️ Match cancelled because a player is no longer eligible. No coins transferred.'
+                )
+              );
+
+              return;
+            }
+
+            color = '#2ECC71';
+
+            const timeoutText =
+              !c1 || !c2
+                ? L(
+                    user,
+                    '⏳ ပြိုင်ဘက် အချိန်ကျော်သွားပါသည်။\n',
+                    '⏳ Opponent timed out.\n'
+                  )
+                : '';
+
+            description =
+              timeoutText +
+
+              L(
+                user,
+
+                `🏆 **${winner.username}** အနိုင်ရရှိပါပြီ!\n\n` +
+                `💰 အမြတ်: **+${bet.toLocaleString()} coins**\n` +
+                `💸 ${loser.username}: **-${bet.toLocaleString()} coins**`,
+
+                `🏆 **${winner.username}** wins!\n\n` +
+                `💰 Profit: **+${bet.toLocaleString()} coins**\n` +
+                `💸 ${loser.username}: **-${bet.toLocaleString()} coins**`
+              );
+          }
+
+          // ==============================
+          // FINAL RESULT EMBED
+          // ==============================
+
+          const none = L(
+            user,
+            '❌ မရွေးချယ်ခဲ့ပါ',
+            '❌ No pick'
+          );
+
+          const resultEmbed =
+            new EmbedBuilder()
+              .setColor(color)
+              .setTitle(
+                L(
+                  user,
+                  '🪨✂️📄 ပွဲရလဒ်',
+                  '🪨✂️📄 Match Result'
+                )
+              )
+              .setDescription(description)
+              .addFields(
+                {
+                  name: p1.username,
+                  value: c1
+                    ? labels[c1]
+                    : none,
+
+                  inline: true,
+                },
+                {
+                  name: p2.username,
+                  value: c2
+                    ? labels[c2]
+                    : none,
+
+                  inline: true,
+                }
+              );
+
+          await editMessage({
+            content: '',
+            embeds: [resultEmbed],
+            components: [],
+          });
+
+        } catch (err) {
+          console.error(
+            'RPS Settlement Error:',
+            err
+          );
+
+          await showResult(
+            '#E67E22',
+
+            L(
+              user,
+              '⚠️ ပွဲရလဒ် အတည်မပြုနိုင်သေးပါ။ နောက်ထပ်မကစားမီ လက်ကျန်ငွေ စစ်ဆေးပါ။',
+              '⚠️ Settlement not confirmed. Check balances before playing again.'
             )
           );
 
-        const inviteRow = new ActionRowBuilder().addComponents(
-          new ButtonBuilder()
-            .setCustomId('rps_accept')
-            .setLabel(L(user, '⚔️ Accept (လက်ခံမည်)', '⚔️ Accept'))
-            .setStyle(ButtonStyle.Success),
-          new ButtonBuilder()
-            .setCustomId('rps_reject')
-            .setLabel(L(user, '❌ Reject (ငြင်းပယ်မည်)', '❌ Reject'))
-            .setStyle(ButtonStyle.Danger)
+        } finally {
+          releaseLocks();
+        }
+      }
+
+      // ==================================
+      // MOVE INTERACTIONS
+      // ==================================
+
+      function handleMove(i) {
+
+        if (phase !== 'playing') {
+          return i.deferUpdate()
+            .catch(() => {});
+        }
+
+        // ================================
+        // FAIR PLAY INFO
+        // ================================
+
+        if (i.customId === 'rps_info') {
+          return privateReply(
+            i,
+
+            L(
+              i.user.id,
+
+              'ℹ️ **ကစားနည်း**\n' +
+              '🪨 ကျောက်တုံး > ✂️ ကတ်ကြေး\n' +
+              '✂️ ကတ်ကြေး > 📄 စက္ကူ\n' +
+              '📄 စက္ကူ > 🪨 ကျောက်တုံး\n\n' +
+              'ရွေးချယ်မှုများကို ပွဲပြီးမှ ပြသပါမည်။',
+
+              'ℹ️ **Game Rules**\n' +
+              '🪨 Rock beats ✂️ Scissors\n' +
+              '✂️ Scissors beats 📄 Paper\n' +
+              '📄 Paper beats 🪨 Rock\n\n' +
+              'Choices remain hidden until the game ends.'
+            )
+          );
+        }
+
+        // ================================
+        // PLAYER VALIDATION
+        // ================================
+
+        if (
+          i.user.id !== p1.id &&
+          i.user.id !== p2.id
+        ) {
+          return privateReply(
+            i,
+
+            L(
+              i.user.id,
+              '❌ သင့်ပွဲမဟုတ်ပါ။',
+              '❌ This is not your game.'
+            )
+          );
+        }
+
+        const move =
+          i.customId.replace(
+            /^rps_/,
+            ''
+          );
+
+        if (!MOVES.includes(move)) {
+          return i.deferUpdate()
+            .catch(() => {});
+        }
+
+        // ================================
+        // DOUBLE PICK PROTECTION
+        // ================================
+
+        if (choices.has(i.user.id)) {
+          return privateReply(
+            i,
+
+            L(
+              i.user.id,
+              '✅ ရွေးချယ်ပြီးသား ဖြစ်ပါတယ်။',
+              '✅ You already picked.'
+            )
+          );
+        }
+
+        // Save choice before any await
+
+        choices.set(
+          i.user.id,
+          move
         );
 
-        const challengeMsg = await message.reply({
-          content: `<@${opponent.id}>`,
-          embeds: [inviteEmbed],
-          components: [inviteRow],
+        const personalLabels =
+          getRpsLabels(i.user.id);
+
+        void privateReply(
+          i,
+
+          L(
+            i.user.id,
+
+            `✅ **${personalLabels[move]}** ရွေးချယ်လိုက်ပါပြီ။`,
+
+            `✅ You picked **${personalLabels[move]}**.`
+          )
+        );
+
+        // ================================
+        // BOTH PLAYERS READY
+        // ================================
+
+        if (
+          choices.has(p1.id) &&
+          choices.has(p2.id)
+        ) {
+          gameCollector.stop(
+            'finished'
+          );
+
+          return;
+        }
+
+        void editMessage({
+          embeds: [
+            buildPlayEmbed(),
+          ],
+
+          components: [
+            buildPlayRow(),
+          ],
         });
+      }
 
-        const inviteCollector = challengeMsg.createMessageComponentCollector({ time: 30000 });
-        let inviteHandled = false;
+      // ==================================
+      // ACCEPT CHALLENGE
+      // ==================================
 
-        inviteCollector.on('collect', async (i) => {
-          try {
-            if (inviteHandled) {
-              return i.deferUpdate().catch(() => {});
-            }
+      async function acceptChallenge(i) {
 
-            // Reject ခလုတ်ကို စိန်ခေါ်သူရော စိန်ခေါ်ခံရသူပါ ၂ ယောက်လုံး နှိပ်၍ ဖျက်သိမ်းနိုင်မည်
-            if (i.customId === 'rps_reject') {
-              if (i.user.id !== opponent.id && i.user.id !== message.author.id) {
-                return i.reply({
-                  content: L(
-                    i.user.id,
-                    '❌ ဒီစိန်ခေါ်မှုက သင့်အတွက် မဟုတ်ပါဘူး!',
-                    '❌ This challenge is not for you!'
-                  ),
-                  flags: EPHEMERAL_FLAG,
-                });
-              }
+        if (phase !== 'invite') {
+          return;
+        }
 
-              inviteHandled = true;
-              inviteCollector.stop('rejected');
-              activeGambling.delete(message.author.id);
-              const rejectText =
-                i.user.id === message.author.id
-                  ? L(
-                      user,
-                      `❌ **${message.author.username}** က စိန်ခေါ်မှုကို ပြန်လည်ပယ်ဖျက်လိုက်ပါပြီ။`,
-                      `❌ **${message.author.username}** cancelled the challenge.`
-                    )
-                  : L(
-                      user,
-                      `❌ **${opponent.username}** က စိန်ခေါ်မှုကို ငြင်းပယ်လိုက်ပါပြီ။`,
-                      `❌ **${opponent.username}** declined the challenge.`
-                    );
-              const rejectEmbed = new EmbedBuilder()
-                .setColor('#E74C3C')
-                .setDescription(rejectText);
-              return i.update({ content: '', embeds: [rejectEmbed], components: [] })
-                .catch(() => challengeMsg.edit({ content: '', embeds: [rejectEmbed], components: [] }).catch(() => {}));
-            }
+        if (
+          processingUsers.has(p2.id) ||
+          activeGambling.has(p2.id)
+        ) {
+          return privateReply(
+            i,
 
-            if (i.user.id !== opponent.id) {
-              return i.reply({
-                content: L(
-                  i.user.id,
-                  '❌ ဒီစိန်ခေါ်မှုက သင့်ကို ခေါ်ထားတာ မဟုတ်ပါဘူး!',
-                  '❌ This challenge was not sent to you!'
-                ),
-                flags: EPHEMERAL_FLAG,
+            L(
+              i.user.id,
+              '⏳ အခြားလုပ်ဆောင်ချက် ရှိနေပါသည်။',
+              '⏳ Finish your other action first.'
+            )
+          );
+        }
+
+        token2 =
+          activeGambling.acquire(p2.id);
+
+        if (!token2) {
+          return privateReply(
+            i,
+
+            L(
+              i.user.id,
+              '⏳ အခြားပွဲရှိနေပါသည်။',
+              '⏳ Another game is active.'
+            )
+          );
+        }
+
+        phase = 'starting';
+
+        inviteCollector.stop(
+          'accepted'
+        );
+
+        try {
+          // Acknowledge interaction first
+
+          await i.deferUpdate();
+
+          const [freshP1, freshP2] =
+            await Promise.all([
+              User.findOne({
+                userId: p1.id,
+              }).lean(),
+
+              User.findOne({
+                userId: p2.id,
+              }).lean(),
+            ]);
+
+          if (
+            !freshP1 ||
+            !freshP2 ||
+            freshP1.isBanned ||
+            freshP2.isBanned ||
+            freshP1.balance < bet ||
+            freshP2.balance < bet
+          ) {
+            await showResult(
+              '#E74C3C',
+
+              L(
+                user,
+                '❌ ကစားသမားတစ်ဦးတွင် လက်ကျန်ငွေ မလုံလောက်ခြင်း သို့မဟုတ် ကစားခွင့်မရှိခြင်းကြောင့် ပွဲပျက်ပြယ်ပါသည်။',
+                '❌ Match cancelled. A player is not eligible or has insufficient balance.'
+              )
+            );
+
+            releaseLocks();
+            return;
+          }
+
+          // ==============================
+          // START GAME COLLECTOR
+          // ==============================
+
+          gameCollector =
+            challengeMsg
+              .createMessageComponentCollector({
+                time: GAME_TIMEOUT,
               });
+
+          gameCollector.on(
+            'collect',
+            handleMove
+          );
+
+          gameCollector.on(
+            'end',
+            (_, reason) => {
+              void finishGame(reason);
+            }
+          );
+
+          phase = 'playing';
+
+          // Enable game buttons
+
+          await challengeMsg.edit({
+            content: '',
+
+            embeds: [
+              buildPlayEmbed(),
+            ],
+
+            components: [
+              buildPlayRow(),
+            ],
+          });
+
+        } catch (err) {
+          console.error(
+            'RPS Start Error:',
+            err
+          );
+
+          if (
+            phase === 'playing' &&
+            gameCollector &&
+            !gameCollector.ended
+          ) {
+            gameCollector.stop(
+              'cancelled'
+            );
+
+            return;
+          }
+
+          if (phase === 'starting') {
+            await showResult(
+              '#E74C3C',
+
+              L(
+                user,
+                '⚠️ ပွဲစတင်၍မရပါ။ Coins ဖြတ်ယူထားခြင်း မရှိပါ။',
+                '⚠️ Could not start. No coins deducted.'
+              )
+            );
+
+            releaseLocks();
+          }
+        }
+      }
+
+      // ==================================
+      // CREATE CHALLENGE INVITATION
+      // ==================================
+
+      try {
+
+        const inviteEmbed =
+          new EmbedBuilder()
+            .setColor('#9B59B6')
+            .setTitle(
+              L(
+                user,
+
+                '🪨✂️📄 ကျောက်တုံး ကတ်ကြေး စက္ကူ',
+
+                '🪨✂️📄 Rock Paper Scissors'
+              )
+            )
+            .setDescription(
+              L(
+                user,
+
+                `**${p1.username}** က **${p2.username}** ကို စိန်ခေါ်လိုက်ပါပြီ!\n\n` +
+                `💰 လောင်းကြေး — **${bet.toLocaleString()} coins** စီ\n` +
+                '⏳ စက္ကန့် ၃၀ အတွင်း လက်ခံပါ။',
+
+                `**${p1.username}** challenged **${p2.username}**!\n\n` +
+                `💰 Bet — **${bet.toLocaleString()} coins** each\n` +
+                '⏳ Accept within 30 seconds.'
+              )
+            );
+
+        const inviteRow =
+          new ActionRowBuilder()
+            .addComponents(
+              new ButtonBuilder()
+                .setCustomId(
+                  'rps_accept'
+                )
+                .setLabel(
+                  '⚔️ Accept'
+                )
+                .setStyle(
+                  ButtonStyle.Success
+                ),
+
+              new ButtonBuilder()
+                .setCustomId(
+                  'rps_reject'
+                )
+                .setLabel(
+                  '❌ Reject'
+                )
+                .setStyle(
+                  ButtonStyle.Danger
+                )
+            );
+
+        challengeMsg =
+          await message.reply({
+            content: `<@${p2.id}>`,
+
+            embeds: [
+              inviteEmbed,
+            ],
+
+            components: [
+              inviteRow,
+            ],
+          });
+
+        inviteCollector =
+          challengeMsg
+            .createMessageComponentCollector({
+              time: INVITE_TIMEOUT,
+            });
+
+        // ==================================
+        // INVITATION BUTTONS
+        // ==================================
+
+        inviteCollector.on(
+          'collect',
+          async i => {
+
+            if (phase !== 'invite') {
+              return i.deferUpdate()
+                .catch(() => {});
             }
 
-            if (i.customId === 'rps_accept') {
-              if (activeGambling.has(opponent.id)) {
-                return i.reply({
-                  content: L(
+            if (
+              i.customId === 'rps_reject'
+            ) {
+              if (
+                i.user.id !== p1.id &&
+                i.user.id !== p2.id
+              ) {
+                return privateReply(
+                  i,
+
+                  L(
                     i.user.id,
-                    '❌ သင် အခြားလောင်းကစားပွဲ ကစားနေဆဲ ဖြစ်ပါတယ်!',
-                    '❌ You are already in another gambling game!'
-                  ),
-                  flags: EPHEMERAL_FLAG,
-                });
+                    '❌ သင့်စိန်ခေါ်မှု မဟုတ်ပါ။',
+                    '❌ Not your challenge.'
+                  )
+                );
               }
 
-              inviteHandled = true;
-              inviteCollector.stop('accepted');
-              activeGambling.add(opponent.id);
+              phase = 'cancelled';
 
-              await i.deferUpdate();
-
-              const [freshP1, freshP2] = await Promise.all([
-                getUser(message.author.id, message.author.username),
-                getUser(opponent.id, opponent.username),
-              ]);
-
-              if (freshP1.balance < bet || freshP2.balance < bet) {
-                activeGambling.delete(message.author.id);
-                activeGambling.delete(opponent.id);
-                const errEmbed = new EmbedBuilder()
-                  .setColor('#E74C3C')
-                  .setDescription(
-                    L(
-                      user,
-                      '❌ ကစားသမားတစ်ဦးတွင် လောင်းကြေး မလုံလောက်တော့သဖြင့် ပွဲပျက်ပြယ်သွားပါပြီ။',
-                      '❌ Match cancelled because one player no longer has enough coins.'
-                    )
-                  );
-                return i.editReply({ content: '', embeds: [errEmbed], components: [] });
-              }
-
-              freshP1.balance -= bet;
-              freshP2.balance -= bet;
-              await Promise.all([freshP1.save(), freshP2.save()]);
-
-              const choices = { [message.author.id]: null, [opponent.id]: null };
-              const hostLabels = getRpsLabels(user);
-
-              const buildPlayEmbed = (
-                statusText = L(
-                  user,
-                  'တစ်ယောက်မမြင်အောင် အောက်ပါခလုတ်မှ ကိုယ်ကြိုက်ရာ ရွေးချယ်ပါ *(၄၅ စက္ကန့်အတွင်း)*',
-                  'Pick your move secretly using the buttons below *(45 seconds)*'
-                )
-              ) =>
-                new EmbedBuilder()
-                  .setColor('#F39C12')
-                  .setTitle(`🪨✂️📄 ${message.author.username} VS ${opponent.username} (Pot: ${(bet * 2).toLocaleString()} coins)`)
-                  .setDescription(statusText)
-                  .addFields(
-                    {
-                      name: `🧑 ${message.author.username}`,
-                      value: choices[message.author.id]
-                        ? L(user, '✅ **ရွေးချယ်ပြီး**', '✅ **Locked in**')
-                        : L(user, '⏳ **စဉ်းစားနေဆဲ**', '⏳ **Choosing...**'),
-                      inline: true,
-                    },
-                    {
-                      name: `🧑 ${opponent.username}`,
-                      value: choices[opponent.id]
-                        ? L(user, '✅ **ရွေးချယ်ပြီး**', '✅ **Locked in**')
-                        : L(user, '⏳ **စဉ်းစားနေဆဲ**', '⏳ **Choosing...**'),
-                      inline: true,
-                    }
-                  );
-
-              const playRow = new ActionRowBuilder().addComponents(
-                new ButtonBuilder().setCustomId('rps_rock').setLabel(hostLabels.rock).setStyle(ButtonStyle.Secondary),
-                new ButtonBuilder().setCustomId('rps_scissors').setLabel(hostLabels.scissors).setStyle(ButtonStyle.Secondary),
-                new ButtonBuilder().setCustomId('rps_paper').setLabel(hostLabels.paper).setStyle(ButtonStyle.Secondary),
-                new ButtonBuilder().setCustomId('rps_info').setEmoji('ℹ️').setStyle(ButtonStyle.Secondary)
+              inviteCollector.stop(
+                'rejected'
               );
 
-              await i.editReply({ content: '', embeds: [buildPlayEmbed()], components: [playRow] });
+              try {
+                await i.deferUpdate()
+                  .catch(() => {});
 
-              const gameCollector = challengeMsg.createMessageComponentCollector({ time: 45000 });
+                await showResult(
+                  '#E74C3C',
 
-              gameCollector.on('collect', async (btn) => {
-                try {
-                  const btnLabels = getRpsLabels(btn.user.id);
-                  const btnCounters = getCounterLabels(btn.user.id);
+                  L(
+                    user,
+                    '❌ စိန်ခေါ်မှု ပယ်ဖျက်ပြီးပါပြီ။',
+                    '❌ Challenge cancelled.'
+                  )
+                );
 
-                  // ℹ️ ခလုတ် — Owner နှိပ်လျှင် တစ်ဖက်လူ ရွေးထားတာကို Ephemeral ဖြင့် ပြမည်
-                  if (btn.customId === 'rps_info') {
-                    if (isOwner(btn.user.id)) {
-                      const p1Pick = choices[message.author.id];
-                      const p2Pick = choices[opponent.id];
+              } finally {
+                releaseLocks();
+              }
 
-                      if (btn.user.id === message.author.id || btn.user.id === opponent.id) {
-                        const oppId = btn.user.id === message.author.id ? opponent.id : message.author.id;
-                        const oppName = btn.user.id === message.author.id ? opponent.username : message.author.username;
-                        const oppChoice = choices[oppId];
-
-                        if (!oppChoice) {
-                          return btn.reply({
-                            content: L(
-                              btn.user.id,
-                              `👁️ **${oppName}** မရွေးချယ်ရသေးပါ! သူ \`✅ ရွေးချယ်ပြီး\` ဖြစ်မှ ထပ်နှိပ်ကြည့်ပါ။`,
-                              `👁️ **${oppName}** hasn't picked yet! Check again once they lock in.`
-                            ),
-                            flags: EPHEMERAL_FLAG,
-                          });
-                        }
-
-                        return btn.reply({
-                          content: L(
-                            btn.user.id,
-                            `👁️ **${oppName}** ရွေးထားတာ: **${btnLabels[oppChoice]}**\n🏆 အနိုင်ရရန် ရွေးရမည့်အကွက်: **${btnCounters[oppChoice]}**`,
-                            `👁️ **${oppName}** picked: **${btnLabels[oppChoice]}**\n🏆 Winning counter: **${btnCounters[oppChoice]}**`
-                          ),
-                          flags: EPHEMERAL_FLAG,
-                        });
-                      }
-
-                      return btn.reply({
-                        content:
-                          `👁️ **RPS Live Peek**\n` +
-                          `• **${message.author.username}:** ${p1Pick ? btnLabels[p1Pick] : L(btn.user.id, '⏳ မရွေးရသေး', '⏳ Not picked')}\n` +
-                          `• **${opponent.username}:** ${p2Pick ? btnLabels[p2Pick] : L(btn.user.id, '⏳ မရွေးရသေး', '⏳ Not picked')}`,
-                        flags: EPHEMERAL_FLAG,
-                      });
-                    }
-
-                    return btn.reply({
-                      content: L(
-                        btn.user.id,
-                        `ℹ️ **ကျောက်တုံး-ကတ်ကြေး-စက္ကူ စည်းကမ်း**\n` +
-                        `• 🪨 ကျောက်တုံး ➔ ✂️ ကတ်ကြေးကို နိုင်သည်\n` +
-                        `• ✂️ ကတ်ကြေး ➔ 📄 စက္ကူကို နိုင်သည်\n` +
-                        `• 📄 စက္ကူ ➔ 🪨 ကျောက်တုံးကို နိုင်သည်`,
-                        `ℹ️ **Rock-Paper-Scissors Rules**\n` +
-                        `• 🪨 Rock beats ✂️ Scissors\n` +
-                        `• ✂️ Scissors beats 📄 Paper\n` +
-                        `• 📄 Paper beats 🪨 Rock`
-                      ),
-                      flags: EPHEMERAL_FLAG,
-                    });
-                  }
-
-                  if (!['rps_rock', 'rps_scissors', 'rps_paper'].includes(btn.customId)) {
-                    return btn.deferUpdate().catch(() => {});
-                  }
-                  if (![message.author.id, opponent.id].includes(btn.user.id)) {
-                    return btn.reply({
-                      content: L(
-                        btn.user.id,
-                        '❌ သင်က ဒီပွဲထဲက ကစားသမား မဟုတ်ပါဘူး!',
-                        '❌ You are not a player in this match!'
-                      ),
-                      flags: EPHEMERAL_FLAG,
-                    });
-                  }
-                  if (choices[btn.user.id]) {
-                    return btn.reply({
-                      content: L(
-                        btn.user.id,
-                        '✅ သင် ရွေးချယ်ပြီးသား ဖြစ်ပါတယ်! တခြားတစ်ယောက်ကို စောင့်ပေးပါ။',
-                        '✅ You already locked in your move! Waiting for your opponent.'
-                      ),
-                      flags: EPHEMERAL_FLAG,
-                    });
-                  }
-
-                  const picked = btn.customId.replace('rps_', '');
-                  choices[btn.user.id] = picked;
-                  const bothPicked = Boolean(choices[message.author.id] && choices[opponent.id]);
-
-                  await btn.reply({
-                    content: L(
-                      btn.user.id,
-                      `✅ သင် **${btnLabels[picked]}** ကို ရွေးချယ်လိုက်ပါပြီ!`,
-                      `✅ You picked **${btnLabels[picked]}**!`
-                    ),
-                    flags: EPHEMERAL_FLAG,
-                  });
-
-                  if (bothPicked) {
-                    gameCollector.stop('finished');
-                  } else {
-                    await challengeMsg.edit({ embeds: [buildPlayEmbed()], components: [playRow] }).catch(() => {});
-                  }
-                } catch (err) {
-                  console.error('RPS Collect Error:', err);
-                }
-              });
-
-              gameCollector.on('end', async (_, reason) => {
-                try {
-                  if (reason === 'messageDelete') {
-                    const [u1, u2] = await Promise.all([
-                      getUser(message.author.id, message.author.username),
-                      getUser(opponent.id, opponent.username),
-                    ]);
-                    u1.balance += bet;
-                    u2.balance += bet;
-                    await Promise.all([u1.save(), u2.save()]);
-                    return;
-                  }
-
-                  await challengeMsg.edit({
-                    embeds: [
-                      buildPlayEmbed(
-                        L(user, '⏳ *ရလဒ် တွက်ချက်နေပါသည်...*', '⏳ *Calculating result...*')
-                      ),
-                    ],
-                    components: [],
-                  }).catch(() => {});
-
-                  const c1 = choices[message.author.id];
-                  const c2 = choices[opponent.id];
-
-                  let winnerId = null;
-                  let winnerName = '';
-                  let desc = '';
-                  let color = '#95A5A6';
-
-                  if (!c1 && !c2) {
-                    const [u1, u2] = await Promise.all([
-                      getUser(message.author.id, message.author.username),
-                      getUser(opponent.id, opponent.username),
-                    ]);
-                    u1.balance += bet;
-                    u2.balance += bet;
-                    await Promise.all([u1.save(), u2.save()]);
-                    desc = L(
-                      user,
-                      `⏳ နှစ်ဖက်လုံး မရွေးချယ်သဖြင့် လောင်းကြေး **${bet.toLocaleString()} coins** စီ ပြန်အမ်းပေးလိုက်ပါပြီ။`,
-                      `⏳ Neither player chose in time. Refunded **${bet.toLocaleString()} coins** to both players.`
-                    );
-                  } else if (!c2) {
-                    winnerId = message.author.id;
-                    winnerName = message.author.username;
-                    desc = L(
-                      user,
-                      `⏳ **${opponent.username}** အချိန်မီ မရွေးချယ်သဖြင့် 🏆 **${winnerName}** အနိုင်ရပြီး **+${bet.toLocaleString()} coins** ရရှိပါတယ်!`,
-                      `⏳ **${opponent.username}** timed out! 🏆 **${winnerName}** wins **+${bet.toLocaleString()} coins**!`
-                    );
-                  } else if (!c1) {
-                    winnerId = opponent.id;
-                    winnerName = opponent.username;
-                    desc = L(
-                      user,
-                      `⏳ **${message.author.username}** အချိန်မီ မရွေးချယ်သဖြင့် 🏆 **${winnerName}** အနိုင်ရပြီး **+${bet.toLocaleString()} coins** ရရှိပါတယ်!`,
-                      `⏳ **${message.author.username}** timed out! 🏆 **${winnerName}** wins **+${bet.toLocaleString()} coins**!`
-                    );
-                  } else if (c1 === c2) {
-                    const [u1, u2] = await Promise.all([
-                      getUser(message.author.id, message.author.username),
-                      getUser(opponent.id, opponent.username),
-                    ]);
-                    u1.balance += bet;
-                    u2.balance += bet;
-                    await Promise.all([u1.save(), u2.save()]);
-                    desc = L(
-                      user,
-                      `🛡️ **သရေကျပါတယ်!** နှစ်ဖက်လုံး **${hostLabels[c1]}** တူနေသဖြင့် လောင်းကြေး **${bet.toLocaleString()} coins** စီ ပြန်ရပါတယ်။`,
-                      `🛡️ **Draw!** Both picked **${hostLabels[c1]}**. Refunded **${bet.toLocaleString()} coins** each.`
-                    );
-                  } else {
-                    const p1Wins =
-                      (c1 === 'rock' && c2 === 'scissors') ||
-                      (c1 === 'scissors' && c2 === 'paper') ||
-                      (c1 === 'paper' && c2 === 'rock');
-
-                    winnerId = p1Wins ? message.author.id : opponent.id;
-                    winnerName = p1Wins ? message.author.username : opponent.username;
-                    desc = L(
-                      user,
-                      `🏆 **${winnerName}** က အနိုင်ရရှိပြီး **+${bet.toLocaleString()} coins** *(စုစုပေါင်း ${(bet * 2).toLocaleString()} coins)* သိမ်းပိုက်သွားပါပြီ!`,
-                      `🏆 **${winnerName}** won **+${bet.toLocaleString()} coins** *(Total pot: ${(bet * 2).toLocaleString()} coins)*!`
-                    );
-                  }
-
-                  if (winnerId) {
-                    const winUser = await getUser(winnerId, winnerName);
-                    winUser.balance += bet * 2;
-                    await winUser.save();
-                    color = '#2ECC71';
-                  }
-
-                  const noneText = L(user, '❌ မရွေးပါ', '❌ No pick');
-                  const resultEmbed = new EmbedBuilder()
-                    .setColor(color)
-                    .setTitle(
-                      L(
-                        user,
-                        `🪨✂️📄 ရလဒ် — ${message.author.username} VS ${opponent.username}`,
-                        `🪨✂️📄 Result — ${message.author.username} VS ${opponent.username}`
-                      )
-                    )
-                    .addFields(
-                      { name: `🧑 ${message.author.username}`, value: c1 ? hostLabels[c1] : noneText, inline: true },
-                      { name: `🧑 ${opponent.username}`, value: c2 ? hostLabels[c2] : noneText, inline: true }
-                    )
-                    .setDescription(desc);
-
-                  await challengeMsg.edit({ content: '', embeds: [resultEmbed], components: [] }).catch(() => {});
-                } catch (err) {
-                  console.error('RPS End Error:', err);
-                } finally {
-                  activeGambling.delete(message.author.id);
-                  activeGambling.delete(opponent.id);
-                }
-              });
+              return;
             }
-          } catch (err) {
-            console.error('RPS Invite Collect Error:', err);
-            activeGambling.delete(message.author.id);
-            activeGambling.delete(opponent.id);
-          }
-        });
 
-        inviteCollector.on('end', async (_, reason) => {
-          if (reason !== 'accepted') {
-            activeGambling.delete(message.author.id);
+            if (
+              i.customId !== 'rps_accept'
+            ) {
+              return i.deferUpdate()
+                .catch(() => {});
+            }
+
+            if (i.user.id !== p2.id) {
+              return privateReply(
+                i,
+
+                L(
+                  i.user.id,
+                  '❌ သင့်ကို စိန်ခေါ်ထားခြင်း မဟုတ်ပါ။',
+                  '❌ This challenge is not for you.'
+                )
+              );
+            }
+
+            await acceptChallenge(i);
           }
-          if (reason === 'time') {
-            const timeoutEmbed = new EmbedBuilder()
-              .setColor('#95A5A6')
-              .setDescription(
+        );
+
+        // ==================================
+        // INVITATION TIMEOUT
+        // ==================================
+
+        inviteCollector.on(
+          'end',
+          async () => {
+
+            if (phase !== 'invite') {
+              return;
+            }
+
+            phase = 'cancelled';
+
+            try {
+              await showResult(
+                '#95A5A6',
+
                 L(
                   user,
-                  `⏳ **${opponent.username}** မှ ၃၀ စက္ကန့်အတွင်း ပြန်မဖြေသဖြင့် စိန်ခေါ်မှု ပျက်ပြယ်သွားပါပြီ။`,
-                  `⏳ **${opponent.username}** did not respond within 30 seconds. Challenge expired.`
+                  '⏳ စိန်ခေါ်မှု သက်တမ်းကုန်ဆုံးသွားပါပြီ။',
+                  '⏳ Challenge expired.'
                 )
               );
-            await challengeMsg.edit({ content: '', embeds: [timeoutEmbed], components: [] }).catch(() => {});
+
+            } finally {
+              releaseLocks();
+            }
           }
-        });
+        );
+
       } catch (err) {
-        activeGambling.delete(message.author.id);
-        throw err;
+        console.error(
+          'RPS Challenge Error:',
+          err
+        );
+
+        releaseLocks();
+
+        return message.reply(
+          L(
+            user,
+            '⚠️ စိန်ခေါ်မှု မစတင်နိုင်ပါ။',
+            '⚠️ Could not start the challenge.'
+          )
+        ).catch(() => {});
       }
     },
   },
