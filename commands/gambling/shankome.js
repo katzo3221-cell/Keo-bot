@@ -177,7 +177,6 @@ module.exports = [
                 return i.deferUpdate().catch(() => {});
               }
 
-              // Reject ခလုတ်ကို စိန်ခေါ်သူရော စိန်ခေါ်ခံရသူပါ ၂ ယောက်လုံး နှိပ်နိုင်မည်
               if (i.customId === 'skmpvp_reject') {
                 if (i.user.id !== opponent.id && i.user.id !== message.author.id) {
                   return i.reply({
@@ -240,7 +239,7 @@ module.exports = [
                 inviteCollector.stop('accepted');
                 activeGambling.add(opponent.id);
 
-                await i.deferUpdate();
+                await i.deferUpdate().catch(() => {});
 
                 const [freshP1, freshP2] = await Promise.all([
                   getUser(message.author.id, message.author.username),
@@ -259,7 +258,7 @@ module.exports = [
                         '❌ Match cancelled because one player no longer has enough coins.'
                       )
                     );
-                  return i.editReply({ content: '', embeds: [errEmbed], components: [] });
+                  return i.editReply({ content: '', embeds: [errEmbed], components: [] }).catch(() => {});
                 }
 
                 freshP1.balance -= bet;
@@ -411,7 +410,7 @@ module.exports = [
                   return resolvePvpSkm(true);
                 }
 
-                await i.editReply({ content: '', embeds: [buildPvpEmbed()], components: [gameRow] });
+                await i.editReply({ content: '', embeds: [buildPvpEmbed()], components: [gameRow] }).catch(() => {});
 
                 const gameCollector = challengeMsg.createMessageComponentCollector({ time: 45000 });
 
@@ -495,7 +494,6 @@ module.exports = [
                 });
 
                 gameCollector.on('end', async (_, reason) => {
-                  // Admin က ပွဲကစားနေတုန်း Message ဖျက်လိုက်ပါက နှစ်ဖက်လုံး ငွေပြန်အမ်းပြီး Lock ဖြုတ်မည်
                   if (reason === 'messageDelete' && !resolved) {
                     resolved = true;
                     try {
@@ -576,7 +574,6 @@ module.exports = [
             const dEval = evaluateSkm(dealerHand, user);
             const freshUser = await getUser(message.author.id, message.author.username);
 
-            // အမှတ်တူပါက အဆ (mult) ပိုကြီးသူ အနိုင်ရမည် — အဆပါတူမှသာ ဒိုင်စားမည်
             let playerWon = false;
             let tieReasonNote = '';
 
@@ -636,7 +633,11 @@ module.exports = [
               .setDescription(desc);
 
             if (interaction) {
-              await interaction.update({ embeds: [finalEmbed], components: [] }).catch(() => {});
+              await interaction.update({ embeds: [finalEmbed], components: [] }).catch(async () => {
+                if (targetMsg) {
+                  await targetMsg.edit({ embeds: [finalEmbed], components: [] }).catch(() => {});
+                }
+              });
             } else if (targetMsg) {
               await targetMsg.edit({ embeds: [finalEmbed], components: [] }).catch(() => {});
             } else {
@@ -716,12 +717,12 @@ module.exports = [
           if (reason === 'time') {
             await resolveSoloSkm(gameMsg);
           } else if (!resolved) {
-            // Admin က Message ဖျက်လိုက်ခြင်း (messageDelete) ကြောင့် ရပ်သွားပါက ငွေပြန်အမ်းပြီး Lock ဖြုတ်မည်
             resolved = true;
             try {
               const freshUser = await getUser(message.author.id, message.author.username);
               freshUser.balance += bet;
               await freshUser.save();
+              await gameMsg.edit({ components: [] }).catch(() => {});
             } catch (err) {
               console.error('SKM Solo Refund Error:', err);
             } finally {
