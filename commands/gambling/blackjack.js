@@ -5,799 +5,1812 @@ const {
   ButtonStyle,
   MessageFlags,
 } = require('discord.js');
-const { getUser } = require('../../models/User');
+
+const {
+  User,
+  getUser,
+} = require('../../models/User');
+
 const {
   activeGambling,
+  processingUsers,
   validateBet,
   extractBetAndOpponent,
   createShuffledDeck,
   formatHand,
 } = require('../../utils/gamblingState');
+
 const { L } = require('../../utils/i18n');
 
-const EPHEMERAL_FLAG = MessageFlags?.Ephemeral ?? 64;
+const EPHEMERAL_FLAG =
+  MessageFlags?.Ephemeral ?? 64;
 
-function calcBlackjackHand(hand) {
+const SOLO_TIMEOUT = 30000;
+const INVITE_TIMEOUT = 30000;
+const PVP_TIMEOUT = 45000;
+
+// ==========================================
+// BLACKJACK HAND CALCULATION
+// ==========================================
+
+function score(hand) {
   let total = 0;
   let aces = 0;
-  for (const card of hand) {
-    if (card.rank === 'A') {
-      aces += 1;
+
+  for (const c of hand) {
+
+    if (c.rank === 'A') {
       total += 11;
-    } else if (['K', 'Q', 'J'].includes(card.rank)) {
+      aces++;
+
+    } else if (
+      ['J', 'Q', 'K'].includes(c.rank)
+    ) {
       total += 10;
+
     } else {
-      total += parseInt(card.rank, 10);
+      total += Number(c.rank);
     }
   }
+
   while (total > 21 && aces > 0) {
     total -= 10;
-    aces -= 1;
+    aces--;
   }
+
   return total;
 }
 
-module.exports = [
-  // Blackjack ဖဲကစားခြင်း — Solo & PvP (Kbj <amount> နှင့် Kbj @user <amount>)
-  {
-    names: ['bj', 'blackjack'],
-    async execute(message, args, user) {
-      if (activeGambling.has(message.author.id)) {
-        return message.reply(
+// ==========================================
+// NATURAL BLACKJACK
+// ==========================================
+
+function natural(hand) {
+  return (
+    hand.length === 2 &&
+    score(hand) === 21
+  );
+}
+
+// ==========================================
+// SOLO PAYOUT
+// ==========================================
+
+function soloPayout(p, d, bet) {
+  const a = score(p);
+  const b = score(d);
+
+  if (a > 21) return 0;
+
+  if (natural(p)) {
+    return natural(d)
+      ? bet
+      : Math.floor(bet * 2.5);
+  }
+
+  if (b > 21 || a > b) {
+    return bet * 2;
+  }
+
+  if (a === b) return bet;
+
+  return 0;
+}
+
+// ==========================================
+// PVP WINNER
+// ==========================================
+
+function pvpWinner(p1, p2) {
+  const a = score(p1.hand);
+  const b = score(p2.hand);
+
+  if (a > 21 && b > 21) return null;
+
+  if (a > 21) return p2;
+  if (b > 21) return p1;
+
+  if (a !== b) {
+    return a > b ? p1 : p2;
+  }
+
+  if (
+    natural(p1.hand) !==
+    natural(p2.hand)
+  ) {
+    return natural(p1.hand)
+      ? p1
+      : p2;
+  }
+
+  return null;
+}
+
+// ==========================================
+// EPHEMERAL MESSAGE
+// ==========================================
+
+async function privateReply(i, content) {
+  try {
+    if (i.deferred || i.replied) {
+      return await i.followUp({
+        content,
+        flags: EPHEMERAL_FLAG,
+      });
+    }
+
+    return await i.reply({
+      content,
+      flags: EPHEMERAL_FLAG,
+    });
+
+  } catch (err) {
+    console.error(
+      'Blackjack Private Reply:',
+      err
+    );
+  }
+}
+
+// ==========================================
+// SAFE MESSAGE EDIT
+// ==========================================
+
+async function safeEdit(msg, payload) {
+  try {
+    await msg.edit(payload);
+    return true;
+
+  } catch (err) {
+    console.error(
+      'Blackjack Message Edit:',
+      err
+    );
+
+    return false;
+  }
+}
+
+// ==========================================
+// CHECK PLAYER BALANCE
+// ==========================================
+
+async function eligible(uid, bet) {
+  const user = await User.findOne({
+    userId: uid,
+  }).lean();
+
+  return Boolean(
+    user &&
+    !user.isBanned &&
+    Number.isSafeInteger(user.balance) &&
+    user.balance >= bet
+  );
+}
+
+// ==========================================
+// SOLO ATOMIC SETTLEMENT
+// ==========================================
+
+async function settleSolo(
+  uid,
+  bet,
+  payout
+) {
+  const net = payout - bet;
+
+  if (
+    !Number.isSafeInteger(bet) ||
+    !Number.isSafeInteger(payout) ||
+    bet <= 0 ||
+    payout < 0
+  ) {
+    throw new Error(
+      'Invalid Blackjack settlement'
+    );
+  }
+
+  const result = await User.updateOne(
+    {
+      userId: uid,
+
+      isBanned: {
+        $ne: true,
+      },
+
+      balance: {
+        $gte: bet,
+
+        $lte:
+          Number.MAX_SAFE_INTEGER -
+          Math.max(net, 0),
+      },
+    },
+    {
+      $inc: {
+        balance: net,
+      },
+    }
+  );
+
+  return result.matchedCount === 1;
+}
+
+// ==========================================
+// PVP TRANSACTION
+// ==========================================
+
+class SettlementRejected extends Error {
+  constructor() {
+    super('Blackjack settlement rejected');
+  }
+}
+
+async function settlePvp(
+  winnerId,
+  loserId,
+  bet
+) {
+  if (
+    winnerId === loserId ||
+    !Number.isSafeInteger(bet) ||
+    bet <= 0
+  ) {
+    throw new Error(
+      'Invalid PvP settlement'
+    );
+  }
+
+  try {
+    await User.db.transaction(
+      async session => {
+
+        const debit =
+          await User.updateOne(
+            {
+              userId: loserId,
+
+              isBanned: {
+                $ne: true,
+              },
+
+              balance: {
+                $gte: bet,
+              },
+            },
+            {
+              $inc: {
+                balance: -bet,
+              },
+            },
+            { session }
+          );
+
+        if (
+          debit.matchedCount !== 1
+        ) {
+          throw new SettlementRejected();
+        }
+
+        const credit =
+          await User.updateOne(
+            {
+              userId: winnerId,
+
+              isBanned: {
+                $ne: true,
+              },
+
+              balance: {
+                $gte: bet,
+
+                $lte:
+                  Number.MAX_SAFE_INTEGER -
+                  bet,
+              },
+            },
+            {
+              $inc: {
+                balance: bet,
+              },
+            },
+            { session }
+          );
+
+        if (
+          credit.matchedCount !== 1
+        ) {
+          throw new SettlementRejected();
+        }
+      }
+    );
+
+    return true;
+
+  } catch (err) {
+
+    if (
+      err instanceof SettlementRejected
+    ) {
+      return false;
+    }
+
+    throw err;
+  }
+}
+
+// ==========================================
+// SAFE INTERACTION COLLECTOR
+// ==========================================
+
+async function collectRound(
+  msg,
+  timeout,
+  allowedUsers,
+  actions,
+  handler,
+  payload
+) {
+  const collector =
+    msg.createMessageComponentCollector({
+      time: timeout,
+    });
+
+  let busy = false;
+  let task = Promise.resolve();
+
+  const completed =
+    new Promise(resolve => {
+
+      collector.on('end', (_, reason) => {
+        void task
+          .catch(console.error)
+          .then(() => resolve(reason));
+      });
+    });
+
+  collector.on('collect', i => {
+
+    if (
+      !allowedUsers.includes(i.user.id)
+    ) {
+      void privateReply(
+        i,
+
+        L(
+          i.user.id,
+          '❌ သင့်ပွဲမဟုတ်ပါ။',
+          '❌ This is not your game.'
+        )
+      );
+
+      return;
+    }
+
+    if (
+      !actions.includes(i.customId)
+    ) {
+      void privateReply(
+        i,
+
+        L(
+          i.user.id,
+          '❌ ဤခလုတ်ကို အသုံးပြု၍မရပါ။',
+          '❌ This button is unavailable.'
+        )
+      );
+
+      return;
+    }
+
+    if (collector.ended || busy) {
+      void privateReply(
+        i,
+
+        L(
+          i.user.id,
+          '⏳ လုပ်ဆောင်နေဆဲ ဖြစ်ပါတယ်။',
+          '⏳ Processing your action.'
+        )
+      );
+
+      return;
+    }
+
+    busy = true;
+
+    task = Promise.resolve()
+      .then(async () => {
+
+        const reason =
+          await handler(
+            i,
+            collector
+          );
+
+        if (
+          reason &&
+          !collector.ended
+        ) {
+          collector.stop(reason);
+        }
+
+      })
+      .catch(err => {
+
+        console.error(
+          'Blackjack Collector:',
+          err
+        );
+
+        if (!collector.ended) {
+          collector.stop('error');
+        }
+
+      })
+      .finally(() => {
+        busy = false;
+      });
+  });
+
+  try {
+    await msg.edit(payload);
+
+  } catch (err) {
+
+    console.error(
+      'Blackjack Enable Buttons:',
+      err
+    );
+
+    if (!collector.ended) {
+      collector.stop('error');
+    }
+  }
+
+  return completed;
+}
+
+// ==========================================
+// SIMPLE RESULT EMBED
+// ==========================================
+
+function resultPayload(
+  description,
+  color = '#95A5A6'
+) {
+  return {
+    content: '',
+
+    embeds: [
+      new EmbedBuilder()
+        .setColor(color)
+        .setDescription(description),
+    ],
+
+    components: [],
+  };
+}
+
+// ==========================================
+// CANCELLED GAME
+// ==========================================
+
+function cancelledPayload(user) {
+  return resultPayload(
+    L(
+      user,
+      '⚠️ ပွဲပျက်ပြယ်သွားပါပြီ။ Coins ဖြတ်ယူထားခြင်း မရှိပါ။',
+      '⚠️ Game cancelled. No coins deducted.'
+    ),
+
+    '#95A5A6'
+  );
+}
+
+// ==========================================
+// SETTLEMENT REJECTED
+// ==========================================
+
+function rejectedPayload(user) {
+  return resultPayload(
+    L(
+      user,
+      '❌ လက်ကျန်ငွေ မလုံလောက်ခြင်း သို့မဟုတ် ကစားခွင့်မရှိခြင်းကြောင့် ပွဲပျက်ပြယ်ပါသည်။',
+      '❌ Match cancelled. Insufficient balance or player unavailable.'
+    ),
+
+    '#E74C3C'
+  );
+}
+
+// ==========================================
+// SOLO BLACKJACK
+// ==========================================
+
+async function playSolo(
+  message,
+  user,
+  bet
+) {
+  const uid = message.author.id;
+
+  if (!(await eligible(uid, bet))) {
+    return message.reply(
+      rejectedPayload(user)
+    );
+  }
+
+  const deck = createShuffledDeck();
+
+  const playerHand = [
+    deck.pop(),
+    deck.pop(),
+  ];
+
+  const dealerHand = [
+    deck.pop(),
+    deck.pop(),
+  ];
+
+  // ========================================
+  // BUILD SOLO EMBED
+  // ========================================
+
+  function buildEmbed(
+    status,
+    color = '#2B2D31',
+    revealDealer = false
+  ) {
+    const pScore = score(playerHand);
+
+    const dScore = revealDealer
+      ? score(dealerHand)
+      : '?';
+
+    return new EmbedBuilder()
+      .setColor(color)
+
+      .setTitle(
+        L(
+          user,
+          `🃏 ${message.author.username} ၏ Blackjack`,
+          `🃏 ${message.author.username}'s Blackjack`
+        )
+      )
+
+      .setDescription(status)
+
+      .addFields(
+        {
+          name: L(
+            user,
+            '💰 လောင်းကြေး',
+            '💰 Bet'
+          ),
+
+          value:
+            `**${bet.toLocaleString()} coins**`,
+
+          inline: false,
+        },
+        {
+          name: L(
+            user,
+            `🧑 သင့်ဖဲ (${pScore})`,
+            `🧑 Your Hand (${pScore})`
+          ),
+
+          value: formatHand(playerHand),
+          inline: true,
+        },
+        {
+          name: `🤖 Dealer (${dScore})`,
+
+          value: formatHand(
+            dealerHand,
+            !revealDealer
+          ),
+
+          inline: true,
+        }
+      );
+  }
+
+  // ========================================
+  // SOLO BUTTONS
+  // ========================================
+
+  function buildRow() {
+    return new ActionRowBuilder()
+      .addComponents(
+
+        new ButtonBuilder()
+          .setCustomId('bj_hit')
+          .setLabel(
+            L(
+              user,
+              '🃏 Hit (ထပ်ဆွဲမည်)',
+              '🃏 Hit'
+            )
+          )
+          .setStyle(ButtonStyle.Success),
+
+        new ButtonBuilder()
+          .setCustomId('bj_stand')
+          .setLabel(
+            L(
+              user,
+              '🛑 Stand (ရပ်မည်)',
+              '🛑 Stand'
+            )
+          )
+          .setStyle(ButtonStyle.Danger)
+      );
+  }
+
+  const playText = L(
+    user,
+    '🃏 စက္ကန့် ၃၀ အတွင်း Hit သို့မဟုတ် Stand ရွေးချယ်ပါ။',
+    '🃏 Choose Hit or Stand within 30 seconds.'
+  );
+
+  const gameMsg = await message.reply({
+    embeds: [
+      buildEmbed(
+        L(
+          user,
+          '🃏 ပွဲစတင်နေပါသည်။',
+          '🃏 Starting game.'
+        )
+      ),
+    ],
+
+    components: [],
+  });
+
+  let reason = 'natural';
+
+  // ========================================
+  // PLAYER TURN
+  // ========================================
+
+  if (!natural(playerHand)) {
+
+    reason = await collectRound(
+      gameMsg,
+      SOLO_TIMEOUT,
+      [uid],
+      ['bj_hit', 'bj_stand'],
+
+      async (i, collector) => {
+
+        // Acknowledge Discord first
+
+        await i.deferUpdate();
+
+        if (collector.ended) return;
+
+        if (
+          i.customId === 'bj_stand'
+        ) {
+          return 'stand';
+        }
+
+        if (
+          i.customId === 'bj_hit'
+        ) {
+          playerHand.push(deck.pop());
+
+          const total =
+            score(playerHand);
+
+          if (total > 21) {
+            return 'bust';
+          }
+
+          if (total === 21) {
+            return 'stand';
+          }
+
+          await gameMsg.edit({
+            embeds: [
+              buildEmbed(playText),
+            ],
+
+            components: [
+              buildRow(),
+            ],
+          });
+        }
+      },
+
+      {
+        embeds: [
+          buildEmbed(playText),
+        ],
+
+        components: [
+          buildRow(),
+        ],
+      }
+    );
+  }
+
+  // ========================================
+  // CANCEL WITHOUT DEDUCTING COINS
+  // ========================================
+
+  if (
+    ![
+      'natural',
+      'stand',
+      'bust',
+      'time',
+    ].includes(reason)
+  ) {
+    return safeEdit(
+      gameMsg,
+      cancelledPayload(user)
+    );
+  }
+
+  // ========================================
+  // DEALER TURN
+  // ========================================
+
+  if (
+    score(playerHand) <= 21 &&
+    !natural(playerHand)
+  ) {
+    while (score(dealerHand) < 17) {
+      dealerHand.push(deck.pop());
+    }
+  }
+
+  const finalPlayer =
+    score(playerHand);
+
+  const finalDealer =
+    score(dealerHand);
+
+  const payout = soloPayout(
+    playerHand,
+    dealerHand,
+    bet
+  );
+
+  const net = payout - bet;
+
+  // ========================================
+  // SETTLE ONLY ONCE
+  // ========================================
+
+  let settled;
+
+  try {
+    settled = await settleSolo(
+      uid,
+      bet,
+      payout
+    );
+
+  } catch (err) {
+    console.error(
+      'Blackjack Solo Settlement:',
+      err
+    );
+
+    return safeEdit(
+      gameMsg,
+
+      resultPayload(
+        L(
+          user,
+          '⚠️ ငွေပေးချေမှု အတည်မပြုနိုင်ပါ။ ထပ်မကစားမီ လက်ကျန်ငွေ စစ်ပါ။',
+          '⚠️ Settlement not confirmed. Check your balance before playing again.'
+        ),
+
+        '#E67E22'
+      )
+    );
+  }
+
+  if (!settled) {
+    return safeEdit(
+      gameMsg,
+      rejectedPayload(user)
+    );
+  }
+
+  // ========================================
+  // SOLO FINAL RESULT
+  // ========================================
+
+  let status;
+  let color;
+
+  if (finalPlayer > 21) {
+
+    status = L(
+      user,
+
+      `💥 **BUST! (${finalPlayer} မှတ်)**\n` +
+      `💸 **-${bet.toLocaleString()} coins** ဆုံးရှုံးသွားပါတယ်။`,
+
+      `💥 **BUST! (${finalPlayer} points)**\n` +
+      `💸 You lost **${bet.toLocaleString()} coins**.`
+    );
+
+    color = '#E74C3C';
+
+  } else if (payout === bet) {
+
+    status = L(
+      user,
+
+      `🛡️ **သရေကျပါတယ် (Push)!**\n` +
+      `💰 လောင်းကြေး **${bet.toLocaleString()} coins** မဆုံးရှုံးပါ။`,
+
+      `🛡️ **Push (Draw)!**\n` +
+      `💰 Your **${bet.toLocaleString()} coins** bet was not deducted.`
+    );
+
+    color = '#95A5A6';
+
+  } else if (natural(playerHand)) {
+
+    status = L(
+      user,
+
+      `🔥 **BLACKJACK! (2.5x)**\n` +
+      `💰 အမြတ်: **+${net.toLocaleString()} coins**`,
+
+      `🔥 **BLACKJACK! (2.5x)**\n` +
+      `💰 Profit: **+${net.toLocaleString()} coins**`
+    );
+
+    color = '#FFD700';
+
+  } else if (payout > bet) {
+
+    status = L(
+      user,
+
+      `🎉 **အနိုင်ရရှိပါတယ်!**\n` +
+      `💰 အမြတ်: **+${net.toLocaleString()} coins**\n` +
+      `🃏 Dealer: ${finalDealer}`,
+
+      `🎉 **You Won!**\n` +
+      `💰 Profit: **+${net.toLocaleString()} coins**\n` +
+      `🃏 Dealer: ${finalDealer}`
+    );
+
+    color = '#2ECC71';
+
+  } else {
+
+    status = L(
+      user,
+
+      `💸 **ရှုံးသွားပါတယ်!**\n` +
+      `Dealer: ${finalDealer}\n` +
+      `**-${bet.toLocaleString()} coins**`,
+
+      `💸 **You Lost!**\n` +
+      `Dealer: ${finalDealer}\n` +
+      `**-${bet.toLocaleString()} coins**`
+    );
+
+    color = '#E74C3C';
+  }
+
+  if (reason === 'time') {
+
+    status = L(
+      user,
+      '⏳ အချိန်စေ့သဖြင့် အလိုအလျောက် Stand လုပ်ပါသည်။\n\n',
+      '⏳ Timed out — automatically stood.\n\n'
+    ) + status;
+  }
+
+  await safeEdit(
+    gameMsg,
+    {
+      embeds: [
+        buildEmbed(
+          status,
+          color,
+          true
+        ),
+      ],
+
+      components: [],
+    }
+  );
+}
+
+// ==========================================
+// PVP BLACKJACK
+// ==========================================
+
+async function playPvp(
+  message,
+  user,
+  opponent,
+  bet
+) {
+  const uid = message.author.id;
+  const oid = opponent.id;
+
+  let opponentToken = null;
+
+  if (
+    activeGambling.has(oid) ||
+    processingUsers.has(oid)
+  ) {
+    return message.reply(
+      L(
+        user,
+        '⏳ ပြိုင်ဘက်သည် အခြားလုပ်ဆောင်ချက်ရှိနေပါသည်။',
+        '⏳ Your opponent is busy.'
+      )
+    );
+  }
+
+  const oppUser = await getUser(
+    oid,
+    opponent.username
+  );
+
+  if (
+    oppUser.isBanned ||
+    oppUser.balance < bet
+  ) {
+    return message.reply(
+      rejectedPayload(user)
+    );
+  }
+
+  // ========================================
+  // INVITATION EMBED
+  // ========================================
+
+  const inviteEmbed =
+    new EmbedBuilder()
+      .setColor('#9B59B6')
+
+      .setTitle(
+        '🃏 PvP Blackjack Challenge'
+      )
+
+      .setDescription(
+        L(
+          user,
+
+          `**${message.author.username}** VS **${opponent.username}**\n\n` +
+          `💰 လောင်းကြေး: **${bet.toLocaleString()} coins** စီ\n` +
+          `🏆 စုစုပေါင်း: **${(bet * 2).toLocaleString()} coins**\n` +
+          '⏳ စက္ကန့် ၃၀ အတွင်း လက်ခံပါ။',
+
+          `**${message.author.username}** VS **${opponent.username}**\n\n` +
+          `💰 Bet: **${bet.toLocaleString()} coins** each\n` +
+          `🏆 Total pot: **${(bet * 2).toLocaleString()} coins**\n` +
+          '⏳ Accept within 30 seconds.'
+        )
+      );
+
+  const inviteRow =
+    new ActionRowBuilder()
+      .addComponents(
+
+        new ButtonBuilder()
+          .setCustomId('bjpvp_accept')
+          .setLabel('🃏 Accept')
+          .setStyle(ButtonStyle.Success),
+
+        new ButtonBuilder()
+          .setCustomId('bjpvp_reject')
+          .setLabel('❌ Reject')
+          .setStyle(ButtonStyle.Danger)
+      );
+
+  const gameMsg =
+    await message.reply({
+      content: `<@${oid}>`,
+      embeds: [inviteEmbed],
+      components: [],
+    });
+
+  try {
+
+    // ======================================
+    // INVITATION INTERACTIONS
+    // ======================================
+
+    const inviteReason =
+      await collectRound(
+        gameMsg,
+
+        INVITE_TIMEOUT,
+
+        [uid, oid],
+
+        [
+          'bjpvp_accept',
+          'bjpvp_reject',
+        ],
+
+        async (i, collector) => {
+
+          if (
+            i.customId === 'bjpvp_reject'
+          ) {
+            await i.deferUpdate();
+
+            if (collector.ended) return;
+
+            return 'rejected';
+          }
+
+          if (i.user.id !== oid) {
+
+            return privateReply(
+              i,
+
+              L(
+                i.user.id,
+                '❌ ပြိုင်ဘက်သာ လက်ခံနိုင်ပါသည်။',
+                '❌ Only the challenged player can accept.'
+              )
+            );
+          }
+
+          if (
+            processingUsers.has(oid) ||
+            activeGambling.has(oid)
+          ) {
+            return privateReply(
+              i,
+
+              L(
+                i.user.id,
+                '⏳ အခြားလုပ်ဆောင်ချက် ပြီးဆုံးမှ လက်ခံပါ။',
+                '⏳ Finish your current action first.'
+              )
+            );
+          }
+
+          opponentToken =
+            activeGambling.acquire(oid);
+
+          if (!opponentToken) {
+
+            return privateReply(
+              i,
+
+              L(
+                i.user.id,
+                '⏳ အခြားပွဲရှိနေပါသည်။',
+                '⏳ Another game is active.'
+              )
+            );
+          }
+
+          await i.deferUpdate();
+
+          if (collector.ended) return;
+
+          return 'accepted';
+        },
+
+        {
+          embeds: [inviteEmbed],
+          components: [inviteRow],
+        }
+      );
+
+    // ======================================
+    // REJECTED / EXPIRED INVITATION
+    // ======================================
+
+    if (inviteReason !== 'accepted') {
+
+      return await safeEdit(
+        gameMsg,
+
+        resultPayload(
+          inviteReason === 'rejected'
+            ? L(
+                user,
+                '❌ စိန်ခေါ်မှု ပယ်ဖျက်လိုက်ပါပြီ။',
+                '❌ Challenge cancelled.'
+              )
+            : L(
+                user,
+                '⏳ စိန်ခေါ်မှု သက်တမ်းကုန်ဆုံး သို့မဟုတ် ပျက်ပြယ်သွားပါပြီ။',
+                '⏳ Challenge expired or was cancelled.'
+              )
+        )
+      );
+    }
+
+    // ======================================
+    // FRESH BALANCE VALIDATION
+    // ======================================
+
+    const checks = await Promise.all([
+      eligible(uid, bet),
+      eligible(oid, bet),
+    ]);
+
+    if (!checks.every(Boolean)) {
+
+      return await safeEdit(
+        gameMsg,
+        rejectedPayload(user)
+      );
+    }
+
+    // ======================================
+    // DEAL CARDS
+    // ======================================
+
+    const deck = createShuffledDeck();
+
+    const p1 = {
+      id: uid,
+
+      name: message.author.username,
+
+      hand: [
+        deck.pop(),
+        deck.pop(),
+      ],
+
+      done: false,
+    };
+
+    const p2 = {
+      id: oid,
+
+      name: opponent.username,
+
+      hand: [
+        deck.pop(),
+        deck.pop(),
+      ],
+
+      done: false,
+    };
+
+    p1.done = natural(p1.hand);
+    p2.done = natural(p2.hand);
+
+    const players = new Map([
+      [p1.id, p1],
+      [p2.id, p2],
+    ]);
+
+    // ======================================
+    // PLAYER STATUS
+    // ======================================
+
+    function playerStatus(p) {
+
+      if (natural(p.hand)) {
+        return '🔥 **BLACKJACK!**';
+      }
+
+      if (score(p.hand) > 21) {
+        return '💥 **BUST!**';
+      }
+
+      if (p.done) {
+        return L(
+          user,
+          '🛑 ရပ်ပြီး',
+          '🛑 Standing'
+        );
+      }
+
+      return L(
+        user,
+        '⏳ ကစားနေဆဲ',
+        '⏳ Playing'
+      );
+    }
+
+    // ======================================
+    // PVP GAME EMBED
+    // ======================================
+
+    function buildPvpEmbed() {
+
+      return new EmbedBuilder()
+        .setColor('#F39C12')
+
+        .setTitle(
+          `🃏 ${p1.name} VS ${p2.name}`
+        )
+
+        .setDescription(
           L(
             user,
-            '🃏 သင်သည် လောင်းကစားပွဲတစ်ခု ကစားနေဆဲ ဖြစ်ပါတယ်! အရင်ပွဲ ပြီးအောင် ဆော့ပါ။',
-            '🃏 You already have an active gambling game! Finish it first.'
+
+            `💰 လောင်းကြေး: **${bet.toLocaleString()} coins** စီ\n` +
+            '👁️ ကိုယ့်ဖဲကြည့်ပြီး Hit သို့မဟုတ် Stand ရွေးပါ။\n' +
+            '⏳ စက္ကန့် ၄၅ အတွင်း ကစားပါ။',
+
+            `💰 Bet: **${bet.toLocaleString()} coins** each\n` +
+            '👁️ View your hand, then Hit or Stand.\n' +
+            '⏳ Play within 45 seconds.'
+          )
+        )
+
+        .addFields(
+          {
+            name: `🧑 ${p1.name}`,
+
+            value:
+              `${playerStatus(p1)} (${p1.hand.length})`,
+
+            inline: true,
+          },
+          {
+            name: `🧑 ${p2.name}`,
+
+            value:
+              `${playerStatus(p2)} (${p2.hand.length})`,
+
+            inline: true,
+          }
+        );
+    }
+
+    // ======================================
+    // PVP BUTTONS
+    // ======================================
+
+    function buildPvpRow() {
+
+      return new ActionRowBuilder()
+        .addComponents(
+
+          new ButtonBuilder()
+            .setCustomId('bjpvp_view')
+
+            .setLabel(
+              L(
+                user,
+                '👁️ ကိုယ့်ဖဲကြည့်မည်',
+                '👁️ View Hand'
+              )
+            )
+
+            .setStyle(ButtonStyle.Primary),
+
+          new ButtonBuilder()
+            .setCustomId('bjpvp_hit')
+            .setLabel('🃏 Hit')
+            .setStyle(ButtonStyle.Success),
+
+          new ButtonBuilder()
+            .setCustomId('bjpvp_stand')
+            .setLabel('🛑 Stand')
+            .setStyle(ButtonStyle.Danger)
+        );
+    }
+
+    let reason = 'finished';
+
+    // ======================================
+    // PVP PLAYER ACTIONS
+    // ======================================
+
+    if (!(p1.done && p2.done)) {
+
+      reason = await collectRound(
+        gameMsg,
+
+        PVP_TIMEOUT,
+
+        [uid, oid],
+
+        [
+          'bjpvp_view',
+          'bjpvp_hit',
+          'bjpvp_stand',
+        ],
+
+        async (i, collector) => {
+
+          const actor =
+            players.get(i.user.id);
+
+          if (!actor) return;
+
+          // ================================
+          // PRIVATE HAND
+          // ================================
+
+          if (
+            i.customId === 'bjpvp_view'
+          ) {
+            return privateReply(
+              i,
+
+              L(
+                i.user.id,
+
+                `🃏 သင့်ဖဲ **(${score(actor.hand)} မှတ်)**\n${formatHand(actor.hand)}`,
+
+                `🃏 Your Hand **(${score(actor.hand)} points)**\n${formatHand(actor.hand)}`
+              )
+            );
+          }
+
+          if (actor.done) {
+
+            return privateReply(
+              i,
+
+              L(
+                i.user.id,
+                '✅ သင့်အလှည့် ပြီးဆုံးပြီးသား ဖြစ်ပါတယ်။',
+                '✅ Your turn is already finished.'
+              )
+            );
+          }
+
+          // Acknowledge before changing hand
+
+          await i.deferReply({
+            flags: EPHEMERAL_FLAG,
+          });
+
+          if (collector.ended) {
+
+            await i.editReply(
+              L(
+                i.user.id,
+                '⏳ အချိန်စေ့သွားပါပြီ။',
+                '⏳ Game has ended.'
+              )
+            ).catch(() => {});
+
+            return;
+          }
+
+          // ================================
+          // HIT
+          // ================================
+
+          if (
+            i.customId === 'bjpvp_hit'
+          ) {
+
+            actor.hand.push(deck.pop());
+
+            if (
+              score(actor.hand) >= 21
+            ) {
+              actor.done = true;
+            }
+
+          // ================================
+          // STAND
+          // ================================
+
+          } else if (
+            i.customId === 'bjpvp_stand'
+          ) {
+            actor.done = true;
+          }
+
+          const total = score(actor.hand);
+
+          const note =
+            total > 21
+              ? '\n💥 **BUST!**'
+              : actor.done
+                ? '\n🛑 **Standing**'
+                : '';
+
+          await i.editReply(
+            L(
+              i.user.id,
+
+              `🃏 သင့်ဖဲ **(${total} မှတ်)**\n${formatHand(actor.hand)}${note}`,
+
+              `🃏 Your Hand **(${total} points)**\n${formatHand(actor.hand)}${note}`
+            )
+          ).catch(console.error);
+
+          if (p1.done && p2.done) {
+            return 'finished';
+          }
+
+          if (!collector.ended) {
+
+            await gameMsg.edit({
+              content: '',
+
+              embeds: [
+                buildPvpEmbed(),
+              ],
+
+              components: [
+                buildPvpRow(),
+              ],
+            });
+          }
+        },
+
+        {
+          content: '',
+
+          embeds: [
+            buildPvpEmbed(),
+          ],
+
+          components: [
+            buildPvpRow(),
+          ],
+        }
+      );
+    }
+
+    // ======================================
+    // CANCELLED GAME
+    // ======================================
+
+    if (
+      !['finished', 'time']
+        .includes(reason)
+    ) {
+
+      return await safeEdit(
+        gameMsg,
+        cancelledPayload(user)
+      );
+    }
+
+    // ======================================
+    // CALCULATE FINAL WINNER
+    // ======================================
+
+    const winner = pvpWinner(
+      p1,
+      p2
+    );
+
+    let status;
+    let color = '#95A5A6';
+
+    if (!winner) {
+
+      status = L(
+        user,
+
+        '🤝 **သရေကျပါတယ် (Push)!**\n' +
+        '💰 နှစ်ဦးလုံး Coins မဆုံးရှုံးပါ။',
+
+        '🤝 **Push (Draw)!**\n' +
+        '💰 Neither player lost any coins.'
+      );
+
+    } else {
+
+      const loser =
+        winner.id === p1.id
+          ? p2
+          : p1;
+
+      // ====================================
+      // ATOMIC PVP SETTLEMENT
+      // ====================================
+
+      let settled;
+
+      try {
+
+        settled = await settlePvp(
+          winner.id,
+          loser.id,
+          bet
+        );
+
+      } catch (err) {
+
+        console.error(
+          'Blackjack PvP Settlement:',
+          err
+        );
+
+        return await safeEdit(
+          gameMsg,
+
+          resultPayload(
+            L(
+              user,
+              '⚠️ ငွေပေးချေမှု အတည်မပြုနိုင်ပါ။ နှစ်ဦးလုံး လက်ကျန်ငွေ စစ်ဆေးပါ။',
+              '⚠️ Settlement not confirmed. Both players should check their balances.'
+            ),
+
+            '#E67E22'
           )
         );
       }
 
-      const { opponent, betArg } = extractBetAndOpponent(message, args);
-      const { bet, error } = validateBet(
-        betArg,
-        user.balance,
-        'Solo: `Kbj 1000` | PvP: `Kbj @User 1000`',
-        user
-      );
-      if (error) return message.reply(error);
+      if (!settled) {
 
-      // ================= PvP BLACKJACK =================
-      if (opponent) {
-        if (opponent.bot) {
-          return message.reply(
-            L(user, '❌ Bot များကို PvP ဖဲစိန်ခေါ်၍ မရပါ။', '❌ You cannot challenge bots to PvP Blackjack.')
-          );
-        }
-        if (opponent.id === message.author.id) {
-          return message.reply(
-            L(user, '❌ ကိုယ့်ကိုယ်ကိုယ် ပြန်စိန်ခေါ်၍ မရပါ။', '❌ You cannot challenge yourself.')
-          );
-        }
-        if (activeGambling.has(opponent.id)) {
-          return message.reply(
-            L(
-              user,
-              `❌ **${opponent.username}** သည် လက်ရှိ အခြားလောင်းကစားပွဲ ကစားနေဆဲ ဖြစ်ပါတယ်။`,
-              `❌ **${opponent.username}** is currently in another gambling game.`
-            )
-          );
-        }
-
-        const oppUser = await getUser(opponent.id, opponent.username);
-        if (oppUser.balance < bet) {
-          return message.reply(
-            L(
-              user,
-              `❌ **${opponent.username}** တွင် လောင်းကြေး **${bet.toLocaleString()} coins** မလုံလောက်ပါ!`,
-              `❌ **${opponent.username}** does not have **${bet.toLocaleString()} coins** to match this bet!`
-            )
-          );
-        }
-
-        activeGambling.add(message.author.id);
-
-        try {
-          const inviteEmbed = new EmbedBuilder()
-            .setColor('#9B59B6')
-            .setTitle(
-              L(
-                user,
-                `🃏 PvP Blackjack စိန်ခေါ်မှု — ${bet.toLocaleString()} coins`,
-                `🃏 PvP Blackjack Challenge — ${bet.toLocaleString()} coins`
-              )
-            )
-            .setDescription(
-              L(
-                user,
-                `**${message.author.username}** က **${opponent.username}** ကို လောင်းကြေး **${bet.toLocaleString()} coins** ဖြင့် Blackjack စိန်ခေါ်လိုက်ပါပြီ!\n` +
-                `🏆 အနိုင်ရသူသည် စုစုပေါင်း **${(bet * 2).toLocaleString()} coins** ရရှိပါမည်။\n` +
-                `<@${opponent.id}> အနေဖြင့် **၃၀ စက္ကန့်အတွင်း** ရွေးချယ်ပါ —`,
-                `**${message.author.username}** challenged **${opponent.username}** to Blackjack for **${bet.toLocaleString()} coins**!\n` +
-                `🏆 Winner takes the pot of **${(bet * 2).toLocaleString()} coins**.\n` +
-                `<@${opponent.id}>, accept or decline within **30 seconds** —`
-              )
-            );
-
-          const inviteRow = new ActionRowBuilder().addComponents(
-            new ButtonBuilder()
-              .setCustomId('bjpvp_accept')
-              .setLabel(L(user, '🃏 Accept (လက်ခံမည်)', '🃏 Accept'))
-              .setStyle(ButtonStyle.Success),
-            new ButtonBuilder()
-              .setCustomId('bjpvp_reject')
-              .setLabel(L(user, '❌ Reject (ငြင်းပယ်မည်)', '❌ Reject'))
-              .setStyle(ButtonStyle.Danger)
-          );
-
-          const challengeMsg = await message.reply({
-            content: `<@${opponent.id}>`,
-            embeds: [inviteEmbed],
-            components: [inviteRow],
-          });
-
-          const inviteCollector = challengeMsg.createMessageComponentCollector({ time: 30000 });
-          let inviteHandled = false;
-
-          inviteCollector.on('collect', async (i) => {
-            try {
-              if (inviteHandled) {
-                return i.deferUpdate().catch(() => {});
-              }
-
-              // Reject ခလုတ်ကို စိန်ခေါ်သူရော စိန်ခေါ်ခံရသူပါ ၂ ယောက်လုံး နှိပ်နိုင်မည်
-              if (i.customId === 'bjpvp_reject') {
-                if (i.user.id !== opponent.id && i.user.id !== message.author.id) {
-                  return i.reply({
-                    content: L(
-                      i.user.id,
-                      '❌ ဒီစိန်ခေါ်မှုက သင့်အတွက် မဟုတ်ပါဘူး!',
-                      '❌ This challenge is not for you!'
-                    ),
-                    flags: EPHEMERAL_FLAG,
-                  });
-                }
-
-                inviteHandled = true;
-                inviteCollector.stop('rejected');
-                activeGambling.delete(message.author.id);
-                const rejectText =
-                  i.user.id === message.author.id
-                    ? L(
-                        user,
-                        `❌ **${message.author.username}** က Blackjack PvP စိန်ခေါ်မှုကို ပြန်လည်ပယ်ဖျက်လိုက်ပါပြီ။`,
-                        `❌ **${message.author.username}** cancelled the PvP Blackjack challenge.`
-                      )
-                    : L(
-                        user,
-                        `❌ **${opponent.username}** က Blackjack PvP စိန်ခေါ်မှုကို ငြင်းပယ်လိုက်ပါပြီ။`,
-                        `❌ **${opponent.username}** declined the PvP Blackjack challenge.`
-                      );
-                const rejectEmbed = new EmbedBuilder()
-                  .setColor('#E74C3C')
-                  .setDescription(rejectText);
-                return i
-                  .update({ content: '', embeds: [rejectEmbed], components: [] })
-                  .catch(() => challengeMsg.edit({ content: '', embeds: [rejectEmbed], components: [] }).catch(() => {}));
-              }
-
-              if (i.user.id !== opponent.id) {
-                return i.reply({
-                  content: L(
-                    i.user.id,
-                    '❌ ဒီစိန်ခေါ်မှုက သင့်ကို ခေါ်ထားတာ မဟုတ်ပါဘူး!',
-                    '❌ This challenge was not sent to you!'
-                  ),
-                  flags: EPHEMERAL_FLAG,
-                });
-              }
-
-              if (i.customId === 'bjpvp_accept') {
-                if (activeGambling.has(opponent.id)) {
-                  return i.reply({
-                    content: L(
-                      i.user.id,
-                      '❌ သင် အခြားလောင်းကစားပွဲ ကစားနေဆဲ ဖြစ်ပါတယ်!',
-                      '❌ You are already in another gambling game!'
-                    ),
-                    flags: EPHEMERAL_FLAG,
-                  });
-                }
-
-                inviteHandled = true;
-                inviteCollector.stop('accepted');
-                activeGambling.add(opponent.id);
-
-                await i.deferUpdate();
-
-                const [freshP1, freshP2] = await Promise.all([
-                  getUser(message.author.id, message.author.username),
-                  getUser(opponent.id, opponent.username),
-                ]);
-
-                if (freshP1.balance < bet || freshP2.balance < bet) {
-                  activeGambling.delete(message.author.id);
-                  activeGambling.delete(opponent.id);
-                  const errEmbed = new EmbedBuilder()
-                    .setColor('#E74C3C')
-                    .setDescription(
-                      L(
-                        user,
-                        '❌ ကစားသမားတစ်ဦးတွင် လောင်းကြေး မလုံလောက်တော့သဖြင့် ပွဲပျက်ပြယ်သွားပါပြီ။',
-                        '❌ Match cancelled because one player no longer has enough coins.'
-                      )
-                    );
-                  return i.editReply({ content: '', embeds: [errEmbed], components: [] });
-                }
-
-                freshP1.balance -= bet;
-                freshP2.balance -= bet;
-                await Promise.all([freshP1.save(), freshP2.save()]);
-
-                const deck = createShuffledDeck();
-                const players = {
-                  [message.author.id]: {
-                    id: message.author.id,
-                    name: message.author.username,
-                    hand: [deck.pop(), deck.pop()],
-                    done: false,
-                    busted: false,
-                    natural: false,
-                  },
-                  [opponent.id]: {
-                    id: opponent.id,
-                    name: opponent.username,
-                    hand: [deck.pop(), deck.pop()],
-                    done: false,
-                    busted: false,
-                    natural: false,
-                  },
-                };
-
-                const p1 = players[message.author.id];
-                const p2 = players[opponent.id];
-
-                if (calcBlackjackHand(p1.hand) === 21) { p1.done = true; p1.natural = true; }
-                if (calcBlackjackHand(p2.hand) === 21) { p2.done = true; p2.natural = true; }
-
-                const cardWord = (n) => L(user, `${n} ချပ်`, `${n} cards`);
-                const statusLabel = (p) => {
-                  if (p.natural) return `🔥 **BLACKJACK!** (${cardWord(p.hand.length)})`;
-                  if (p.busted) return `💥 **BUST!** (${cardWord(p.hand.length)})`;
-                  if (p.done) return L(user, `🛑 **ရပ်ပြီး** (${cardWord(p.hand.length)})`, `🛑 **Standing** (${cardWord(p.hand.length)})`);
-                  return L(user, `⏳ **ကစားနေဆဲ** (${cardWord(p.hand.length)})`, `⏳ **Playing...** (${cardWord(p.hand.length)})`);
-                };
-
-                const buildPvpEmbed = () =>
-                  new EmbedBuilder()
-                    .setColor('#F39C12')
-                    .setTitle(`🃏 PvP Blackjack: ${p1.name} VS ${p2.name} (Pot: ${(bet * 2).toLocaleString()} coins)`)
-                    .setDescription(
-                      L(
-                        user,
-                        '`👁️ ကိုယ့်ဖဲကြည့်မည်` ကိုနှိပ်ပြီး ဖဲစစ်ကာ **Hit** သို့မဟုတ် **Stand** ရွေးချယ်ပါ *(၄၅ စက္ကန့်အတွင်း)*',
-                        'Click `👁️ View Hand` to check your cards, then choose **Hit** or **Stand** *(45 seconds)*'
-                      )
-                    )
-                    .addFields(
-                      { name: `🧑 ${p1.name}`, value: statusLabel(p1), inline: true },
-                      { name: `🧑 ${p2.name}`, value: statusLabel(p2), inline: true }
-                    );
-
-                const gameRow = new ActionRowBuilder().addComponents(
-                  new ButtonBuilder()
-                    .setCustomId('bjpvp_view')
-                    .setLabel(L(user, '👁️ ကိုယ့်ဖဲကြည့်မည်', '👁️ View Hand'))
-                    .setStyle(ButtonStyle.Primary),
-                  new ButtonBuilder()
-                    .setCustomId('bjpvp_hit')
-                    .setLabel(L(user, '🃏 Hit (ထပ်ဆွဲမည်)', '🃏 Hit'))
-                    .setStyle(ButtonStyle.Success),
-                  new ButtonBuilder()
-                    .setCustomId('bjpvp_stand')
-                    .setLabel(L(user, '🛑 Stand (ရပ်မည်)', '🛑 Stand'))
-                    .setStyle(ButtonStyle.Danger)
-                );
-
-                let resolved = false;
-                const resolvePvpGame = async (useEditReply = false) => {
-                  if (resolved) return;
-                  resolved = true;
-
-                  try {
-                    const s1 = calcBlackjackHand(p1.hand);
-                    const s2 = calcBlackjackHand(p2.hand);
-                    const b1 = s1 > 21;
-                    const b2 = s2 > 21;
-
-                    let winner = null;
-                    if (b1 && b2) {
-                      winner = null;
-                    } else if (b1) {
-                      winner = p2;
-                    } else if (b2) {
-                      winner = p1;
-                    } else if (s1 > s2) {
-                      winner = p1;
-                    } else if (s2 > s1) {
-                      winner = p2;
-                    } else if (p1.natural && !p2.natural) {
-                      winner = p1;
-                    } else if (p2.natural && !p1.natural) {
-                      winner = p2;
-                    }
-
-                    let resultDesc = '';
-                    let color = '#95A5A6';
-                    if (winner) {
-                      const winUser = await getUser(winner.id, winner.name);
-                      winUser.balance += bet * 2;
-                      await winUser.save();
-                      color = '#2ECC71';
-                      resultDesc = L(
-                        user,
-                        `🏆 **${winner.name}** က အနိုင်ရရှိပြီး **+${bet.toLocaleString()} coins** *(စုစုပေါင်း ${(bet * 2).toLocaleString()} coins)* သိမ်းပိုက်သွားပါပြီ!`,
-                        `🏆 **${winner.name}** won **+${bet.toLocaleString()} coins** *(Total pot: ${(bet * 2).toLocaleString()} coins)*!`
-                      );
-                    } else {
-                      const [u1, u2] = await Promise.all([
-                        getUser(p1.id, p1.name),
-                        getUser(p2.id, p2.name),
-                      ]);
-                      u1.balance += bet;
-                      u2.balance += bet;
-                      await Promise.all([u1.save(), u2.save()]);
-                      resultDesc = L(
-                        user,
-                        `🛡️ **သရေကျပါတယ် (Push)!** နှစ်ဖက်လုံး လောင်းကြေး **${bet.toLocaleString()} coins** စီ ပြန်လည်ရရှိပါတယ်။`,
-                        `🛡️ **Push (Draw)!** Refunded **${bet.toLocaleString()} coins** to both players.`
-                      );
-                    }
-
-                    const finalEmbed = new EmbedBuilder()
-                      .setColor(color)
-                      .setTitle(
-                        L(
-                          user,
-                          `🃏 PvP Blackjack ရလဒ် — ${p1.name} VS ${p2.name}`,
-                          `🃏 PvP Blackjack Result — ${p1.name} VS ${p2.name}`
-                        )
-                      )
-                      .addFields(
-                        { name: `🧑 ${p1.name} (${s1}${b1 ? ' - BUST' : ''})`, value: formatHand(p1.hand), inline: true },
-                        { name: `🧑 ${p2.name} (${s2}${b2 ? ' - BUST' : ''})`, value: formatHand(p2.hand), inline: true }
-                      )
-                      .setDescription(resultDesc);
-
-                    if (useEditReply) {
-                      await i.editReply({ content: '', embeds: [finalEmbed], components: [] }).catch(() => {});
-                    } else {
-                      await challengeMsg.edit({ content: '', embeds: [finalEmbed], components: [] }).catch(() => {});
-                    }
-                  } catch (err) {
-                    console.error('Blackjack PvP Resolve Error:', err);
-                  } finally {
-                    activeGambling.delete(p1.id);
-                    activeGambling.delete(p2.id);
-                  }
-                };
-
-                if (p1.done && p2.done) {
-                  return resolvePvpGame(true);
-                }
-
-                await i.editReply({ content: '', embeds: [buildPvpEmbed()], components: [gameRow] });
-
-                const gameCollector = challengeMsg.createMessageComponentCollector({ time: 45000 });
-
-                gameCollector.on('collect', async (btn) => {
-                  try {
-                    const actor = players[btn.user.id];
-                    if (!actor) {
-                      return btn.reply({
-                        content: L(
-                          btn.user.id,
-                          '❌ သင်က ဒီပွဲထဲက ကစားသမား မဟုတ်ပါဘူး!',
-                          '❌ You are not a player in this match!'
-                        ),
-                        flags: EPHEMERAL_FLAG,
-                      });
-                    }
-
-                    if (btn.customId === 'bjpvp_view') {
-                      const score = calcBlackjackHand(actor.hand);
-                      return btn.reply({
-                        content: L(
-                          btn.user.id,
-                          `🃏 **သင့်လက်ရှိဖဲ (${score} မှတ်):** ${formatHand(actor.hand)}`,
-                          `🃏 **Your Hand (${score} pts):** ${formatHand(actor.hand)}`
-                        ),
-                        flags: EPHEMERAL_FLAG,
-                      });
-                    }
-
-                    if (actor.done) {
-                      return btn.reply({
-                        content: L(
-                          btn.user.id,
-                          '✅ သင် ရပ်ပြီးသား/ပြီးဆုံးပြီးသား ဖြစ်ပါတယ်! တခြားတစ်ယောက်ကို စောင့်ပေးပါ။',
-                          '✅ Your turn is already finished! Waiting for your opponent.'
-                        ),
-                        flags: EPHEMERAL_FLAG,
-                      });
-                    }
-
-                    if (btn.customId === 'bjpvp_hit') {
-                      actor.hand.push(deck.pop());
-                      const score = calcBlackjackHand(actor.hand);
-                      if (score > 21) {
-                        actor.done = true;
-                        actor.busted = true;
-                      } else if (score === 21) {
-                        actor.done = true;
-                      }
-
-                      const bustNote = actor.busted
-                        ? L(btn.user.id, '\n💥 **21 ကျော်သွားပါပြီ (BUST)!**', '\n💥 **Over 21 (BUST)!**')
-                        : '';
-                      await btn.reply({
-                        content: L(
-                          btn.user.id,
-                          `🃏 ဖဲထပ်ဆွဲပြီး — **(${score} မှတ်):** ${formatHand(actor.hand)}${bustNote}`,
-                          `🃏 Hit — **(${score} pts):** ${formatHand(actor.hand)}${bustNote}`
-                        ),
-                        flags: EPHEMERAL_FLAG,
-                      });
-                    } else if (btn.customId === 'bjpvp_stand') {
-                      actor.done = true;
-                      const score = calcBlackjackHand(actor.hand);
-                      await btn.reply({
-                        content: L(
-                          btn.user.id,
-                          `🛑 **${score} မှတ်** ဖြင့် ရပ်လိုက်ပါပြီ။ ဖဲ: ${formatHand(actor.hand)}`,
-                          `🛑 Standing at **${score} pts**. Hand: ${formatHand(actor.hand)}`
-                        ),
-                        flags: EPHEMERAL_FLAG,
-                      });
-                    }
-
-                    if (p1.done && p2.done) {
-                      gameCollector.stop('finished');
-                    } else {
-                      await challengeMsg.edit({ embeds: [buildPvpEmbed()], components: [gameRow] }).catch(() => {});
-                    }
-                  } catch (err) {
-                    console.error('Blackjack PvP Collect Error:', err);
-                  }
-                });
-
-                gameCollector.on('end', async (_, reason) => {
-                  // Admin က ပွဲကစားနေတုန်း Message ဖျက်လိုက်ပါက နှစ်ဖက်လုံး ငွေပြန်အမ်းပြီး Lock ဖြုတ်မည်
-                  if (reason === 'messageDelete' && !resolved) {
-                    resolved = true;
-                    try {
-                      const [u1, u2] = await Promise.all([
-                        getUser(p1.id, p1.name),
-                        getUser(p2.id, p2.name),
-                      ]);
-                      u1.balance += bet;
-                      u2.balance += bet;
-                      await Promise.all([u1.save(), u2.save()]);
-                    } catch (err) {
-                      console.error('Blackjack PvP Refund Error:', err);
-                    } finally {
-                      activeGambling.delete(p1.id);
-                      activeGambling.delete(p2.id);
-                    }
-                    return;
-                  }
-
-                  await resolvePvpGame(false);
-                });
-              }
-            } catch (err) {
-              console.error('Blackjack PvP Invite Error:', err);
-              activeGambling.delete(message.author.id);
-              activeGambling.delete(opponent.id);
-            }
-          });
-
-          inviteCollector.on('end', async (_, reason) => {
-            if (reason !== 'accepted') {
-              activeGambling.delete(message.author.id);
-            }
-            if (reason === 'time') {
-              const timeoutEmbed = new EmbedBuilder()
-                .setColor('#95A5A6')
-                .setDescription(
-                  L(
-                    user,
-                    `⏳ **${opponent.username}** မှ ၃၀ စက္ကန့်အတွင်း ပြန်မဖြေသဖြင့် PvP Blackjack စိန်ခေါ်မှု ပျက်ပြယ်သွားပါပြီ။`,
-                    `⏳ **${opponent.username}** did not respond within 30 seconds. PvP Blackjack challenge expired.`
-                  )
-                );
-              await challengeMsg.edit({ content: '', embeds: [timeoutEmbed], components: [] }).catch(() => {});
-            }
-          });
-        } catch (err) {
-          activeGambling.delete(message.author.id);
-          throw err;
-        }
-
-        return;
+        return await safeEdit(
+          gameMsg,
+          rejectedPayload(user)
+        );
       }
 
-      // ================= SOLO BLACKJACK =================
-      activeGambling.add(message.author.id);
+      status = L(
+        user,
 
-      try {
-        const deck = createShuffledDeck();
-        user.balance -= bet;
-        await user.save();
+        `🏆 **${winner.name} အနိုင်ရရှိပါတယ်!**\n\n` +
+        `💰 အမြတ်: **+${bet.toLocaleString()} coins**\n` +
+        `💸 ${loser.name}: **-${bet.toLocaleString()} coins**`,
 
-        const playerHand = [deck.pop(), deck.pop()];
-        const dealerHand = [deck.pop(), deck.pop()];
-        const playerTotal = calcBlackjackHand(playerHand);
-        const dealerTotal = calcBlackjackHand(dealerHand);
+        `🏆 **${winner.name} wins!**\n\n` +
+        `💰 Profit: **+${bet.toLocaleString()} coins**\n` +
+        `💸 ${loser.name}: **-${bet.toLocaleString()} coins**`
+      );
 
-        if (playerTotal === 21) {
-          activeGambling.delete(message.author.id);
-          if (dealerTotal === 21) {
-            user.balance += bet;
-            await user.save();
-            const pushEmbed = new EmbedBuilder()
-              .setColor('#95A5A6')
-              .setTitle(L(user, '🃏 Blackjack — သရေကျပါသည် (Push)!', '🃏 Blackjack — Push (Draw)!'))
-              .addFields(
-                { name: `🧑 ${message.author.username} (21)`, value: formatHand(playerHand), inline: true },
-                { name: '🤖 Dealer (21)', value: formatHand(dealerHand), inline: true }
-              )
-              .setDescription(
-                L(
-                  user,
-                  `နှစ်ဖက်လုံး Blackjack ကျသဖြင့် လောင်းကြေး **${bet.toLocaleString()} coins** အရင်းပြန်ရပါတယ်။`,
-                  `Both hit Blackjack! Your **${bet.toLocaleString()} coins** bet has been refunded.`
-                )
-              );
-            return message.reply({ embeds: [pushEmbed] });
+      color = '#2ECC71';
+    }
+
+    if (reason === 'time') {
+
+      status = L(
+        user,
+
+        '⏳ အချိန်စေ့သဖြင့် ကျန်ကစားသမားများကို Stand အဖြစ် သတ်မှတ်ပါသည်။\n\n',
+
+        '⏳ Time expired. Remaining players automatically stood.\n\n'
+
+      ) + status;
+    }
+
+    // ======================================
+    // FINAL PVP EMBED
+    // ======================================
+
+    const finalEmbed =
+      new EmbedBuilder()
+        .setColor(color)
+
+        .setTitle(
+          '🃏 PvP Blackjack Result'
+        )
+
+        .setDescription(status)
+
+        .addFields(
+          {
+            name:
+              `🧑 ${p1.name} (${score(p1.hand)})`,
+
+            value: formatHand(p1.hand),
+
+            inline: true,
+          },
+          {
+            name:
+              `🧑 ${p2.name} (${score(p2.hand)})`,
+
+            value: formatHand(p2.hand),
+
+            inline: true,
           }
-
-          const payout = Math.floor(bet * 2.5);
-          const profit = payout - bet;
-          user.balance += payout;
-          await user.save();
-
-          const bjEmbed = new EmbedBuilder()
-            .setColor('#FFD700')
-            .setTitle('🃏 BLACKJACK! (1.5x WIN)')
-            .addFields(
-              { name: `🧑 ${message.author.username} (21)`, value: formatHand(playerHand), inline: true },
-              { name: `🤖 Dealer (${dealerTotal})`, value: formatHand(dealerHand), inline: true }
-            )
-            .setDescription(
-              L(
-                user,
-                `🔥 **BLACKJACK!** **+${profit.toLocaleString()} coins** အနိုင်ရရှိပါတယ်!`,
-                `🔥 **BLACKJACK!** You won **+${profit.toLocaleString()} coins**!`
-              )
-            );
-          return message.reply({ embeds: [bjEmbed] });
-        }
-
-        const buildGameEmbed = (statusText, color = '#2B2D31', revealDealer = false) => {
-          const pScore = calcBlackjackHand(playerHand);
-          const dScore = revealDealer ? calcBlackjackHand(dealerHand) : '?';
-          return new EmbedBuilder()
-            .setColor(color)
-            .setTitle(
-              L(
-                user,
-                `🃏 ${message.author.username} ၏ Blackjack (လောင်းကြေး: ${bet.toLocaleString()} coins)`,
-                `🃏 ${message.author.username}'s Blackjack (Bet: ${bet.toLocaleString()} coins)`
-              )
-            )
-            .addFields(
-              { name: L(user, `🧑 သင့်ဖဲ (${pScore})`, `🧑 Your Hand (${pScore})`), value: formatHand(playerHand), inline: true },
-              { name: `🤖 Dealer (${dScore})`, value: formatHand(dealerHand, !revealDealer), inline: true }
-            )
-            .setDescription(statusText);
-        };
-
-        const row = new ActionRowBuilder().addComponents(
-          new ButtonBuilder()
-            .setCustomId('bj_hit')
-            .setLabel(L(user, '🃏 Hit (ထပ်ဆွဲမည်)', '🃏 Hit'))
-            .setStyle(ButtonStyle.Success),
-          new ButtonBuilder()
-            .setCustomId('bj_stand')
-            .setLabel(L(user, '🛑 Stand (ရပ်မည်)', '🛑 Stand'))
-            .setStyle(ButtonStyle.Danger)
         );
 
-        const gameMsg = await message.reply({
-          embeds: [
-            buildGameEmbed(
-              L(
-                user,
-                'အောက်ပါ ခလုတ်များကို နှိပ်၍ ကစားပါ *(၃၀ စက္ကန့်အတွင်း)*',
-                'Click **Hit** or **Stand** below *(30 seconds)*'
-              )
-            ),
-          ],
-          components: [row],
-        });
+    await safeEdit(
+      gameMsg,
+      {
+        content: '',
 
-        const collector = gameMsg.createMessageComponentCollector({ time: 30000 });
-        let ended = false;
+        embeds: [
+          finalEmbed,
+        ],
 
-        collector.on('collect', async (i) => {
-          try {
-            if (i.user.id !== message.author.id) {
-              return i.reply({
-                content: L(
-                  i.user.id,
-                  '❌ ဒါက သင့်ရဲ့ Blackjack ပွဲမဟုတ်ပါဘူး!',
-                  '❌ This is not your Blackjack game!'
-                ),
-                flags: EPHEMERAL_FLAG,
-              });
-            }
-            if (ended) return;
+        components: [],
+      }
+    );
 
-            if (i.customId === 'bj_hit') {
-              playerHand.push(deck.pop());
-              const newTotal = calcBlackjackHand(playerHand);
+  } catch (err) {
 
-              if (newTotal > 21) {
-                ended = true;
-                collector.stop('bust');
-                return i.update({
-                  embeds: [
-                    buildGameEmbed(
-                      L(
-                        user,
-                        `💥 **BUST! (${newTotal} မှတ် — 21 ကျော်သွားပါပြီ)**\n💸 **-${bet.toLocaleString()} coins** ရှုံးသွားပါတယ်။`,
-                        `💥 **BUST! (${newTotal} pts — Over 21)**\n💸 You lost **-${bet.toLocaleString()} coins**.`
-                      ),
-                      '#E74C3C',
-                      true
-                    ),
-                  ],
-                  components: [],
-                });
-              }
+    console.error(
+      'Blackjack PvP Error:',
+      err
+    );
 
-              if (newTotal === 21) {
-                await i.deferUpdate();
-                collector.stop('stand');
-              } else {
-                await i.update({
-                  embeds: [
-                    buildGameEmbed(
-                      L(
-                        user,
-                        'အောက်ပါ ခလုတ်များကို နှိပ်၍ ဆက်ကစားပါ',
-                        'Click **Hit** or **Stand** to continue'
-                      )
-                    ),
-                  ],
-                  components: [row],
-                });
-              }
-            } else if (i.customId === 'bj_stand') {
-              await i.deferUpdate();
-              collector.stop('stand');
-            }
-          } catch (err) {
-            console.error('Blackjack Solo Collect Error:', err);
-          }
-        });
+    await safeEdit(
+      gameMsg,
 
-        collector.on('end', async (_, reason) => {
-          try {
-            if (ended || reason === 'bust') return;
-            ended = true;
+      resultPayload(
+        L(
+          user,
+          '⚠️ ပွဲလုပ်ဆောင်မှု အမှားဖြစ်ပွားပါသည်။ လက်ကျန်ငွေ စစ်ဆေးပါ။',
+          '⚠️ A game error occurred. Check your balance.'
+        ),
 
-            // Admin က Message ဖျက်လိုက်ပါက ငွေပြန်အမ်းမည်
-            if (reason === 'messageDelete') {
-              const freshUser = await getUser(message.author.id, message.author.username);
-              freshUser.balance += bet;
-              await freshUser.save();
-              return;
-            }
+        '#E67E22'
+      )
+    );
 
-            while (calcBlackjackHand(dealerHand) < 17) {
-              dealerHand.push(deck.pop());
-            }
+  } finally {
 
-            const finalPlayer = calcBlackjackHand(playerHand);
-            const finalDealer = calcBlackjackHand(dealerHand);
-            const freshUser = await getUser(message.author.id, message.author.username);
+    if (opponentToken) {
 
-            if (finalDealer > 21 || finalPlayer > finalDealer) {
-              freshUser.balance += bet * 2;
-              await freshUser.save();
-              const winReason =
-                finalDealer > 21
-                  ? L(
-                      user,
-                      `Dealer Bust (${finalDealer}) ဖြစ်သွားပါတယ်!`,
-                      `Dealer busted (${finalDealer})!`
-                    )
-                  : L(
-                      user,
-                      `${finalPlayer} ဖြင့် Dealer (${finalDealer}) ကို အနိုင်ရပါတယ်!`,
-                      `Your ${finalPlayer} beat Dealer's ${finalDealer}!`
-                    );
-              await gameMsg
-                .edit({
-                  embeds: [
-                    buildGameEmbed(
-                      L(
-                        user,
-                        `🎉 **အနိုင်ရရှိပါတယ်!** ${winReason}\n💰 **+${bet.toLocaleString()} coins** ရရှိပါတယ်!`,
-                        `🎉 **You Won!** ${winReason}\n💰 **+${bet.toLocaleString()} coins**!`
-                      ),
-                      '#2ECC71',
-                      true
-                    ),
-                  ],
-                  components: [],
-                })
-                .catch(() => {});
-            } else if (finalPlayer === finalDealer) {
-              freshUser.balance += bet;
-              await freshUser.save();
-              await gameMsg
-                .edit({
-                  embeds: [
-                    buildGameEmbed(
-                      L(
-                        user,
-                        `🛡️ **သရေကျပါတယ် (Push)!** နှစ်ဖက်လုံး **${finalPlayer}** မှတ် တူနေသဖြင့် အရင်းပြန်ရပါတယ်။`,
-                        `🛡️ **Push (Draw)!** Both tied at **${finalPlayer}**. Your bet was refunded.`
-                      ),
-                      '#95A5A6',
-                      true
-                    ),
-                  ],
-                  components: [],
-                })
-                .catch(() => {});
-            } else {
-              const timeoutNote =
-                reason === 'time'
-                  ? L(
-                      user,
-                      '*(အချိန်စေ့သွားသဖြင့် အလိုအလျောက် Stand လုပ်လိုက်ပါသည်)*\n',
-                      '*(Timed out — automatically stood)*\n'
-                    )
-                  : '';
-              await gameMsg
-                .edit({
-                  embeds: [
-                    buildGameEmbed(
-                      L(
-                        user,
-                        `${timeoutNote}💸 **ရှုံးသွားပါတယ်!** Dealer က **${finalDealer}** မှတ်ဖြင့် အနိုင်ရသွားပါတယ်။ (**-${bet.toLocaleString()} coins**)`,
-                        `${timeoutNote}💸 **You Lost!** Dealer won with **${finalDealer}**. (**-${bet.toLocaleString()} coins**)`
-                      ),
-                      '#E74C3C',
-                      true
-                    ),
-                  ],
-                  components: [],
-                })
-                .catch(() => {});
-            }
-          } catch (err) {
-            console.error('Blackjack Solo End Error:', err);
-          } finally {
-            activeGambling.delete(message.author.id);
-          }
-        });
+      activeGambling.release(
+        oid,
+        opponentToken
+      );
+    }
+  }
+}
+
+// ==========================================
+// COMMAND EXPORT
+// ==========================================
+
+module.exports = [
+  {
+    names: ['bj', 'blackjack'],
+
+    async execute(message, args, user) {
+
+      const uid = message.author.id;
+
+      // ====================================
+      // SHARED LOCK COMPATIBILITY
+      // ====================================
+
+      if (
+        typeof activeGambling.acquire
+          !== 'function' ||
+
+        typeof activeGambling.release
+          !== 'function' ||
+
+        !processingUsers
+      ) {
+        return message.reply(
+          '⚠️ Update utils/gamblingState.js first.'
+        );
+      }
+
+      // ====================================
+      // ACTIVE GAME PROTECTION
+      // ====================================
+
+      if (activeGambling.has(uid)) {
+
+        return message.reply(
+          L(
+            user,
+            '🃏 သင်သည် အခြားပွဲ ကစားနေဆဲ ဖြစ်ပါတယ်။',
+            '🃏 You already have an active game.'
+          )
+        );
+      }
+
+      const {
+        opponent,
+        betArg,
+      } = extractBetAndOpponent(
+        message,
+        args
+      );
+
+      const { bet, error } =
+        validateBet(
+          betArg,
+
+          user.balance,
+
+          'Solo: `Kbj 1000` | PvP: `Kbj @User 1000`',
+
+          user
+        );
+
+      if (error) {
+        return message.reply(error);
+      }
+
+      // ====================================
+      // OPPONENT VALIDATION
+      // ====================================
+
+      if (opponent) {
+
+        if (opponent.bot) {
+
+          return message.reply(
+            L(
+              user,
+              '❌ Bot များကို PvP စိန်ခေါ်၍ မရပါ။',
+              '❌ You cannot challenge bots.'
+            )
+          );
+        }
+
+        if (opponent.id === uid) {
+
+          return message.reply(
+            L(
+              user,
+              '❌ ကိုယ့်ကိုယ်ကိုယ် စိန်ခေါ်၍ မရပါ။',
+              '❌ You cannot challenge yourself.'
+            )
+          );
+        }
+      }
+
+      // ====================================
+      // ACQUIRE TOKEN LOCK
+      // ====================================
+
+      const token =
+        activeGambling.acquire(uid);
+
+      if (!token) {
+
+        return message.reply(
+          L(
+            user,
+            '⏳ အခြားပွဲရှိနေပါသည်။',
+            '⏳ Another game is active.'
+          )
+        );
+      }
+
+      try {
+
+        if (opponent) {
+
+          return await playPvp(
+            message,
+            user,
+            opponent,
+            bet
+          );
+        }
+
+        return await playSolo(
+          message,
+          user,
+          bet
+        );
+
       } catch (err) {
-        activeGambling.delete(message.author.id);
-        throw err;
+
+        console.error(
+          'Blackjack Command Error:',
+          err
+        );
+
+        return message.reply(
+          L(
+            user,
+            '⚠️ Blackjack အမှားဖြစ်ပွားပါသည်။ ထပ်မကစားမီ လက်ကျန်ငွေ စစ်ဆေးပါ။',
+            '⚠️ Blackjack error. Check your balance before playing again.'
+          )
+        ).catch(() => {});
+
+      } finally {
+
+        activeGambling.release(
+          uid,
+          token
+        );
       }
     },
   },
