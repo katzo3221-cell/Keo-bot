@@ -1,12 +1,31 @@
 require('dotenv').config();
+
 const fs = require('fs');
 const path = require('path');
 const http = require('http');
 const mongoose = require('mongoose');
-const { Client, GatewayIntentBits } = require('discord.js');
+
+const {
+  Client,
+  GatewayIntentBits,
+} = require('discord.js');
+
 const { getUser } = require('./models/User');
 const { isOwner } = require('./utils/helpers');
-const { L, setLangCache } = require('./utils/i18n');
+
+const {
+  L,
+  setLangCache,
+} = require('./utils/i18n');
+
+const {
+  activeGambling,
+  processingUsers,
+} = require('./utils/gamblingState');
+
+// ==========================================
+// DISCORD CLIENT
+// ==========================================
 
 const client = new Client({
   intents: [
@@ -16,39 +35,95 @@ const client = new Client({
   ],
 });
 
-// Anti-Spam Cooldown Map (Command တစ်ခုချင်းစီအလိုက်)
+// ==========================================
+// COMMAND SETTINGS
+// ==========================================
+
 const cooldowns = new Map();
 
-// Race Condition ကာကွယ်ရန် User တစ်ဦးလျှင် တစ်ချိန်တည်း Command တစ်ခုသာ လုပ်ဆောင်ခွင့် Lock
-const processingUsers = new Set();
+const DURING_GAME = new Set([
+  'cash',
+  'bal',
+  'help',
+  'botstats',
+  'stats',
+]);
 
-// ကြည့်ရုံသက်သက် Command များအတွက် ၃ စက္ကန့် Cooldown (ကျန် Command များ ၆ စက္ကန့်)
 const FAST_COMMANDS = new Set([
-  'cash', 'bal', 'zoo', 'z', 'zooid', 'inv', 'inventory', 'bag',
-  'profile', 'p', 'lvl', 'level', 'cd', 'cooldown', 'cooldowns', 'limits',
-  'quest', 'quests', 'q', 'col', 'collection', 'shop', 'top', 'lb',
-  'help', 'avater', 'avatar', 'av', 'pfp', 'team', 'select', 'botstats', 'stats',
+  'cash', 'bal',
+  'zoo', 'z', 'zooid',
+  'inv', 'inventory', 'bag',
+  'profile', 'p', 'lvl', 'level',
+  'cd', 'cooldown', 'cooldowns',
+  'limits', 'quest', 'quests', 'q',
+  'col', 'collection',
+  'shop', 'top', 'lb',
+  'help', 'avater', 'avatar',
+  'av', 'pfp', 'team', 'select',
+  'botstats', 'stats',
   'lang', 'language',
 ]);
 
-// commands/ နှင့် Subfolder များထဲမှ .js ဖိုင်အားလုံးကို အလိုအလျောက် ဖတ်ယူခြင်း
 const commandMap = new Map();
-const commandsPath = path.join(__dirname, 'commands');
+
+const commandsPath = path.join(
+  __dirname,
+  'commands'
+);
+
+// ==========================================
+// LOAD COMMANDS
+// ==========================================
 
 function loadCommandsFromDir(dirPath) {
-  const entries = fs.readdirSync(dirPath, { withFileTypes: true });
+  const entries = fs.readdirSync(
+    dirPath,
+    { withFileTypes: true }
+  );
+
   for (const entry of entries) {
-    const fullPath = path.join(dirPath, entry.name);
+    const fullPath = path.join(
+      dirPath,
+      entry.name
+    );
+
     if (entry.isDirectory()) {
       loadCommandsFromDir(fullPath);
-    } else if (entry.isFile() && entry.name.endsWith('.js')) {
-      const fileCommands = require(fullPath);
-      if (!Array.isArray(fileCommands)) continue;
-      for (const cmd of fileCommands) {
-        if (!cmd || !Array.isArray(cmd.names)) continue;
-        for (const name of cmd.names) {
-          commandMap.set(name.toLowerCase(), cmd);
+      continue;
+    }
+
+    if (
+      !entry.isFile() ||
+      !entry.name.endsWith('.js')
+    ) {
+      continue;
+    }
+
+    const commands = require(fullPath);
+
+    if (!Array.isArray(commands)) {
+      continue;
+    }
+
+    for (const cmd of commands) {
+      if (
+        !cmd ||
+        !Array.isArray(cmd.names)
+      ) {
+        continue;
+      }
+
+      for (const name of cmd.names) {
+        const alias =
+          name.toLowerCase();
+
+        if (commandMap.has(alias)) {
+          throw new Error(
+            `Duplicate command alias: ${alias}`
+          );
         }
+
+        commandMap.set(alias, cmd);
       }
     }
   }
@@ -56,97 +131,193 @@ function loadCommandsFromDir(dirPath) {
 
 loadCommandsFromDir(commandsPath);
 
-// MongoDB Cloud Database ချိတ်ဆက်ခြင်း
-mongoose.connect(process.env.MONGO_URI)
-  .then(() => console.log('✅ MongoDB Database ချိတ်ဆက်မှု အောင်မြင်ပါသည်!'))
-  .catch((err) => console.error('❌ MongoDB Connection Error:', err));
+// ==========================================
+// CLIENT READY
+// ==========================================
 
 client.once('clientReady', () => {
-  console.log(`${client.user.tag} အနေဖြင့် Keo Bot စနစ်အပြည့်အစုံ စတင်ပါပြီ! (Commands: ${commandMap.size})`);
+  console.log(
+    `✅ ${client.user.tag} is online!`
+  );
+
+  console.log(
+    `✅ Commands: ${commandMap.size}`
+  );
 });
 
-client.on('messageCreate', async (message) => {
+// ==========================================
+// MESSAGE HANDLER
+// ==========================================
+
+client.on('messageCreate', async message => {
   if (message.author.bot) return;
 
   const content = message.content.trim();
-  if (!content.toLowerCase().startsWith('k')) return;
 
-  const withoutPrefix = content.slice(1).trim();
+  if (
+    !content.toLowerCase().startsWith('k')
+  ) {
+    return;
+  }
+
+  const withoutPrefix =
+    content.slice(1).trim();
+
   if (!withoutPrefix) return;
 
-  const args = withoutPrefix.split(/\s+/);
-  const commandName = args.shift().toLowerCase();
+  const args =
+    withoutPrefix.split(/\s+/);
 
-  const commandObj = commandMap.get(commandName);
+  const commandName =
+    args.shift().toLowerCase();
+
+  const commandObj =
+    commandMap.get(commandName);
+
   if (!commandObj) return;
 
   const uid = message.author.id;
 
-  // တစ်ပြိုင်တည်း Command ၂ ခု ပြိုင်နှိပ်ခြင်းမှ ကာကွယ်ခြင်း
-  if (processingUsers.has(uid)) {
-    return message.reply(
+  const reply = text =>
+    message.reply(text).catch(() => {});
+
+  // ========================================
+  // DATABASE CHECK
+  // ========================================
+
+  if (
+    mongoose.connection.readyState !== 1
+  ) {
+    return reply(
       L(
         uid,
-        '⏳ အရင် Command ကို လုပ်ဆောင်နေဆဲဖြစ်လို့ ခဏစောင့်ပြီးမှ ပြန်ရိုက်ပါခင်ဗျာ။',
-        '⏳ Your previous command is still running. Please wait a moment.'
+        '⚠️ Database ချိတ်ဆက်မှု ပြတ်တောက်နေပါသည်။',
+        '⚠️ Database is unavailable.'
       )
     );
   }
 
-  // Command အမျိုးအစားအလိုက် Cooldown စစ်ဆေးခြင်း
+  // ========================================
+  // ACTIVE GAME PROTECTION
+  // ========================================
+
+  if (
+    activeGambling.has(uid) &&
+    !DURING_GAME.has(commandName)
+  ) {
+    return reply(
+      L(
+        uid,
+        '⏳ လက်ရှိပွဲ ပြီးဆုံးမှ ထပ်လုပ်ပါ။',
+        '⏳ Finish your active game first.'
+      )
+    );
+  }
+
+  // ========================================
+  // COMMAND LOCK
+  // ========================================
+
+  if (processingUsers.has(uid)) {
+    return reply(
+      L(
+        uid,
+        '⏳ အရင် Command ကို လုပ်ဆောင်နေဆဲ ဖြစ်ပါတယ်။',
+        '⏳ Your previous command is still running.'
+      )
+    );
+  }
+
+  // ========================================
+  // COOLDOWN
+  // ========================================
+
   const nowTime = Date.now();
-  const baseName = commandObj.names[0].toLowerCase();
+
+  const baseName =
+    commandObj.names[0].toLowerCase();
+
   const cooldownAmount =
     typeof commandObj.cooldown === 'number'
       ? commandObj.cooldown
-      : FAST_COMMANDS.has(baseName) || FAST_COMMANDS.has(commandName)
+      : FAST_COMMANDS.has(baseName) ||
+        FAST_COMMANDS.has(commandName)
         ? 3000
         : 6000;
 
-  const cooldownKey = `${uid}_${baseName}`;
+  const cooldownKey =
+    `${uid}_${baseName}`;
 
-  if (cooldowns.has(cooldownKey)) {
-    const userData = cooldowns.get(cooldownKey);
-    const expirationTime = userData.timestamp + cooldownAmount;
+  const previous =
+    cooldowns.get(cooldownKey);
 
-    if (nowTime < expirationTime) {
-      userData.spamCount += 1;
-      const timeLeft = ((expirationTime - nowTime) / 1000).toFixed(1);
+  if (previous) {
+    const expiration =
+      previous.timestamp + cooldownAmount;
 
-      if (userData.spamCount === 1) {
-        return message.reply(
+    if (nowTime < expiration) {
+      previous.spamCount += 1;
+
+      const remaining = (
+        (expiration - nowTime) / 1000
+      ).toFixed(1);
+
+      if (previous.spamCount === 1) {
+        return reply(
           L(
             uid,
-            `⏳ ဖြည်းဖြည်းရိုက်ပါခင်ဗျာ! နောက်ထပ် **${timeLeft} စက္ကန့်** စောင့်ပြီးမှ ပြန်ရိုက်ပါ။`,
-            `⏳ Slow down! Please wait **${timeLeft}s** before using this command again.`
-          )
-        );
-      } else if (userData.spamCount === 2) {
-        return message.reply(
-          L(
-            uid,
-            `⏳ ခဏလေး စောင့်ပေးပါဦးနော် (**${timeLeft}s** ကျန်ပါသေးတယ်)။`,
-            `⏳ Please wait a moment (**${timeLeft}s** remaining).`
+            `⏳ ဖြည်းဖြည်းရိုက်ပါ။ နောက်ထပ် **${remaining} စက္ကန့်** စောင့်ပါ။`,
+            `⏳ Slow down! Wait **${remaining}s**.`
           )
         );
       }
-      // ၃ ကြိမ်နှင့်အထက် ဆက်တိုက် Spam ပါက Channel မရှုပ်အောင် တိတ်ဆိတ်စွာ လျစ်လျူရှုမည်
+
+      if (previous.spamCount === 2) {
+        return reply(
+          L(
+            uid,
+            `⏳ ခဏစောင့်ပါဦး။ **${remaining}s** ကျန်ပါသေးတယ်။`,
+            `⏳ Please wait **${remaining}s**.`
+          )
+        );
+      }
+
       return;
     }
-    clearTimeout(userData.timeoutId);
+
+    clearTimeout(previous.timeoutId);
   }
 
-  const timeoutId = setTimeout(() => cooldowns.delete(cooldownKey), cooldownAmount);
-  cooldowns.set(cooldownKey, { timestamp: nowTime, spamCount: 0, timeoutId });
+  const timeoutId = setTimeout(
+    () => cooldowns.delete(cooldownKey),
+    cooldownAmount
+  );
+
+  cooldowns.set(cooldownKey, {
+    timestamp: nowTime,
+    spamCount: 0,
+    timeoutId,
+  });
+
+  // ========================================
+  // EXECUTE COMMAND
+  // ========================================
 
   processingUsers.add(uid);
+
   try {
-    const user = await getUser(uid, message.author.username);
+    const user = await getUser(
+      uid,
+      message.author.username
+    );
+
     setLangCache(uid, user.lang);
 
-    // Bot အသုံးပြုခွင့် ပိတ်ခံထားရသော User စစ်ဆေးခြင်း
-    if (user.isBanned && !isOwner(uid)) {
-      return message.reply(
+    if (
+      user.isBanned &&
+      !isOwner(uid)
+    ) {
+      return await reply(
         L(
           user,
           '🚫 သင်သည် Keo Bot အသုံးပြုခွင့် ပိတ်ပင်ခံထားရပါသည်။',
@@ -155,30 +326,128 @@ client.on('messageCreate', async (message) => {
       );
     }
 
-    await commandObj.execute(message, args, user, commandName);
+    // Database ဖတ်နေစဉ် Game Lock
+    // အသစ်ရရှိခဲ့ခြင်း ရှိမရှိ ပြန်စစ်ခြင်း
+
+    if (
+      activeGambling.has(uid) &&
+      !DURING_GAME.has(commandName)
+    ) {
+      return await reply(
+        L(
+          user,
+          '⏳ လက်ရှိပွဲ ပြီးဆုံးမှ ထပ်လုပ်ပါ။',
+          '⏳ Finish your active game first.'
+        )
+      );
+    }
+
+    await commandObj.execute(
+      message,
+      args,
+      user,
+      commandName
+    );
+
   } catch (err) {
-    console.error(`Command Error (${commandName}):`, err);
-    await message.reply(
+    console.error(
+      `Command Error (${commandName}):`,
+      err
+    );
+
+    await reply(
       L(
         uid,
-        '⚠️ Command လုပ်ဆောင်ရာတွင် ယာယီအမှားတစ်ခု ဖြစ်ပွားသွားပါတယ်။ ခဏနေမှ ထပ်စမ်းကြည့်ပါ။',
-        '⚠️ A temporary error occurred while running that command. Please try again shortly.'
+        '⚠️ Command လုပ်ဆောင်ရာတွင် အမှားဖြစ်ပွားသွားပါတယ်။ ခဏနေမှ ပြန်စမ်းပါ။',
+        '⚠️ A temporary error occurred. Please try again later.'
       )
-    ).catch(() => {});
+    );
+
   } finally {
     processingUsers.delete(uid);
   }
 });
 
-client.login(process.env.DISCORD_TOKEN);
+// ==========================================
+// ERROR HANDLING
+// ==========================================
 
-// Error တစ်ခုခု တက်လာပါက Bot တစ်ခုလုံး ရပ်မသွားစေရန် ကာကွယ်ခြင်း
-process.on('unhandledRejection', (error) => {
-  console.error('Unhandled promise rejection:', error);
+client.on('error', err => {
+  console.error(
+    'Discord Client Error:',
+    err
+  );
 });
 
-// Render & UptimeRobot 24/7 Health Check Server
+process.on(
+  'unhandledRejection',
+  err => {
+    console.error(
+      'Unhandled Rejection:',
+      err
+    );
+  }
+);
+
+// ==========================================
+// HEALTH CHECK
+// ==========================================
+
 http.createServer((req, res) => {
-  res.writeHead(200, { 'Content-Type': 'text/plain' });
-  res.end('Keo Bot is running 24/7!');
-}).listen(process.env.PORT || 8000);
+  const ready =
+    client.isReady() &&
+    mongoose.connection.readyState === 1;
+
+  res.writeHead(
+    ready ? 200 : 503,
+    {
+      'Content-Type': 'text/plain',
+    }
+  );
+
+  res.end(
+    ready
+      ? 'Keo Bot is ready'
+      : 'Keo Bot is not ready'
+  );
+
+}).listen(
+  process.env.PORT || 8000
+);
+
+// ==========================================
+// START BOT
+// ==========================================
+
+async function start() {
+  if (
+    !process.env.MONGO_URI ||
+    !process.env.DISCORD_TOKEN
+  ) {
+    throw new Error(
+      'Missing MONGO_URI or DISCORD_TOKEN'
+    );
+  }
+
+  await mongoose.connect(
+    process.env.MONGO_URI,
+    {
+      serverSelectionTimeoutMS: 10000,
+    }
+  );
+
+  console.log('✅ MongoDB connected');
+
+  await client.login(
+    process.env.DISCORD_TOKEN
+  );
+}
+
+start().catch(err => {
+  console.error(
+    'Bot Startup Failed:',
+    err
+  );
+
+  process.exit(1);
+});
