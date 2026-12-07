@@ -198,7 +198,6 @@ function buildProfileEmbed({
   const titleText = (profileDoc.title || '').trim();
   const { level, exp, neededExp, bar } = buildLevelInfo(targetDbUser, profileDoc);
   const rankDisplay = formatKtopRankDisplay(ktopRankNumber, viewerUser);
-  const stats = profileDoc.stats || {};
 
   const embed = new EmbedBuilder()
     .setColor(profileDoc.color || '#7C5CFF')
@@ -212,43 +211,7 @@ function buildProfileEmbed({
     embed.setImage(profileDoc.bannerUrl);
   }
 
-  if (view === 'stats') {
-    embed
-      .setTitle(L(viewerUser, `📊 ${targetUser.username} ၏ Stats`, `📊 ${targetUser.username}'s Stats`))
-      .setDescription(`${marriageText}${titleText ? ` • *${titleText}*` : ''}`)
-      .addFields(
-        {
-          name: L(viewerUser, '🎲 ကစားခဲ့သောပွဲ', '🎲 Games Played'),
-          value: `**${Number(stats.gamesPlayed || 0).toLocaleString()}**`,
-          inline: true,
-        },
-        {
-          name: L(viewerUser, '🏆 အနိုင်ရပွဲ', '🏆 Games Won'),
-          value: `**${Number(stats.gamesWon || 0).toLocaleString()}**`,
-          inline: true,
-        },
-        {
-          name: L(viewerUser, '📅 Marriage Date', '📅 Marriage Date'),
-          value: marriageDateText,
-          inline: true,
-        },
-        {
-          name: L(viewerUser, '💸 စုစုပေါင်းလောင်းကြေး', '💸 Total Wagered'),
-          value: `**${Number(stats.totalWagered || 0).toLocaleString()}**`,
-          inline: true,
-        },
-        {
-          name: L(viewerUser, '🔥 အကြီးဆုံးနိုင်ပွဲ', '🔥 Biggest Win'),
-          value: `**${Number(stats.biggestWin || 0).toLocaleString()}**`,
-          inline: true,
-        },
-        {
-          name: L(viewerUser, '✨ Drops / Wishes', '✨ Drops / Wishes'),
-          value: `**${Number(stats.drops || 0)} / ${Number(stats.wishes || 0)}**`,
-          inline: true,
-        }
-      );
-  } else if (view === 'collection') {
+  if (view === 'collection') {
     const teamText =
       Array.isArray(targetDbUser?.battleTeam) && targetDbUser.battleTeam.length
         ? targetDbUser.battleTeam.slice(0, 3).join(' • ')
@@ -315,10 +278,6 @@ function buildProfileComponents(targetUserId, viewerUser, activeView = 'overview
       .setLabel(L(viewerUser, 'Overview', 'Overview'))
       .setStyle(activeView === 'overview' ? ButtonStyle.Primary : ButtonStyle.Secondary),
     new ButtonBuilder()
-      .setCustomId(`kp_view_stats_${targetUserId}`)
-      .setLabel(L(viewerUser, 'Stats', 'Stats'))
-      .setStyle(activeView === 'stats' ? ButtonStyle.Primary : ButtonStyle.Secondary),
-    new ButtonBuilder()
       .setCustomId(`kp_view_collection_${targetUserId}`)
       .setLabel(L(viewerUser, 'Collection', 'Collection'))
       .setStyle(activeView === 'collection' ? ButtonStyle.Primary : ButtonStyle.Secondary)
@@ -334,12 +293,6 @@ function buildProfileComponents(targetUserId, viewerUser, activeView = 'overview
           description: L(viewerUser, 'Bio, Ring/Partner, Rank နှင့် Level', 'Bio, Ring/Partner, Rank & Level'),
           value: 'overview',
           emoji: '🪪',
-        },
-        {
-          label: 'Stats',
-          description: L(viewerUser, 'ပွဲအရေအတွက်၊ Marriage Date နှင့် အမြတ်', 'Games, Marriage Date & Biggest Win'),
-          value: 'stats',
-          emoji: '📊',
         },
         {
           label: 'Collection',
