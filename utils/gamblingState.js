@@ -1,77 +1,169 @@
 const { L } = require('./i18n');
 
 const MAX_BET = 250000;
-const LOCK_TTL_MS = 2 * 60 * 1000; // ၂ မိနစ်ကျော်ပြီး ကျန်နေသော Lock များကို အလိုအလျောက် ဖြုတ်ပေးမည်
+const LOCK_TTL_MS = 5 * 60 * 1000;
 
-// တစ်ချိန်တည်း လောင်းကစားပွဲ ထပ်မဆော့နိုင်ရန် ထိန်းချုပ်မည့် Auto-Expire Lock
+const processingUsers = new Set();
 const lockStore = new Map();
+
+// ==========================================
+// GAMBLING LOCK SYSTEM
+// ==========================================
+
 const activeGambling = {
   has(userId) {
-    const expiresAt = lockStore.get(userId);
-    if (!expiresAt) return false;
-    if (Date.now() > expiresAt) {
+    const lock = lockStore.get(userId);
+
+    if (!lock) return false;
+
+    if (Date.now() >= lock.expiresAt) {
       lockStore.delete(userId);
       return false;
     }
+
     return true;
   },
+
   add(userId, ttlMs = LOCK_TTL_MS) {
-    lockStore.set(userId, Date.now() + ttlMs);
+    if (!this.has(userId)) {
+      lockStore.set(userId, {
+        expiresAt: Date.now() + ttlMs,
+        token: null,
+      });
+    }
+
     return this;
   },
+
   delete(userId) {
+    const lock = lockStore.get(userId);
+
+    if (!lock || lock.token !== null) {
+      return false;
+    }
+
     return lockStore.delete(userId);
   },
+
+  acquire(userId) {
+    if (this.has(userId)) return null;
+
+    const token = Symbol(userId);
+
+    lockStore.set(userId, {
+      expiresAt: Infinity,
+      token,
+    });
+
+    return token;
+  },
+
+  release(userId, token) {
+    if (
+      !token ||
+      lockStore.get(userId)?.token !== token
+    ) {
+      return false;
+    }
+
+    return lockStore.delete(userId);
+  },
+
   clear() {
     lockStore.clear();
   },
 };
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+// ==========================================
+// SLEEP
+// ==========================================
 
-// လောင်းကြေး ဖတ်ယူခြင်း (all ရိုက်ပါက Max Bet 250,000 အထိသာ ယူမည်)
+const sleep = ms =>
+  new Promise(resolve =>
+    setTimeout(resolve, ms)
+  );
+
+// ==========================================
+// PARSE BET
+// ==========================================
+
 function parseBet(rawArg, balance) {
   if (!rawArg) return NaN;
-  const cleaned = String(rawArg).replace(/,/g, '').trim().toLowerCase();
+
+  const cleaned = String(rawArg)
+    .replace(/,/g, '')
+    .trim()
+    .toLowerCase();
+
   if (cleaned === 'all') {
-    return Math.min(Math.floor(balance), MAX_BET);
+    return Math.min(
+      Math.floor(balance),
+      MAX_BET
+    );
   }
-  if (!/^\d+$/.test(cleaned)) return NaN;
-  return parseInt(cleaned, 10);
+
+  if (!/^\d+$/.test(cleaned)) {
+    return NaN;
+  }
+
+  return Number(cleaned);
 }
 
-// လောင်းကြေး စစ်ဆေးခြင်း (Max Bet 250,000 နှင့် လက်ကျန်ငွေ အပါအဝင်)
-function validateBet(rawArg, balance, usageExample, user = null) {
-  if (!rawArg) {
-    return {
-      bet: null,
-      error: L(
-        user,
-        `❌ လောင်းကြေးပမာဏ မှန်ကန်စွာ ထည့်ပါ။ (${usageExample})`,
-        `❌ Please enter a valid bet amount. (${usageExample})`
-      ),
-    };
+// ==========================================
+// VALIDATE BET
+// ==========================================
+
+function validateBet(
+  rawArg,
+  balance,
+  usageExample,
+  user = null
+) {
+  const invalid = () => ({
+    bet: null,
+    error: L(
+      user,
+      `❌ လောင်းကြေးပမာဏ မှန်ကန်စွာ ထည့်ပါ။ (${usageExample})`,
+      `❌ Please enter a valid bet amount. (${usageExample})`
+    ),
+  });
+
+  const insufficient = () => ({
+    bet: null,
+    error: L(
+      user,
+      '❌ လက်ကျန်ငွေ မလုံလောက်ပါ!',
+      '❌ Insufficient balance!'
+    ),
+  });
+
+  if (!rawArg) return invalid();
+
+  const cleaned = String(rawArg)
+    .replace(/,/g, '')
+    .trim()
+    .toLowerCase();
+
+  if (
+    cleaned === 'all' &&
+    balance <= 0
+  ) {
+    return insufficient();
   }
 
-  const cleaned = String(rawArg).replace(/,/g, '').trim().toLowerCase();
-  if (cleaned === 'all' && balance <= 0) {
-    return {
-      bet: null,
-      error: L(user, '❌ လက်ကျန်ငွေ မလုံလောက်ပါ!', '❌ Insufficient balance!'),
-    };
+  const bet = parseBet(
+    rawArg,
+    balance
+  );
+
+  if (
+    !Number.isSafeInteger(bet) ||
+    bet <= 0 ||
+    !Number.isSafeInteger(balance)
+  ) {
+    return invalid();
   }
 
-  const bet = parseBet(rawArg, balance);
-  if (isNaN(bet) || bet <= 0) {
-    return {
-      bet: null,
-      error: L(
-        user,
-        `❌ လောင်းကြေးပမာဏ မှန်ကန်စွာ ထည့်ပါ။ (${usageExample})`,
-        `❌ Please enter a valid bet amount. (${usageExample})`
-      ),
-    };
-  }
   if (bet > MAX_BET) {
     return {
       bet: null,
@@ -82,52 +174,105 @@ function validateBet(rawArg, balance, usageExample, user = null) {
       ),
     };
   }
+
   if (bet > balance) {
-    return {
-      bet: null,
-      error: L(user, '❌ လက်ကျန်ငွေ မလုံလောက်ပါ!', '❌ Insufficient balance!'),
-    };
+    return insufficient();
   }
 
-  return { bet, error: null };
+  return {
+    bet,
+    error: null,
+  };
 }
 
-// Mention ခေါ်ထားသော ပြိုင်ဘက်နှင့် လောင်းကြေး ခွဲထုတ်ခြင်း
-function extractBetAndOpponent(message, args) {
-  const opponent = message.mentions.users.first() || null;
-  const betArg = args.find((a) => !a.startsWith('<@')) || null;
-  return { opponent, betArg };
+// ==========================================
+// OPPONENT
+// ==========================================
+
+function extractBetAndOpponent(
+  message,
+  args
+) {
+  const opponent =
+    message.mentions.users.first() ||
+    null;
+
+  const betArg =
+    args.find(a => !a.startsWith('<@')) ||
+    null;
+
+  return {
+    opponent,
+    betArg,
+  };
 }
 
-// ၅၂ ချပ် ဖဲထုပ် အသစ်မွှေခြင်း (Fisher-Yates Shuffle)
+// ==========================================
+// CARD DECK
+// ==========================================
+
 function createShuffledDeck() {
-  const suits = ['♠️', '♥️', '♦️', '♣️'];
-  const ranks = ['A', '2', '3', '4', '5', '6', '7', '8', '9', '10', 'J', 'Q', 'K'];
+  const suits = [
+    '♠️',
+    '♥️',
+    '♦️',
+    '♣️',
+  ];
+
+  const ranks = [
+    'A', '2', '3', '4', '5',
+    '6', '7', '8', '9', '10',
+    'J', 'Q', 'K',
+  ];
+
   const deck = [];
 
   for (const suit of suits) {
     for (const rank of ranks) {
-      deck.push({ rank, suit });
+      deck.push({
+        rank,
+        suit,
+      });
     }
   }
 
-  for (let i = deck.length - 1; i > 0; i--) {
-    const j = Math.floor(Math.random() * (i + 1));
-    [deck[i], deck[j]] = [deck[j], deck[i]];
+  for (
+    let i = deck.length - 1;
+    i > 0;
+    i--
+  ) {
+    const j = Math.floor(
+      Math.random() * (i + 1)
+    );
+
+    [deck[i], deck[j]] =
+      [deck[j], deck[i]];
   }
+
   return deck;
 }
 
-// ဖဲချပ်များကို စာသားပုံစံ ဖော်ပြခြင်း
-function formatHand(hand, hideRest = false) {
+function formatHand(
+  hand,
+  hideRest = false
+) {
   return hand
-    .map((card, idx) => (hideRest && idx > 0 ? '`[ ❓ ]`' : `\`[ ${card.rank}${card.suit} ]\``))
+    .map((card, idx) =>
+      hideRest && idx > 0
+        ? '`[ ❓ ]`'
+        : `\`[ ${card.rank}${card.suit} ]\``
+    )
     .join(' ');
 }
+
+// ==========================================
+// EXPORTS
+// ==========================================
 
 module.exports = {
   MAX_BET,
   activeGambling,
+  processingUsers,
   sleep,
   parseBet,
   validateBet,
