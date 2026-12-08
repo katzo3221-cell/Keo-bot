@@ -29,9 +29,9 @@ const SOLO_TIMEOUT = 30000;
 const INVITE_TIMEOUT = 30000;
 const PVP_TIMEOUT = 45000;
 
-// ======================================
+// ==========================================
 // CARD RANK ORDER
-// ======================================
+// ==========================================
 
 const SKM_RANK_ORDER = {
   A: 1,
@@ -49,9 +49,9 @@ const SKM_RANK_ORDER = {
   K: 13,
 };
 
-// ======================================
+// ==========================================
 // HAND EVALUATION
-// ======================================
+// ==========================================
 
 function evaluateSkm(
   hand,
@@ -63,14 +63,12 @@ function evaluateSkm(
     }
 
     if (
-      ['10', 'J', 'Q', 'K']
-        .includes(c.rank)
+      ['10', 'J', 'Q', 'K'].includes(c.rank)
     ) {
       return acc;
     }
 
     return acc + Number(c.rank);
-
   }, 0);
 
   const points = sum % 10;
@@ -169,9 +167,9 @@ function evaluateSkm(
   };
 }
 
-// ======================================
+// ==========================================
 // COMPARE HANDS
-// ======================================
+// ==========================================
 
 function compareSkmHands(
   h1,
@@ -210,9 +208,9 @@ function compareSkmHands(
   return 0;
 }
 
-// ======================================
-// SAFE HELPERS
-// ======================================
+// ==========================================
+// DEBUG LOGGER
+// ==========================================
 
 function logError(context, err) {
   console.error(
@@ -221,39 +219,121 @@ function logError(context, err) {
   );
 }
 
+function debugLog(context, data = {}) {
+  console.log(
+    `[SKM] ${context}:`,
+    data
+  );
+}
+
+// ==========================================
+// PRIVATE REPLY
+// ==========================================
+
 async function privateReply(
   interaction,
   content
 ) {
   try {
+    const payload = {
+      content,
+      flags: EPHEMERAL_FLAG,
+    };
+
     if (
       interaction.deferred ||
       interaction.replied
     ) {
-      await interaction.followUp({
-        content,
-        flags: EPHEMERAL_FLAG,
-      });
+      await interaction.followUp(payload);
 
     } else {
-      await interaction.reply({
-        content,
-        flags: EPHEMERAL_FLAG,
-      });
+      await interaction.reply(payload);
     }
+
+    return true;
 
   } catch (err) {
     logError(
       'Private Reply',
       err
     );
+
+    return false;
   }
 }
+
+// ==========================================
+// SAFE ACKNOWLEDGEMENT
+// ==========================================
+
+async function acknowledge(
+  interaction,
+  privateResponse = false
+) {
+  try {
+    if (
+      interaction.deferred ||
+      interaction.replied
+    ) {
+      return true;
+    }
+
+    if (privateResponse) {
+      await interaction.deferReply({
+        flags: EPHEMERAL_FLAG,
+      });
+
+    } else {
+      await interaction.deferUpdate();
+    }
+
+    return true;
+
+  } catch (err) {
+    logError(
+      'Interaction ACK',
+      err
+    );
+
+    return false;
+  }
+}
+
+// ==========================================
+// SAFE PRIVATE EDIT
+// ==========================================
+
+async function editPrivate(
+  interaction,
+  content
+) {
+  try {
+    await interaction.editReply({
+      content,
+    });
+
+    return true;
+
+  } catch (err) {
+    logError(
+      'Private Edit',
+      err
+    );
+
+    return false;
+  }
+}
+
+// ==========================================
+// SAFE MESSAGE EDIT
+// ==========================================
 
 async function safeEdit(
   msg,
   payload
 ) {
+  if (!msg) return false;
+
   try {
     await msg.edit(payload);
     return true;
@@ -267,6 +347,10 @@ async function safeEdit(
     return false;
   }
 }
+
+// ==========================================
+// RESULT PAYLOAD
+// ==========================================
 
 function resultPayload(
   text,
@@ -284,6 +368,10 @@ function resultPayload(
     components: [],
   };
 }
+
+// ==========================================
+// PUBLISH RESULT
+// ==========================================
 
 async function publishResult(
   message,
@@ -309,21 +397,33 @@ async function publishResult(
     );
 }
 
+// ==========================================
+// CANCELLED GAME
+// ==========================================
+
 function cancelledPayload(user) {
   return resultPayload(
     L(
       user,
+
       '⚠️ ပွဲပျက်ပြယ်သွားပါပြီ။ Coins ဖြတ်ယူထားခြင်း မရှိပါ။',
+
       '⚠️ Match cancelled. No coins deducted.'
     )
   );
 }
 
+// ==========================================
+// REJECTED GAME
+// ==========================================
+
 function rejectedPayload(user) {
   return resultPayload(
     L(
       user,
+
       '❌ လက်ကျန်ငွေ မလုံလောက်ခြင်း သို့မဟုတ် ကစားခွင့်မရှိခြင်းကြောင့် ပွဲပျက်ပြယ်ပါသည်။',
+
       '❌ Game cancelled. Insufficient balance or player unavailable.'
     ),
 
@@ -331,11 +431,17 @@ function rejectedPayload(user) {
   );
 }
 
+// ==========================================
+// DATABASE ERROR
+// ==========================================
+
 function errorPayload(user) {
   return resultPayload(
     L(
       user,
+
       '⚠️ ငွေပေးချေမှု အတည်မပြုနိုင်ပါ။ နောက်ထပ်မကစားမီ လက်ကျန်ငွေ စစ်ဆေးပါ။',
+
       '⚠️ Settlement not confirmed. Check your balance before playing again.'
     ),
 
@@ -343,9 +449,9 @@ function errorPayload(user) {
   );
 }
 
-// ======================================
+// ==========================================
 // CHECK FRESH BALANCE
-// ======================================
+// ==========================================
 
 async function eligible(
   uid,
@@ -359,16 +465,18 @@ async function eligible(
   return Boolean(
     account &&
     !account.isBanned &&
+
     Number.isSafeInteger(
       account.balance
     ) &&
+
     account.balance >= bet
   );
 }
 
-// ======================================
+// ==========================================
 // SOLO ATOMIC SETTLEMENT
-// ======================================
+// ==========================================
 
 async function settleSolo(
   uid,
@@ -414,9 +522,9 @@ async function settleSolo(
   return result.matchedCount === 1;
 }
 
-// ======================================
+// ==========================================
 // PVP TRANSACTION
-// ======================================
+// ==========================================
 
 class SettlementRejected
   extends Error {
@@ -447,8 +555,6 @@ async function settlePvp(
     await User.db.transaction(
       async session => {
 
-        // Deduct loser coins
-
         const debit =
           await User.updateOne(
             {
@@ -477,8 +583,6 @@ async function settlePvp(
         ) {
           throw new SettlementRejected();
         }
-
-        // Credit winner coins
 
         const credit =
           await User.updateOne(
@@ -528,9 +632,9 @@ async function settlePvp(
   }
 }
 
-// ======================================
-// SAFE COMPONENT COLLECTOR
-// ======================================
+// ==========================================
+// FIXED COMPONENT COLLECTOR
+// ==========================================
 
 async function collectRound(
   msg,
@@ -545,44 +649,90 @@ async function collectRound(
       time: timeout,
     });
 
-  let busy = false;
-  let task = Promise.resolve();
+  const busyUsers = new Set();
+  const pendingTasks = new Set();
 
-  let handlerFailed = false;
+  const validReasons = new Set([
+    'accepted',
+    'rejected',
+    'draw',
+    'stay',
+    'finished',
+  ]);
+
+  const isPvp =
+    allowedActions.includes(
+      'skmpvp_draw'
+    );
+
+  let closing = false;
+  let sharedBusy = false;
+  let failed = false;
+
+  // ========================================
+  // COLLECTOR COMPLETION
+  // ========================================
 
   const completed =
     new Promise(resolve => {
 
       collector.on(
         'end',
-        (_, reason) => {
+        async (_, reason) => {
 
-          void task.then(
-            () => resolve(
-              handlerFailed
-                ? 'error'
-                : reason
-            )
+          closing = true;
+
+          await Promise.allSettled([
+            ...pendingTasks,
+          ]);
+
+          debugLog(
+            'Collector ended',
+            {
+              messageId: msg.id,
+              reason,
+              failed,
+            }
+          );
+
+          resolve(
+            failed ? 'error' : reason
           );
         }
       );
     });
 
+  // ========================================
+  // INTERACTION HANDLER
+  // ========================================
+
   collector.on('collect', i => {
 
-    // Player validation
+    const uid = i.user.id;
 
-    if (
-      !allowedUsers.includes(
-        i.user.id
-      )
-    ) {
+    debugLog(
+      'Interaction',
+      {
+        messageId: msg.id,
+        userId: uid,
+        action: i.customId,
+      }
+    );
+
+    // ======================================
+    // PLAYER VALIDATION
+    // ======================================
+
+    if (!allowedUsers.includes(uid)) {
+
       void privateReply(
         i,
 
         L(
-          i.user.id,
+          uid,
+
           '❌ သင့်ပွဲမဟုတ်ပါ။',
+
           '❌ This is not your game.'
         )
       );
@@ -590,19 +740,24 @@ async function collectRound(
       return;
     }
 
-    // Action validation
+    // ======================================
+    // BUTTON VALIDATION
+    // ======================================
 
     if (
       !allowedActions.includes(
         i.customId
       )
     ) {
+
       void privateReply(
         i,
 
         L(
-          i.user.id,
+          uid,
+
           '❌ ဤခလုတ် အသုံးပြု၍မရပါ။',
+
           '❌ Invalid action.'
         )
       );
@@ -610,29 +765,99 @@ async function collectRound(
       return;
     }
 
-    // Double click protection
+    // ======================================
+    // GAME CLOSED
+    // ======================================
 
     if (
-      collector.ended ||
-      busy
+      closing ||
+      collector.ended
     ) {
+
       void privateReply(
         i,
 
         L(
-          i.user.id,
-          '⏳ လုပ်ဆောင်နေဆဲ ဖြစ်ပါသည်။',
-          '⏳ Processing an action.'
+          uid,
+
+          '⏳ ပွဲပြီးဆုံးသွားပါပြီ။',
+
+          '⏳ The game has ended.'
         )
       );
 
       return;
     }
 
-    busy = true;
+    // ======================================
+    // INDEPENDENT VIEW HAND
+    // ======================================
 
-    task = Promise.resolve()
+    const isView =
+      i.customId === 'skmpvp_view';
+
+    // ======================================
+    // PER PLAYER LOCK
+    // ======================================
+
+    if (
+      !isView &&
+      (
+        busyUsers.has(uid) ||
+        (!isPvp && sharedBusy)
+      )
+    ) {
+
+      void privateReply(
+        i,
+
+        L(
+          uid,
+
+          '⏳ လုပ်ဆောင်နေဆဲ ဖြစ်ပါသည်။',
+
+          '⏳ Processing your action.'
+        )
+      );
+
+      return;
+    }
+
+    if (!isView) {
+
+      busyUsers.add(uid);
+
+      if (!isPvp) {
+        sharedBusy = true;
+      }
+    }
+
+    // ======================================
+    // PROCESS ACTION
+    // ======================================
+
+    const task = Promise.resolve()
       .then(async () => {
+
+        if (
+          closing ||
+          collector.ended
+        ) {
+
+          await privateReply(
+            i,
+
+            L(
+              uid,
+
+              '⏳ ပွဲပြီးဆုံးသွားပါပြီ။',
+
+              '⏳ Game has ended.'
+            )
+          );
+
+          return;
+        }
 
         const reason =
           await handler(
@@ -640,39 +865,79 @@ async function collectRound(
             collector
           );
 
+        // Only valid string reasons
+        // may close a game.
+
         if (
           typeof reason === 'string' &&
-          !collector.ended
+
+          validReasons.has(reason) &&
+
+          !collector.ended &&
+
+          !closing
         ) {
+
+          closing = true;
+
           collector.stop(reason);
         }
-
       })
-      .catch(err => {
 
-        handlerFailed = true;
+      .catch(async err => {
 
         logError(
-          'Collector',
+          'Interaction',
           err
         );
 
+        // Interaction errors do not
+        // automatically cancel the game.
+
         if (!collector.ended) {
-          collector.stop('error');
+
+          await privateReply(
+            i,
+
+            L(
+              uid,
+
+              '⚠️ ခလုတ်လုပ်ဆောင်မှု မအောင်မြင်ပါ။ ထပ်စမ်းကြည့်ပါ။',
+
+              '⚠️ Interaction failed. Please try again.'
+            )
+          );
+        }
+      })
+
+      .finally(() => {
+
+        if (!isView) {
+
+          busyUsers.delete(uid);
+
+          if (!isPvp) {
+            sharedBusy = false;
+          }
         }
 
-      })
-      .finally(() => {
-        busy = false;
+        pendingTasks.delete(task);
       });
+
+    pendingTasks.add(task);
   });
 
+  // ========================================
+  // ENABLE GAME BUTTONS
+  // ========================================
+
   try {
+
     await msg.edit(payload);
 
   } catch (err) {
 
-    handlerFailed = true;
+    failed = true;
 
     logError(
       'Enable Buttons',
@@ -680,6 +945,7 @@ async function collectRound(
     );
 
     if (!collector.ended) {
+
       collector.stop('error');
     }
   }
@@ -687,9 +953,9 @@ async function collectRound(
   return completed;
 }
 
-// ======================================
+// ==========================================
 // SOLO SHAN KOE MEE
-// ======================================
+// ==========================================
 
 async function playSolo(
   message,
@@ -700,12 +966,14 @@ async function playSolo(
   const name = message.author.username;
 
   if (!(await eligible(uid, bet))) {
+
     return message.reply(
       rejectedPayload(user)
     );
   }
 
-  const deck = createShuffledDeck();
+  const deck =
+    createShuffledDeck();
 
   const playerHand = [
     deck.pop(),
@@ -717,9 +985,9 @@ async function playSolo(
     deck.pop(),
   ];
 
-  // ====================================
+  // ========================================
   // SOLO EMBED
-  // ====================================
+  // ========================================
 
   function buildEmbed(
     status,
@@ -744,7 +1012,9 @@ async function playSolo(
       .setTitle(
         L(
           user,
+
           `🎴 ${name} ၏ ရှမ်းကိုးမီး`,
+
           `🎴 ${name}'s Shan Koe Mee`
         )
       )
@@ -764,10 +1034,13 @@ async function playSolo(
 
           inline: false,
         },
+
         {
           name: L(
             user,
+
             `🧑 သင့်ဖဲ (${pEval.label})`,
+
             `🧑 Your Hand (${pEval.label})`
           ),
 
@@ -776,11 +1049,14 @@ async function playSolo(
 
           inline: true,
         },
+
         {
           name: revealDealer
             ? L(
                 user,
+
                 `🤖 ဒိုင်ဖဲ (${dEval.label})`,
+
                 `🤖 Dealer (${dEval.label})`
               )
             : '🤖 Dealer (?)',
@@ -794,20 +1070,23 @@ async function playSolo(
       );
   }
 
-  // ====================================
+  // ========================================
   // SOLO BUTTONS
-  // ====================================
+  // ========================================
 
   const row =
     new ActionRowBuilder()
       .addComponents(
+
         new ButtonBuilder()
           .setCustomId('skm_draw')
 
           .setLabel(
             L(
               user,
+
               '🃏 ဆွဲမည်',
+
               '🃏 Draw'
             )
           )
@@ -822,7 +1101,9 @@ async function playSolo(
           .setLabel(
             L(
               user,
+
               '🛑 ရပ်မည်',
+
               '🛑 Stay'
             )
           )
@@ -838,7 +1119,9 @@ async function playSolo(
         buildEmbed(
           L(
             user,
+
             '🎴 ပွဲစတင်နေပါသည်။',
+
             '🎴 Starting game.'
           )
         ),
@@ -849,12 +1132,13 @@ async function playSolo(
 
   let reason = 'natural';
 
-  // ====================================
+  // ========================================
   // NATURAL DO
-  // ====================================
+  // ========================================
 
   if (
     !evaluateSkm(playerHand).isDo &&
+
     !evaluateSkm(dealerHand).isDo
   ) {
 
@@ -872,18 +1156,28 @@ async function playSolo(
 
       async (i, collector) => {
 
-        await i.deferUpdate();
+        const acknowledged =
+          await acknowledge(i);
 
-        if (collector.ended) {
+        if (
+          !acknowledged ||
+          collector.ended
+        ) {
           return;
         }
 
         if (
           i.customId === 'skm_draw'
         ) {
-          playerHand.push(
-            deck.pop()
-          );
+
+          if (
+            playerHand.length === 2
+          ) {
+
+            playerHand.push(
+              deck.pop()
+            );
+          }
 
           return 'draw';
         }
@@ -896,7 +1190,9 @@ async function playSolo(
           buildEmbed(
             L(
               user,
+
               '၃ ချပ်မြောက် ဆွဲမည် သို့မဟုတ် ရပ်မည် ရွေးချယ်ပါ။ *(၃၀ စက္ကန့်အတွင်း)*',
+
               'Draw a third card or stay. *(30 seconds)*'
             )
           ),
@@ -907,6 +1203,10 @@ async function playSolo(
     );
   }
 
+  // ========================================
+  // CANCELLED SOLO
+  // ========================================
+
   if (
     ![
       'natural',
@@ -915,15 +1215,16 @@ async function playSolo(
       'time',
     ].includes(reason)
   ) {
+
     return safeEdit(
       gameMsg,
       cancelledPayload(user)
     );
   }
 
-  // ====================================
+  // ========================================
   // DEALER LOGIC
-  // ====================================
+  // ========================================
 
   const pEval =
     evaluateSkm(
@@ -942,6 +1243,7 @@ async function playSolo(
     !initialDealer.isDo &&
     initialDealer.points <= 4
   ) {
+
     dealerHand.push(
       deck.pop()
     );
@@ -953,9 +1255,6 @@ async function playSolo(
       user
     );
 
-  // Solo uses points and multiplier.
-  // Exact ties belong to the dealer.
-
   const cmp =
     compareSkmHands(
       playerHand,
@@ -965,9 +1264,9 @@ async function playSolo(
 
   const playerWon = cmp > 0;
 
-  // ====================================
-  // ORIGINAL SOLO MULTIPLIER
-  // ====================================
+  // ========================================
+  // ORIGINAL SOLO PAYOUT
+  // ========================================
 
   const soloMult =
     pEval.mult === 3
@@ -980,13 +1279,14 @@ async function playSolo(
     ? Math.floor(bet * soloMult)
     : -bet;
 
-  // ====================================
-  // ATOMIC SETTLEMENT
-  // ====================================
+  // ========================================
+  // SETTLEMENT
+  // ========================================
 
   let settled;
 
   try {
+
     settled = await settleSolo(
       uid,
       bet,
@@ -1007,15 +1307,24 @@ async function playSolo(
   }
 
   if (!settled) {
+
     return safeEdit(
       gameMsg,
       rejectedPayload(user)
     );
   }
 
-  // ====================================
-  // SOLO RESULT
-  // ====================================
+  debugLog(
+    'Solo settled',
+    {
+      messageId: gameMsg.id,
+      userId: uid,
+    }
+  );
+
+  // ========================================
+  // SOLO FINAL RESULT
+  // ========================================
 
   let tieNote = '';
 
@@ -1023,17 +1332,22 @@ async function playSolo(
     pEval.isDo === dEval.isDo &&
     pEval.points === dEval.points
   ) {
+
     if (pEval.mult !== dEval.mult) {
 
       tieNote = playerWon
         ? L(
             user,
+
             '\n✨ အမှတ်တူ အဆပိုကြီး၍ အနိုင်ရပါသည်။',
+
             '\n✨ Won tie with higher multiplier.'
           )
         : L(
             user,
+
             '\n✨ ဒိုင်အဆပိုကြီး၍ ရှုံးပါသည်။',
+
             '\n✨ Dealer won with higher multiplier.'
           );
 
@@ -1041,7 +1355,9 @@ async function playSolo(
 
       tieNote = L(
         user,
+
         '\n⚖️ အမှတ်နှင့် အဆတူ၍ ဒိုင်စားပါသည်။',
+
         '\n⚖️ Dealer wins exact ties.'
       );
     }
@@ -1074,9 +1390,12 @@ async function playSolo(
   status += tieNote;
 
   if (reason === 'time') {
+
     status = L(
       user,
+
       '⏳ အချိန်စေ့သဖြင့် အလိုအလျောက် ရပ်လိုက်ပါသည်။\n\n',
+
       '⏳ Timed out — automatically stayed.\n\n'
     ) + status;
   }
@@ -1099,9 +1418,9 @@ async function playSolo(
   );
 }
 
-// ======================================
+// ==========================================
 // PVP SHAN KOE MEE
-// ======================================
+// ==========================================
 
 async function playPvp(
   message,
@@ -1118,10 +1437,13 @@ async function playPvp(
     activeGambling.has(oid) ||
     processingUsers.has(oid)
   ) {
+
     return message.reply(
       L(
         user,
+
         '⏳ ပြိုင်ဘက်သည် အခြားလုပ်ဆောင်ချက် ရှိနေပါသည်။',
+
         '⏳ Opponent is busy.'
       )
     );
@@ -1137,14 +1459,15 @@ async function playPvp(
     oppUser.isBanned ||
     oppUser.balance < bet
   ) {
+
     return message.reply(
       rejectedPayload(user)
     );
   }
 
-  // ====================================
-  // CHALLENGE EMBED
-  // ====================================
+  // ========================================
+  // INVITATION EMBED
+  // ========================================
 
   const inviteEmbed =
     new EmbedBuilder()
@@ -1173,11 +1496,14 @@ async function playPvp(
   const inviteRow =
     new ActionRowBuilder()
       .addComponents(
+
         new ButtonBuilder()
           .setCustomId(
             'skmpvp_accept'
           )
+
           .setLabel('⚔️ Accept')
+
           .setStyle(
             ButtonStyle.Success
           ),
@@ -1186,7 +1512,9 @@ async function playPvp(
           .setCustomId(
             'skmpvp_reject'
           )
+
           .setLabel('❌ Reject')
+
           .setStyle(
             ButtonStyle.Danger
           )
@@ -1205,9 +1533,9 @@ async function playPvp(
 
   try {
 
-    // ==================================
-    // INVITATION COLLECTOR
-    // ==================================
+    // ======================================
+    // INVITATION INTERACTIONS
+    // ======================================
 
     const inviteReason =
       await collectRound(
@@ -1224,18 +1552,27 @@ async function playPvp(
 
         async (i, collector) => {
 
+          // Reject challenge
+
           if (
             i.customId ===
             'skmpvp_reject'
           ) {
-            await i.deferUpdate();
 
-            if (collector.ended) {
+            const acknowledged =
+              await acknowledge(i);
+
+            if (
+              !acknowledged ||
+              collector.ended
+            ) {
               return;
             }
 
             return 'rejected';
           }
+
+          // Only opponent can accept
 
           if (i.user.id !== oid) {
 
@@ -1244,7 +1581,9 @@ async function playPvp(
 
               L(
                 i.user.id,
+
                 '❌ စိန်ခေါ်ခံရသူသာ လက်ခံနိုင်ပါသည်။',
+
                 '❌ Only the opponent can accept.'
               )
             );
@@ -1254,6 +1593,7 @@ async function playPvp(
 
           if (
             processingUsers.has(oid) ||
+
             activeGambling.has(oid)
           ) {
 
@@ -1262,7 +1602,9 @@ async function playPvp(
 
               L(
                 i.user.id,
+
                 '⏳ အခြားလုပ်ဆောင်ချက် ပြီးဆုံးမှ လက်ခံပါ။',
+
                 '⏳ Finish your current action first.'
               )
             );
@@ -1270,17 +1612,21 @@ async function playPvp(
             return;
           }
 
-          opponentToken =
+          // Acquire opponent lock
+
+          const token =
             activeGambling.acquire(oid);
 
-          if (!opponentToken) {
+          if (!token) {
 
             await privateReply(
               i,
 
               L(
                 i.user.id,
+
                 '⏳ အခြားပွဲ ရှိနေပါသည်။',
+
                 '⏳ Another game is active.'
               )
             );
@@ -1288,11 +1634,23 @@ async function playPvp(
             return;
           }
 
-          await i.deferUpdate();
+          const acknowledged =
+            await acknowledge(i);
 
-          if (collector.ended) {
+          if (
+            !acknowledged ||
+            collector.ended
+          ) {
+
+            activeGambling.release(
+              oid,
+              token
+            );
+
             return;
           }
+
+          opponentToken = token;
 
           return 'accepted';
         },
@@ -1308,9 +1666,14 @@ async function playPvp(
         }
       );
 
+    // ======================================
+    // INVITATION FAILED
+    // ======================================
+
     if (
       inviteReason !== 'accepted'
     ) {
+
       return await safeEdit(
         gameMsg,
 
@@ -1318,21 +1681,25 @@ async function playPvp(
           inviteReason === 'rejected'
             ? L(
                 user,
+
                 '❌ စိန်ခေါ်မှု ပယ်ဖျက်လိုက်ပါပြီ။',
+
                 '❌ Challenge cancelled.'
               )
             : L(
                 user,
+
                 '⏳ စိန်ခေါ်မှု သက်တမ်းကုန်ဆုံး သို့မဟုတ် ပျက်ပြယ်သွားပါပြီ။',
+
                 '⏳ Challenge expired or was cancelled.'
               )
         )
       );
     }
 
-    // ==================================
+    // ======================================
     // FRESH BALANCE CHECK
-    // ==================================
+    // ======================================
 
     const checks =
       await Promise.all([
@@ -1341,21 +1708,23 @@ async function playPvp(
       ]);
 
     if (!checks.every(Boolean)) {
+
       return await safeEdit(
         gameMsg,
         rejectedPayload(user)
       );
     }
 
-    // ==================================
+    // ======================================
     // DEAL CARDS
-    // ==================================
+    // ======================================
 
     const deck =
       createShuffledDeck();
 
     const p1 = {
       id: uid,
+
       name: message.author.username,
 
       hand: [
@@ -1368,6 +1737,7 @@ async function playPvp(
 
     const p2 = {
       id: oid,
+
       name: opponent.username,
 
       hand: [
@@ -1391,13 +1761,22 @@ async function playPvp(
       [p2.id, p2],
     ]);
 
-    // ==================================
-    // PUBLIC STATUS
-    // ==================================
+    debugLog(
+      'PvP started',
+      {
+        messageId: gameMsg.id,
+        players: [uid, oid],
+      }
+    );
+
+    // ======================================
+    // PLAYER STATUS
+    // ======================================
 
     function playerStatus(player) {
 
       return player.done
+
         ? L(
             user,
 
@@ -1405,6 +1784,7 @@ async function playPvp(
 
             `✅ Ready (${player.hand.length} cards)`
           )
+
         : L(
             user,
 
@@ -1414,9 +1794,9 @@ async function playPvp(
           );
     }
 
-    // ==================================
-    // PVP EMBED
-    // ==================================
+    // ======================================
+    // PUBLIC PVP EMBED
+    // ======================================
 
     function buildPvpEmbed() {
 
@@ -1444,25 +1824,33 @@ async function playPvp(
         .addFields(
           {
             name: `🧑 ${p1.name}`,
-            value: playerStatus(p1),
+
+            value:
+              playerStatus(p1),
+
             inline: true,
           },
+
           {
             name: `🧑 ${p2.name}`,
-            value: playerStatus(p2),
+
+            value:
+              playerStatus(p2),
+
             inline: true,
           }
         );
     }
 
-    // ==================================
+    // ======================================
     // PVP BUTTONS
-    // ==================================
+    // ======================================
 
     function buildPvpRow() {
 
       return new ActionRowBuilder()
         .addComponents(
+
           new ButtonBuilder()
             .setCustomId(
               'skmpvp_view'
@@ -1471,7 +1859,9 @@ async function playPvp(
             .setLabel(
               L(
                 user,
+
                 '👁️ ကိုယ့်ဖဲကြည့်မည်',
+
                 '👁️ View Hand'
               )
             )
@@ -1488,7 +1878,9 @@ async function playPvp(
             .setLabel(
               L(
                 user,
+
                 '🃏 ဆွဲမည်',
+
                 '🃏 Draw'
               )
             )
@@ -1505,7 +1897,9 @@ async function playPvp(
             .setLabel(
               L(
                 user,
+
                 '🛑 ရပ်မည်',
+
                 '🛑 Stay'
               )
             )
@@ -1516,11 +1910,58 @@ async function playPvp(
         );
     }
 
-    let reason = 'finished';
+    // ======================================
+    // SERIAL MESSAGE UPDATE QUEUE
+    // ======================================
 
-    // ==================================
-    // PVP PLAYER ACTIONS
-    // ==================================
+    let pvpEditQueue =
+      Promise.resolve();
+
+    function updatePvpBoard(
+      collector
+    ) {
+
+      pvpEditQueue = pvpEditQueue
+
+        .then(async () => {
+
+          if (
+            collector.ended ||
+
+            (p1.done && p2.done)
+          ) {
+            return;
+          }
+
+          await gameMsg.edit({
+            content: '',
+
+            embeds: [
+              buildPvpEmbed(),
+            ],
+
+            components: [
+              buildPvpRow(),
+            ],
+          });
+        })
+
+        .catch(err => {
+
+          logError(
+            'PvP Board Update',
+            err
+          );
+        });
+
+      return pvpEditQueue;
+    }
+
+    // ======================================
+    // PVP GAME
+    // ======================================
+
+    let reason = 'finished';
 
     if (!(p1.done && p2.done)) {
 
@@ -1545,9 +1986,10 @@ async function playPvp(
 
             if (!actor) return;
 
-            // ==========================
-            // PRIVATE HAND
-            // ==========================
+            // ==============================
+            // VIEW HAND
+            // Independent from action lock
+            // ==============================
 
             if (
               i.customId ===
@@ -1560,13 +2002,28 @@ async function playPvp(
                   i.user.id
                 );
 
-              const note = e.isDo
-                ? L(
-                    i.user.id,
-                    '\n🔥 ဒိုကျနေသဖြင့် အလိုအလျောက် ရပ်ပြီးပါပြီ။',
-                    '\n🔥 Natural Do — automatically stayed.'
-                  )
-                : '';
+              let note = '';
+
+              if (e.isDo) {
+
+                note = L(
+                  i.user.id,
+
+                  '\n🔥 ဒိုကျနေသဖြင့် အလိုအလျောက် ရပ်ပြီးပါပြီ။',
+
+                  '\n🔥 Natural Do — automatically stayed.'
+                );
+
+              } else if (actor.done) {
+
+                note = L(
+                  i.user.id,
+
+                  '\n✅ ရွေးချယ်ပြီးပါပြီ။',
+
+                  '\n✅ Choice locked in.'
+                );
+              }
 
               await privateReply(
                 i,
@@ -1574,18 +2031,23 @@ async function playPvp(
                 L(
                   i.user.id,
 
-                  `🎴 သင့်ဖဲ **(${e.label})**\n${formatHand(actor.hand)}${note}`,
+                  `🎴 သင့်ဖဲ **(${e.label})**\n` +
+                  `${formatHand(actor.hand)}${note}`,
 
-                  `🎴 Your Hand **(${e.label})**\n${formatHand(actor.hand)}${note}`
+                  `🎴 Your Hand **(${e.label})**\n` +
+                  `${formatHand(actor.hand)}${note}`
                 )
               );
+
+              // Never stop collector
+              // when viewing cards.
 
               return;
             }
 
-            // ==========================
-            // DOUBLE ACTION PROTECTION
-            // ==========================
+            // ==============================
+            // FINISHED PLAYER PROTECTION
+            // ==============================
 
             if (actor.done) {
 
@@ -1594,7 +2056,9 @@ async function playPvp(
 
                 L(
                   i.user.id,
+
                   '✅ ရွေးချယ်ပြီးသား ဖြစ်ပါသည်။',
+
                   '✅ You already locked in.'
                 )
               );
@@ -1602,41 +2066,100 @@ async function playPvp(
               return;
             }
 
-            // Acknowledge first
+            // ==============================
+            // ACKNOWLEDGE DISCORD FIRST
+            // ==============================
 
-            await i.deferReply({
-              flags: EPHEMERAL_FLAG,
-            });
+            const acknowledged =
+              await acknowledge(
+                i,
+                true
+              );
+
+            if (!acknowledged) {
+              return;
+            }
 
             if (collector.ended) {
 
-              await i.editReply(
+              await editPrivate(
+                i,
+
                 L(
                   i.user.id,
+
                   '⏳ ပွဲပြီးဆုံးသွားပါပြီ။',
+
                   '⏳ The game has ended.'
                 )
-              ).catch(() => {});
+              );
 
               return;
             }
 
-            // ==========================
+            // ==============================
+            // RECHECK PLAYER STATUS
+            // ==============================
+
+            if (actor.done) {
+
+              await editPrivate(
+                i,
+
+                L(
+                  i.user.id,
+
+                  '✅ ရွေးချယ်ပြီးသား ဖြစ်ပါသည်။',
+
+                  '✅ You already locked in.'
+                )
+              );
+
+              return;
+            }
+
+            // ==============================
             // DRAW THIRD CARD
-            // ==========================
+            // ==============================
 
             if (
               i.customId ===
-              'skmpvp_draw' &&
-              actor.hand.length === 2
+              'skmpvp_draw'
             ) {
-              actor.hand.push(
-                deck.pop()
-              );
+
+              if (
+                actor.hand.length !== 2
+              ) {
+
+                await editPrivate(
+                  i,
+
+                  L(
+                    i.user.id,
+
+                    '❌ ဖဲထပ်ဆွဲ၍ မရတော့ပါ။',
+
+                    '❌ You cannot draw another card.'
+                  )
+                );
+
+                return;
+              }
+
+              const card = deck.pop();
+
+              if (!card) {
+                throw new Error(
+                  'SKM deck exhausted'
+                );
+              }
+
+              actor.hand.push(card);
             }
 
-            // Both draw and stay
-            // end the player's turn
+            // ==============================
+            // LOCK PLAYER DECISION
+            // ==============================
 
             actor.done = true;
 
@@ -1646,41 +2169,56 @@ async function playPvp(
                 i.user.id
               );
 
-            await i.editReply(
+            debugLog(
+              'Player locked in',
+              {
+                messageId: gameMsg.id,
+                userId: i.user.id,
+                action: i.customId,
+              }
+            );
+
+            // ==============================
+            // PRIVATE RESULT
+            // ==============================
+
+            await editPrivate(
+              i,
+
               L(
                 i.user.id,
 
-                `✅ ရွေးချယ်ပြီးပါပြီ။\n🎴 **${e.label}**\n${formatHand(actor.hand)}`,
+                `✅ ရွေးချယ်ပြီးပါပြီ။\n` +
+                `🎴 **${e.label}**\n` +
+                `${formatHand(actor.hand)}`,
 
-                `✅ Choice locked in.\n🎴 **${e.label}**\n${formatHand(actor.hand)}`
-              )
-            ).catch(err =>
-              logError(
-                'Private Hand Update',
-                err
+                `✅ Choice locked in.\n` +
+                `🎴 **${e.label}**\n` +
+                `${formatHand(actor.hand)}`
               )
             );
+
+            // ==============================
+            // BOTH PLAYERS FINISHED
+            // ==============================
 
             if (
               p1.done &&
               p2.done
             ) {
+
               return 'finished';
             }
 
+            // ==============================
+            // SERIAL BOARD UPDATE
+            // ==============================
+
             if (!collector.ended) {
 
-              await gameMsg.edit({
-                content: '',
-
-                embeds: [
-                  buildPvpEmbed(),
-                ],
-
-                components: [
-                  buildPvpRow(),
-                ],
-              });
+              await updatePvpBoard(
+                collector
+              );
             }
           },
 
@@ -1698,9 +2236,14 @@ async function playPvp(
         );
     }
 
-    // ==================================
-    // CANCEL WITHOUT COIN LOSS
-    // ==================================
+    // Finish all queued public edits
+    // before showing final result.
+
+    await pvpEditQueue;
+
+    // ======================================
+    // CANCELLED PVP
+    // ======================================
 
     if (
       ![
@@ -1711,13 +2254,14 @@ async function playPvp(
 
       return await safeEdit(
         gameMsg,
+
         cancelledPayload(user)
       );
     }
 
-    // ==================================
-    // PVP HAND COMPARISON
-    // ==================================
+    // ======================================
+    // HAND EVALUATION
+    // ======================================
 
     const e1 =
       evaluateSkm(
@@ -1731,8 +2275,6 @@ async function playPvp(
         user
       );
 
-    // PvP also compares highest card.
-
     const cmp =
       compareSkmHands(
         p1.hand,
@@ -1741,11 +2283,12 @@ async function playPvp(
       );
 
     let status;
+
     let color = '#95A5A6';
 
-    // ==================================
-    // DRAW
-    // ==================================
+    // ======================================
+    // DRAW RESULT
+    // ======================================
 
     if (cmp === 0) {
 
@@ -1761,9 +2304,9 @@ async function playPvp(
 
     } else {
 
-      // ================================
+      // ====================================
       // WINNER AND LOSER
-      // ================================
+      // ====================================
 
       const winner =
         cmp > 0 ? p1 : p2;
@@ -1771,13 +2314,14 @@ async function playPvp(
       const loser =
         cmp > 0 ? p2 : p1;
 
-      // ================================
-      // PVP ATOMIC SETTLEMENT
-      // ================================
+      // ====================================
+      // ATOMIC PVP SETTLEMENT
+      // ====================================
 
       let settled;
 
       try {
+
         settled =
           await settlePvp(
             winner.id,
@@ -1794,6 +2338,7 @@ async function playPvp(
 
         return await safeEdit(
           gameMsg,
+
           errorPayload(user)
         );
       }
@@ -1802,9 +2347,19 @@ async function playPvp(
 
         return await safeEdit(
           gameMsg,
+
           rejectedPayload(user)
         );
       }
+
+      debugLog(
+        'PvP settled',
+        {
+          messageId: gameMsg.id,
+          winnerId: winner.id,
+          loserId: loser.id,
+        }
+      );
 
       status = L(
         user,
@@ -1821,6 +2376,10 @@ async function playPvp(
       color = '#2ECC71';
     }
 
+    // ======================================
+    // TIMEOUT NOTE
+    // ======================================
+
     if (reason === 'time') {
 
       status = L(
@@ -1833,9 +2392,9 @@ async function playPvp(
       ) + status;
     }
 
-    // ==================================
-    // FINAL RESULT
-    // ==================================
+    // ======================================
+    // FINAL PVP EMBED
+    // ======================================
 
     const finalEmbed =
       new EmbedBuilder()
@@ -1844,7 +2403,9 @@ async function playPvp(
         .setTitle(
           L(
             user,
+
             '🎴 ရှမ်းကိုးမီး ပွဲရလဒ်',
+
             '🎴 Shan Koe Mee Result'
           )
         )
@@ -1861,6 +2422,7 @@ async function playPvp(
 
             inline: true,
           },
+
           {
             name:
               `🧑 ${p2.name} (${e2.label})`,
@@ -1887,12 +2449,15 @@ async function playPvp(
 
     await safeEdit(
       gameMsg,
+
       errorPayload(user)
     );
 
   } finally {
 
-    // Only release this game's token
+    // ======================================
+    // RELEASE OPPONENT LOCK
+    // ======================================
 
     if (opponentToken) {
 
@@ -1904,24 +2469,28 @@ async function playPvp(
   }
 }
 
-// ======================================
+// ==========================================
 // COMMAND EXPORT
-// ======================================
+// ==========================================
 
 module.exports = [
   {
-    names: ['skm', 'shan'],
+    names: [
+      'skm',
+      'shan',
+    ],
 
     async execute(
       message,
       args,
       user
     ) {
-      const uid = message.author.id;
+      const uid =
+        message.author.id;
 
-      // ==================================
-      // LOCK SYSTEM COMPATIBILITY
-      // ==================================
+      // ====================================
+      // LOCK COMPATIBILITY
+      // ====================================
 
       if (
         typeof activeGambling.acquire
@@ -1938,20 +2507,26 @@ module.exports = [
         );
       }
 
-      // ==================================
-      // ACTIVE GAME CHECK
-      // ==================================
+      // ====================================
+      // ACTIVE GAME PROTECTION
+      // ====================================
 
       if (activeGambling.has(uid)) {
 
         return message.reply(
           L(
             user,
+
             '🎴 သင်သည် အခြားပွဲတစ်ခု ကစားနေဆဲ ဖြစ်ပါသည်။',
+
             '🎴 You already have an active game.'
           )
         );
       }
+
+      // ====================================
+      // PARSE COMMAND
+      // ====================================
 
       const {
         opponent,
@@ -1961,6 +2536,10 @@ module.exports = [
           message,
           args
         );
+
+      // ====================================
+      // VALIDATE BET
+      // ====================================
 
       const {
         bet,
@@ -1977,12 +2556,13 @@ module.exports = [
         );
 
       if (error) {
+
         return message.reply(error);
       }
 
-      // ==================================
-      // OPPONENT VALIDATION
-      // ==================================
+      // ====================================
+      // VALIDATE OPPONENT
+      // ====================================
 
       if (opponent) {
 
@@ -1991,7 +2571,9 @@ module.exports = [
           return message.reply(
             L(
               user,
+
               '❌ Bot များကို စိန်ခေါ်၍ မရပါ။',
+
               '❌ You cannot challenge bots.'
             )
           );
@@ -2002,16 +2584,18 @@ module.exports = [
           return message.reply(
             L(
               user,
+
               '❌ ကိုယ့်ကိုယ်ကိုယ် စိန်ခေါ်၍ မရပါ။',
+
               '❌ You cannot challenge yourself.'
             )
           );
         }
       }
 
-      // ==================================
-      // ACQUIRE TOKEN LOCK
-      // ==================================
+      // ====================================
+      // ACQUIRE GAME LOCK
+      // ====================================
 
       const token =
         activeGambling.acquire(uid);
@@ -2021,13 +2605,25 @@ module.exports = [
         return message.reply(
           L(
             user,
+
             '⏳ အခြားပွဲ ရှိနေပါသည်။',
+
             '⏳ Another game is active.'
           )
         );
       }
 
+      debugLog(
+        'Command started',
+        {
+          userId: uid,
+          mode: opponent ? 'pvp' : 'solo',
+        }
+      );
+
       try {
+
+        // PvP mode
 
         if (opponent) {
 
@@ -2038,6 +2634,8 @@ module.exports = [
             bet
           );
         }
+
+        // Solo mode
 
         return await playSolo(
           message,
@@ -2055,16 +2653,27 @@ module.exports = [
         return message.reply(
           L(
             user,
+
             '⚠️ ရှမ်းကိုးမီး အမှားဖြစ်ပွားပါသည်။ လက်ကျန်ငွေ စစ်ဆေးပါ။',
+
             '⚠️ Shan Koe Mee error. Check your balance.'
           )
         ).catch(() => {});
 
       } finally {
 
+        // Release only own token
+
         activeGambling.release(
           uid,
           token
+        );
+
+        debugLog(
+          'Command ended',
+          {
+            userId: uid,
+          }
         );
       }
     },
