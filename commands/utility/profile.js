@@ -1,17 +1,12 @@
-const {
-  EmbedBuilder,
-  ActionRowBuilder,
-  ButtonBuilder,
-  ButtonStyle,
-  StringSelectMenuBuilder,
-  MessageFlags,
-} = require('discord.js');
+const { EmbedBuilder } = require('discord.js');
+const { COLORS, fmt, bar, tabs, openMenu } = require('../../utils/ui');
+const ANIMALS = require('../../data/animals');
 const { User, getUser } = require('../../models/User');
 const { getOrCreateProfile } = require('../../models/Profile');
 const { findRing } = require('../../data/rings');
 const { L } = require('../../utils/i18n');
 
-const EPHEMERAL_FLAG = MessageFlags?.Ephemeral ?? 64;
+
 
 async function resolvePartnerName(targetDbUser, profileDoc, client) {
   const directName = (
@@ -143,13 +138,14 @@ function resolveRingInfo(profileDoc, targetDbUser, partnerName, viewerUser) {
 }
 
 async function resolveKtopRankNumber(targetDbUser) {
-  if (!targetDbUser || targetDbUser.isBanned) return null;
+  if (!targetDbUser || targetDbUser.isBanned || targetDbUser.isHiddenTop) return null;
 
   const targetLevel = Math.max(1, Number(targetDbUser.level ?? 1) || 1);
   const targetExp = Math.max(0, Number(targetDbUser.exp ?? 0) || 0);
 
   const higherCount = await User.countDocuments({
     isBanned: { $ne: true },
+    isHiddenTop: { $ne: true },
     $or: [
       { level: { $gt: targetLevel } },
       { level: targetLevel, exp: { $gt: targetExp } },
@@ -177,133 +173,43 @@ function buildLevelInfo(targetDbUser, profileDoc) {
   return { level, exp, neededExp, bar };
 }
 
-function buildProfileEmbed({
-  targetUser,
-  targetDbUser,
-  profileDoc,
-  partnerName,
-  ktopRankNumber,
-  viewerUser,
-  view = 'overview',
-}) {
-  const { ringOnlyText, marriageText, marriageDateText } = resolveRingInfo(
-    profileDoc,
-    targetDbUser,
-    partnerName,
-    viewerUser
-  );
-  const bioText =
-    (profileDoc.bio || '').trim() ||
-    L(viewerUser, '*About me မရှိသေးပါ*', '*No bio set yet.*');
-  const titleText = (profileDoc.title || '').trim();
-  const { level, exp, neededExp, bar } = buildLevelInfo(targetDbUser, profileDoc);
-  const rankDisplay = formatKtopRankDisplay(ktopRankNumber, viewerUser);
+const PROFILE_TABS = [
+  { value: 'overview', label: 'Overview', emoji: '🪪' },
+  { value: 'collection', label: 'Collection', emoji: '🐾' },
+  { value: 'battle', label: 'Battle', emoji: '⚔️' },
+  { value: 'marriage', label: 'Marriage', emoji: '💍' },
+];
 
+function buildProfileEmbed({ targetUser, targetDbUser: u, profileDoc: p, partnerName, ktopRankNumber, viewerUser: viewer, view }) {
+  const tr = (mm, en) => L(viewer, mm, en);
   const embed = new EmbedBuilder()
-    .setColor(profileDoc.color || '#7C5CFF')
-    .setAuthor({
-      name: `${targetUser.username} (@${targetUser.username})`,
-      iconURL: targetUser.displayAvatarURL(),
-    })
-    .setThumbnail(targetUser.displayAvatarURL({ size: 256 }));
-
-  if (profileDoc.bannerUrl) {
-    embed.setImage(profileDoc.bannerUrl);
-  }
-
-  if (view === 'collection') {
-    const teamText =
-      Array.isArray(targetDbUser?.battleTeam) && targetDbUser.battleTeam.length
-        ? targetDbUser.battleTeam.slice(0, 3).join(' • ')
-        : Array.isArray(profileDoc.teamPreview) && profileDoc.teamPreview.length
-          ? profileDoc.teamPreview.slice(0, 3).join(' • ')
-          : L(viewerUser, '*Team မသတ်မှတ်ရသေးပါ*', '*No team set yet.*');
-
-    const badgesText =
-      Array.isArray(profileDoc.badges) && profileDoc.badges.length
-        ? profileDoc.badges.join(' ')
-        : L(viewerUser, '*Badge မရှိသေးပါ*', '*No badges yet.*');
-
-    embed
-      .setTitle(
-        L(
-          viewerUser,
-          `🎒 ${targetUser.username} ၏ Collection`,
-          `🎒 ${targetUser.username}'s Collection`
-        )
-      )
-      .setDescription(`${marriageText}\n\n**${L(viewerUser, '🛡️ My Team', '🛡️ My Team')}**\n${teamText}`)
-      .addFields(
-        { name: L(viewerUser, '💍 Ring', '💍 Ring'), value: ringOnlyText, inline: true },
-        { name: L(viewerUser, '📅 Marriage Date', '📅 Marriage Date'), value: marriageDateText, inline: true },
-        { name: L(viewerUser, '🏅 Badges', '🏅 Badges'), value: badgesText, inline: false }
-      );
+    .setColor(/^#[0-9a-f]{6}$/i.test(p.color || '') ? p.color : COLORS.purple)
+    .setAuthor({ name: `KEO • ${targetUser.username}`, iconURL: targetUser.displayAvatarURL() })
+    .setThumbnail(targetUser.displayAvatarURL({ size: 256 }))
+    .setFooter({ text: `KEO PROFILE • ${view.toUpperCase()} • Snapshot` });
+  const title = PROFILE_TABS.find(t => t.value === view);
+  embed.setTitle(`${title.emoji} ${targetUser.username} • ${title.label}`);
+  const field = (name, value, inline = true) => ({ name, value: String(value || '—').slice(0, 1024), inline });
+  const ring = resolveRingInfo(p, u, partnerName, viewer);
+  if (view === 'overview') {
+    const { level, exp, neededExp } = buildLevelInfo(u, p);
+    embed.setDescription(`${p.title ? `✦ **${p.title}**\n` : ''}${p.bio || tr('Bio မရှိသေးပါ။', 'No bio set yet.')}\n\n${ring.marriageText}`.slice(0, 4096));
+    embed.addFields(field('🏆 Level Rank', formatKtopRankDisplay(ktopRankNumber, viewer)), field('⭐ Level', `**${level}**`), field('💰 Coins', `**${fmt(u.balance)}**`), field('✨ XP Progress', `${bar(exp, neededExp)} **${Math.floor(Math.min(1, exp / neededExp) * 100)}%**\n\`${fmt(exp)} / ${fmt(neededExp)} XP\``, false));
+    if (p.bannerUrl && /^https?:\/\//i.test(p.bannerUrl)) { try { embed.setImage(p.bannerUrl); } catch (_) {} }
+  } else if (view === 'collection') {
+    const owned = ANIMALS.filter(a => Number(u.zoo?.[a.name]) > 0);
+    const unlocked = new Set([...(u.collectedAnimals || []), ...owned.map(a => a.id)]);
+    const count = ANIMALS.filter(a => unlocked.has(a.id)).length;
+    const total = owned.reduce((sum, a) => sum + Number(u.zoo[a.name]), 0);
+    embed.setColor(COLORS.animals).addFields(field('🐾 Animals', fmt(total)), field('🌿 Owned species', `${owned.length}/${ANIMALS.length}`), field('📖 Collection', `${count}/${ANIMALS.length}`), field('✨ Progress', `${bar(count, ANIMALS.length)} ${Math.round(count / ANIMALS.length * 100)}%`, false), field('🏅 Badges', (p.badges || []).join(' ') || tr('Badge မရှိသေးပါ။', 'No badges yet.'), false));
+  } else if (view === 'battle') {
+    const level = Math.max(1, Number(u.battleLevel) || 1), xp = Number(u.battleExp) || 0;
+    const team = (u.battleTeam || []).slice(0, 3).map(id => { const a = ANIMALS.find(a => a.id === id); return a ? `${a.emoji} **${a.id}**` : id; });
+    embed.setColor(COLORS.battle).addFields(field('⚔️ Battle Level', `**${level}**`), field('✨ Battle XP', `${fmt(xp)}/${fmt(level * 100)}`), field('Progress', bar(xp, level * 100), false), field('🛡️ Team', team.join(' • ') || tr('Team မရှိသေးပါ။', 'No team set yet.'), false));
   } else {
-    embed
-      .setTitle(titleText ? `${targetUser.username} • ${titleText}` : `${targetUser.username}`)
-      .setDescription(
-        `**${L(viewerUser, 'About Me', 'About Me')}**\n${bioText}\n\n${marriageText}`
-      )
-      .addFields(
-        {
-          name: L(viewerUser, '🏆 Rank', '🏆 Rank'),
-          value: rankDisplay,
-          inline: true,
-        },
-        {
-          name: L(viewerUser, '⭐ Level', '⭐ Level'),
-          value: `**Lv. ${level}**`,
-          inline: true,
-        },
-        {
-          name: L(viewerUser, '📅 Marriage Date', '📅 Marriage Date'),
-          value: marriageDateText,
-          inline: true,
-        },
-        {
-          name: L(viewerUser, '✨ XP Progress', '✨ XP Progress'),
-          value: `${bar}\n\`${exp.toLocaleString()} / ${neededExp.toLocaleString()} XP\``,
-          inline: false,
-        }
-      );
+    embed.setColor(COLORS.marriage).addFields(field('❤️ Relationship', ring.marriageText, false), field('💍 Ring', ring.ringOnlyText), field('📅 Marriage Date', ring.marriageDateText));
   }
-
   return embed;
-}
-
-function buildProfileComponents(targetUserId, viewerUser, activeView = 'overview') {
-  const rowButtons = new ActionRowBuilder().addComponents(
-    new ButtonBuilder()
-      .setCustomId(`kp_view_overview_${targetUserId}`)
-      .setLabel(L(viewerUser, 'Overview', 'Overview'))
-      .setStyle(activeView === 'overview' ? ButtonStyle.Primary : ButtonStyle.Secondary),
-    new ButtonBuilder()
-      .setCustomId(`kp_view_collection_${targetUserId}`)
-      .setLabel(L(viewerUser, 'Collection', 'Collection'))
-      .setStyle(activeView === 'collection' ? ButtonStyle.Primary : ButtonStyle.Secondary)
-  );
-
-  const rowMenu = new ActionRowBuilder().addComponents(
-    new StringSelectMenuBuilder()
-      .setCustomId(`kp_menu_${targetUserId}`)
-      .setPlaceholder(L(viewerUser, 'Profile Menu ရွေးချယ်ရန်...', 'Select Profile Section...'))
-      .addOptions(
-        {
-          label: 'Overview',
-          description: L(viewerUser, 'Bio, Ring/Partner, Rank နှင့် Level', 'Bio, Ring/Partner, Rank & Level'),
-          value: 'overview',
-          emoji: '🪪',
-        },
-        {
-          label: 'Collection',
-          description: L(viewerUser, 'Ring, Team နှင့် Badges', 'Ring, Team & Badges'),
-          value: 'collection',
-          emoji: '🎒',
-        }
-      )
-  );
-
-  return [rowButtons, rowMenu];
 }
 
 module.exports = [
@@ -311,81 +217,15 @@ module.exports = [
     names: ['p', 'profile', 'kprofile'],
     async execute(message, args, user) {
       const targetUser = message.mentions.users.first() || message.author;
-      const targetDbUser = await getUser(targetUser.id, targetUser.username);
+      const targetDbUser = targetUser.id === message.author.id ? user : await getUser(targetUser.id, targetUser.username);
       const profileDoc = await getOrCreateProfile(targetUser.id, targetUser.username);
-      const [partnerName, ktopRankNumber] = await Promise.all([
-        resolvePartnerName(targetDbUser, profileDoc, message.client),
-        resolveKtopRankNumber(targetDbUser),
-      ]);
-
-      let currentView = 'overview';
-
-      const msg = await message.reply({
-        embeds: [
-          buildProfileEmbed({
-            targetUser,
-            targetDbUser,
-            profileDoc,
-            partnerName,
-            ktopRankNumber,
-            viewerUser: user,
-            view: currentView,
-          }),
-        ],
-        components: buildProfileComponents(targetUser.id, user, currentView),
-      });
-
-      const collector = msg.createMessageComponentCollector({ idle: 60000 });
-
-      collector.on('collect', async (i) => {
-        try {
-          if (i.user.id !== message.author.id) {
-            return i.reply({
-              content: L(
-                user,
-                '❌ ဒီ Profile Menu ကို command ခေါ်သူသာ အသုံးပြုနိုင်ပါတယ်။',
-                '❌ Only the command sender can switch profile tabs.'
-              ),
-              flags: EPHEMERAL_FLAG,
-            });
-          }
-
-          if (i.isButton()) {
-            const parts = i.customId.split('_');
-            currentView = parts[2] || 'overview';
-          } else if (i.isStringSelectMenu()) {
-            currentView = i.values?.[0] || 'overview';
-          }
-
-          const freshDbUser = await getUser(targetUser.id, targetUser.username);
-          const freshProfile = await getOrCreateProfile(targetUser.id, targetUser.username);
-          const [freshPartnerName, freshRankNumber] = await Promise.all([
-            resolvePartnerName(freshDbUser, freshProfile, message.client),
-            resolveKtopRankNumber(freshDbUser),
-          ]);
-
-          await i.update({
-            embeds: [
-              buildProfileEmbed({
-                targetUser,
-                targetDbUser: freshDbUser,
-                profileDoc: freshProfile,
-                partnerName: freshPartnerName,
-                ktopRankNumber: freshRankNumber,
-                viewerUser: user,
-                view: currentView,
-              }),
-            ],
-            components: buildProfileComponents(targetUser.id, user, currentView),
-          });
-        } catch (err) {
-          console.error('Profile collector error:', err);
-        }
-      });
-
-      collector.on('end', async () => {
-        await msg.edit({ components: [] }).catch(() => {});
-      });
+      const [partnerName, ktopRankNumber] = await Promise.all([resolvePartnerName(targetDbUser, profileDoc, message.client), resolveKtopRankNumber(targetDbUser)]);
+      const render = view => ({ embeds: [buildProfileEmbed({ targetUser, targetDbUser, profileDoc, partnerName, ktopRankNumber, viewerUser: user, view })], components: [tabs('kp', PROFILE_TABS, view)] });
+      return openMenu(message, user, 'overview', render, i => {
+        if (!i.isButton() || !i.customId.startsWith('kp:')) return null;
+        const view = i.customId.slice(3);
+        return PROFILE_TABS.some(t => t.value === view) ? view : null;
+      }, { key: 'profile' });
     },
   },
   {

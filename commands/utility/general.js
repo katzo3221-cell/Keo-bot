@@ -1,3 +1,4 @@
+const { COLORS, select, openMenu } = require('../../utils/ui');
 const {
   EmbedBuilder,
   PermissionsBitField,
@@ -303,18 +304,16 @@ module.exports = [
               user,
 
               '`Klang [mm/en]`, ' +
-              '`Kprofile [@user]` (`Klvl`), ' +
-              '`Kcd`, `Kquest` (`Kquest claim`), ' +
-              '`Kavatar [@user]`, ' +
+              '`Kprofile [@user]`, ' +
+              '`Kquest` (`Kquest claim`), ' +
               '`Krepeat [အကြိမ်ရေ] <စာသား>`, ' +
-              '`Khelp`, `Kcommand`, `Kcommands`, `Kcmd`',
+              '`Khelp`, `Kcommand`, `Kcommands`, `Kcmd`, `Kbotstats`',
 
               '`Klang [mm/en]`, ' +
-              '`Kprofile [@user]` (`Klvl`), ' +
-              '`Kcd`, `Kquest` (`Kquest claim`), ' +
-              '`Kavatar [@user]`, ' +
+              '`Kprofile [@user]`, ' +
+              '`Kquest` (`Kquest claim`), ' +
               '`Krepeat [count] <text>`, ' +
-              '`Khelp`, `Kcommand`, `Kcommands`, `Kcmd`'
+              '`Khelp`, `Kcommand`, `Kcommands`, `Kcmd`, `Kbotstats`'
             ),
           }
         )
@@ -327,9 +326,34 @@ module.exports = [
           ),
         });
 
-      return message.reply({
-        embeds: [helpEmbed],
-      });
+      const groups = [
+        { value: 'home', label: 'Home', emoji: '🏠' },
+        { value: 'economy', label: 'Economy', emoji: '💰', indexes: [0], color: COLORS.economy },
+        { value: 'animals', label: 'Animals', emoji: '🐾', indexes: [1], color: COLORS.animals },
+        { value: 'gambling', label: 'Gambling', emoji: '🎲', indexes: [2, 3], color: COLORS.gambling },
+        { value: 'battle', label: 'Battle', emoji: '⚔️', indexes: [4], color: COLORS.battle },
+        { value: 'social', label: 'Social & Marriage', emoji: '💗', indexes: [5, 6], color: COLORS.marriage },
+        { value: 'utility', label: 'Utility & Profile', emoji: '⚙️', indexes: [7], color: COLORS.purple },
+      ];
+      const fields = helpEmbed.toJSON().fields;
+      const menuOptions = groups.map(({ value, label, emoji }) => ({ value, label, emoji }));
+      const aliases = { arcade: 'gambling', games: 'gambling', zoo: 'animals', profile: 'utility', marriage: 'social' };
+      const arg = args[0]?.toLowerCase();
+      const requested = aliases[arg] || arg;
+      const initial = groups.some(g => g.value === requested) ? requested : 'home';
+      const render = view => {
+        const group = groups.find(g => g.value === view);
+        const embed = new EmbedBuilder().setColor(group.color || COLORS.purple).setTitle(`✦ KEO HELP • ${group.label.toUpperCase()}`).setFooter({ text: 'KEO • Prefix K • MM / EN • Virtual Coins Only' });
+        if (view === 'home') {
+          embed.setDescription(L(user, 'ကြိုဆိုပါတယ်! Category ရွေးပြီး Command များကြည့်ပါ။', 'Welcome! Choose a category to explore commands.'));
+          embed.addFields(groups.slice(1).map(g => ({ name: `${g.emoji} ${g.label}`, value: `\`Khelp ${g.value}\``, inline: true })));
+        } else {
+          embed.addFields(group.indexes.map(i => fields[i]));
+          if (view === 'utility') embed.addFields({ name: 'Profile', value: '`Kp [@user]` • `Ksetbio <text>` • `Ksettitle <text>`' });
+        }
+        return { embeds: [embed], components: [select('keo_help', menuOptions, view, 'Select a category')] };
+      };
+      return openMenu(message, user, initial, render, i => i.isStringSelectMenu() && i.customId === 'keo_help' && groups.some(g => g.value === i.values[0]) ? i.values[0] : null, { key: 'help' });
     },
   },
 ];
