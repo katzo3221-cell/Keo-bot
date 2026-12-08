@@ -299,17 +299,9 @@ const roulette = {
 // Avoid floating point settlement errors
 
 const mult10 = [
-  100,
-  30,
-  10,
-  8,
-  5,
-  8,
-  10,
-  30,
-  100,
+  80, 25, 12, 8, 5,
+  8, 12, 25, 80,
 ];
-
 const multLabel = m =>
   `${m / 10}x`;
 
