@@ -428,12 +428,21 @@ async function collectRound(
             collector
           );
 
-        if (
-          reason &&
-          !collector.ended
-        ) {
-          collector.stop(reason);
-        }
+        const validReasons = [
+  'accepted',
+  'rejected',
+  'stand',
+  'bust',
+  'finished',
+];
+
+if (
+  typeof reason === 'string' &&
+  validReasons.includes(reason) &&
+  !collector.ended
+) {
+  collector.stop(reason);
+}
 
       })
       .catch(err => {
