@@ -44,7 +44,7 @@ const cooldowns = new Map();
 const DURING_GAME = new Set([
   'cash',
   'bal',
-  'help',
+  'help', 'command', 'commands', 'cmd',
   'botstats',
   'stats',
 ]);
@@ -58,7 +58,7 @@ const FAST_COMMANDS = new Set([
   'limits', 'quest', 'quests', 'q',
   'col', 'collection',
   'shop', 'top', 'lb',
-  'help', 'avater', 'avatar',
+  'help', 'command', 'commands', 'cmd', 'avater', 'avatar',
   'av', 'pfp', 'team', 'select',
   'botstats', 'stats',
   'lang', 'language',
