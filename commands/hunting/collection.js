@@ -1,3 +1,4 @@
+const { COLORS, select, openMenu } = require('../../utils/ui');
 const { EmbedBuilder } = require('discord.js');
 const { getUser } = require('../../models/User');
 const ANIMALS = require('../../data/animals');
@@ -82,22 +83,14 @@ module.exports = [
       const collectedSet = new Set(targetUser.collectedAnimals || []);
       const rankArgs = args.filter((a) => !a.startsWith('<@'));
 
-      // သတ်မှတ်ထားသော Rank တစ်ခုချင်းစီ အသေးစိတ်ကြည့်ခြင်း (ဥပမာ - Kcol divine)
-      if (rankArgs.length > 0) {
+      let initial = 'overview';
+      if (rankArgs.length) {
         const normalized = rankArgs.join('').toLowerCase().replace(/[\s._-]+/g, '');
-        const matchedRankName = COL_RANK_ALIASES[normalized];
-        const rankInfo = RANKS.find((r) => r.name === matchedRankName);
-
-        if (!rankInfo) {
-          return message.reply(
-            L(
-              user,
-              '❌ Rank နာမည် မမှန်ပါ! (ဥပမာ - `Kcol common`, `Kcol super rare`, `Kcol divine`, `Kcol celestial`)',
-              '❌ Invalid rank name! (e.g. `Kcol common`, `Kcol super rare`, `Kcol divine`, `Kcol celestial`)'
-            )
-          );
-        }
-
+        initial = COL_RANK_ALIASES[normalized];
+        if (!initial) return message.reply(L(user, '❌ Rank မမှန်ပါ။ `Kcol common`', '❌ Invalid rank. Try `Kcol common`.'));
+      }
+      const menuOptions = [{ label: 'Overview', value: 'overview', emoji: '📖' }, ...RANKS.map(r => ({ label: r.name, value: r.name }))];
+      function buildRank(rankInfo) {
         const rankTag = `(${rankInfo.name})`;
         const rankAnimals = ANIMALS.filter((a) => a.name.endsWith(rankTag));
         const unlockedInRank = rankAnimals.filter((a) => collectedSet.has(a.id)).length;
@@ -112,7 +105,7 @@ module.exports = [
         });
 
         const embed = new EmbedBuilder()
-          .setColor('#9B59B6')
+          .setColor(COLORS.purple)
           .setTitle(
             `${rankInfo.emoji} ${targetDiscord.username}'s ${rankInfo.name} Collection (${unlockedInRank}/${rankAnimals.length})`
           )
@@ -127,9 +120,9 @@ module.exports = [
             ),
           });
 
-        return message.reply({ embeds: [embed] });
+        return embed.setColor(COLORS.animals).setThumbnail(targetDiscord.displayAvatarURL({ size: 128 }));
       }
-
+      function buildOverview() {
       // Rank ၁၀ ဆင့်လုံး အကျဉ်းချုပ် Overview ပြသခြင်း
       const totalSpecies = ANIMALS.length;
       const totalCollected = collectedSet.size;
@@ -146,7 +139,7 @@ module.exports = [
       });
 
       const embed = new EmbedBuilder()
-        .setColor(totalCollected >= totalSpecies ? '#FFD700' : '#9B59B6')
+        .setColor(totalCollected >= totalSpecies ? '#FFD700' : COLORS.purple)
         .setTitle(
           L(
             user,
@@ -163,7 +156,10 @@ module.exports = [
           ),
         });
 
-      return message.reply({ embeds: [embed] });
+        return embed.setThumbnail(targetDiscord.displayAvatarURL({ size: 128 }));
+      }
+      const render = view => ({ embeds: [view === 'overview' ? buildOverview() : buildRank(RANKS.find(r => r.name === view))], components: [select('keo_collection', menuOptions, view, 'Choose a rarity')] });
+      return openMenu(message, user, initial, render, i => i.isStringSelectMenu() && i.customId === 'keo_collection' && menuOptions.some(o => o.value === i.values[0]) ? i.values[0] : null, { key: 'collection' });
     },
   },
 ];

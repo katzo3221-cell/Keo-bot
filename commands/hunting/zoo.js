@@ -1,3 +1,4 @@
+const { COLORS, openMenu } = require('../../utils/ui');
 const {
   EmbedBuilder,
   ActionRowBuilder,
@@ -132,7 +133,7 @@ module.exports = [
           rankTotals[rankCode] = rankSum;
         }
 
-        const ranksOrder = showIds ? [...RANKS].reverse() : RANKS;
+        const ranksOrder = [...RANKS].reverse();
 
         for (const rankInfo of ranksOrder) {
           const rankTag = `(${rankInfo.name})`;
@@ -152,7 +153,7 @@ module.exports = [
               })
               .join(' ');
 
-            rankLines.push(`\`${tagPad}\` ${listText}`);
+            rankLines.push(`${rankInfo.emoji} **${rankInfo.name}** • \`${rankTotals[rankCode]}\`\n${listText}`);
           }
         }
 
@@ -168,7 +169,7 @@ module.exports = [
           `\n\n**Zoo Value:** \`${totalValue.toLocaleString()} coins\` \`(${totalAnimals.toLocaleString()})\`\n` +
           `\`\`\`\n${summaryText}\n\`\`\``;
 
-        const maxBodyLen = 3800 - footerStats.length;
+        const maxBodyLen = 3300 - footerStats.length;
         const pages = [];
         let currentLines = [];
         let currentLen = 0;
@@ -194,8 +195,10 @@ module.exports = [
         const pageNote = totalPages > 1 ? ` • ${page + 1}/${totalPages}` : '';
 
         const embed = new EmbedBuilder()
-          .setColor(showIds ? '#3498DB' : '#2B2D31')
-          .setTitle(`🌿 ${message.author.username}'s zoo!${showIds ? ' (IDs)' : ''}${pageNote}`)
+          .setColor(COLORS.animals)
+          .setTitle(`🌿 ${message.author.username} • Zoo${showIds ? ' (IDs)' : ''}${pageNote}`)
+          .setThumbnail(message.author.displayAvatarURL({ size: 128 }))
+          .addFields({ name: 'Animals', value: totalAnimals.toLocaleString(), inline: true }, { name: 'Species', value: `${ANIMALS.filter(a => Number(zooData[a.name]) > 0).length}/${ANIMALS.length}`, inline: true }, { name: 'Zoo value', value: `${totalValue.toLocaleString()} coins`, inline: true })
           .setDescription(`${pages[page]}${footerStats}`)
           .setFooter({
             text: showIds
@@ -233,49 +236,20 @@ module.exports = [
         return { embed, row };
       };
 
-      const initial = buildZooView();
-      const zooMsg = await message.reply({
-        embeds: [initial.embed],
-        components: [initial.row],
-      });
-
-      const collector = zooMsg.createMessageComponentCollector({ time: 60000 });
-
-      collector.on('collect', async (i) => {
-        try {
-          if (i.user.id !== message.author.id) {
-            return i.reply({
-              content: L(
-                i.user.id,
-                '❌ ဒါက သင့်ရဲ့ တိရစ္ဆာန်ရုံ မဟုတ်ပါဘူး!',
-                '❌ This is not your zoo!'
-              ),
-              flags: EPHEMERAL_FLAG,
-            });
-          }
-
-          if (i.customId === 'zoo_toggle_id') {
-            showIds = !showIds;
-            page = 0;
-          } else if (i.customId === 'zoo_prev') {
-            page -= 1;
-          } else if (i.customId === 'zoo_next') {
-            page += 1;
-          }
-
-          const updated = buildZooView();
-          await i.update({
-            embeds: [updated.embed],
-            components: [updated.row],
-          });
-        } catch (err) {
-          console.error('Zoo Collect Error:', err);
-        }
-      });
-
-      collector.on('end', async () => {
-        await zooMsg.edit({ components: [] }).catch(() => {});
-      });
+      const render = state => {
+        showIds = state.showIds;
+        page = state.page;
+        const { embed, row } = buildZooView();
+        state.page = page;
+        return { embeds: [embed], components: [row] };
+      };
+      return openMenu(message, user, { showIds, page }, render, (i, state) => {
+        if (!i.isButton()) return null;
+        if (i.customId === 'zoo_toggle_id') return { showIds: !state.showIds, page: 0 };
+        if (i.customId === 'zoo_prev') return { ...state, page: state.page - 1 };
+        if (i.customId === 'zoo_next') return { ...state, page: state.page + 1 };
+        return null;
+      }, { key: 'zoo' });
     },
   },
 
