@@ -389,9 +389,8 @@ const plinko = {
   usage: '`kplinko 100`',
 
   rules:
-    '8 rows • Returns: 10x / 3x / 1x / 0.8x / 0.5x (mirrored)',
-
-  parse(raw) {
+  '8 rows • Returns: 8x / 2.5x / 1.2x / 0.8x / 0.5x (mirrored)',
+   parse(raw) {
 
     return raw === undefined
       ? 'drop'
