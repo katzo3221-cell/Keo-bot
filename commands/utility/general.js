@@ -1,14 +1,25 @@
-const { EmbedBuilder, PermissionsBitField } = require('discord.js');
+const {
+  EmbedBuilder,
+  PermissionsBitField,
+} = require('discord.js');
+
 const { isOwner } = require('../../utils/helpers');
 const { L } = require('../../utils/i18n');
 
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
+const sleep = ms =>
+  new Promise(resolve => setTimeout(resolve, ms));
 
 module.exports = [
-  // ၁။ စကားပြန်ပြောခိုင်းခြင်း (Krepeat / Krep / Ksay)
+
+  // ==========================================
+  // REPEAT COMMAND
+  // ==========================================
+
   {
     names: ['repeat', 'rep', 'say'],
+
     async execute(message, args, user) {
+
       if (args.length === 0) {
         return message.reply(
           L(
@@ -21,7 +32,11 @@ module.exports = [
 
       const isAdminOrOwner =
         isOwner(message.author.id) ||
-        Boolean(message.member?.permissions?.has(PermissionsBitField.Flags.ManageMessages));
+        Boolean(
+          message.member?.permissions?.has(
+            PermissionsBitField.Flags.ManageMessages
+          )
+        );
 
       const maxRepeat = isAdminOrOwner ? 10 : 3;
       const maxLength = isAdminOrOwner ? 2000 : 300;
@@ -30,18 +45,26 @@ module.exports = [
       let text = '';
 
       if (/^\d+$/.test(args[0])) {
-        count = Math.min(Math.max(parseInt(args[0], 10), 1), maxRepeat);
+
+        count = Math.min(
+          Math.max(parseInt(args[0], 10), 1),
+          maxRepeat
+        );
+
         text = args.slice(1).join(' ');
+
       } else {
+
         text = args.join(' ');
       }
 
       if (!text.trim()) {
+
         return message.reply(
           L(
             user,
-            '❌ အကြိမ်ရေ နောက်မှာ ပြောခိုင်းမယ့် စာသားပါ ထည့်ပေးပါ! (ဥပမာ - `Krepeat 3 မင်္ဂလာပါ`)',
-            '❌ Please include text after the repeat count! (e.g. `Krepeat 3 Hello`)'
+            '❌ အကြိမ်ရေ နောက်မှာ စာသားထည့်ပေးပါ!',
+            '❌ Please include text after the repeat count!'
           )
         );
       }
@@ -53,10 +76,12 @@ module.exports = [
       }
 
       for (let i = 0; i < count; i++) {
+
         await message.channel.send({
           content: cleanText,
           allowedMentions: { parse: [] },
         });
+
         if (i < count - 1) {
           await sleep(700);
         }
@@ -64,12 +89,24 @@ module.exports = [
     },
   },
 
-  // ၂။ Command စာရင်းကြည့်ရန် (Khelp)
+  // ==========================================
+  // HELP & COMMAND GUIDE
+  // ==========================================
+
   {
-    names: ['help'],
+    names: [
+      'help',
+      'command',
+      'commands',
+      'cmd',
+    ],
+
     async execute(message, args, user) {
+
       const helpEmbed = new EmbedBuilder()
+
         .setColor('#5865F2')
+
         .setTitle(
           L(
             user,
@@ -77,53 +114,222 @@ module.exports = [
             '📜 Keo Bot Command Guide'
           )
         )
+
         .addFields(
+
+          // ==================================
+          // ECONOMY
+          // ==================================
+
           {
-            name: L(user, '💰 Economy (စီးပွားရေး)', '💰 Economy'),
-            value: '`Kcash`, `Kdaily`, `Kwork`, `Kshop`, `Kbuy <ID>`, `Kuse <ID>`, `Kinv`, `Kgive @user <amount>`, `Ktop [cash/lvl/battle/zoo/col]`',
+            name: L(
+              user,
+              '💰 Economy (စီးပွားရေး)',
+              '💰 Economy'
+            ),
+
+            value:
+              '`Kcash`, `Kdaily`, `Kwork`, ' +
+              '`Kshop`, `Kbuy <ID>`, `Kuse <ID>`, ' +
+              '`Kinv`, `Kgive @user <amount>`, ' +
+              '`Ktop [cash/lvl/battle/zoo/col]`',
           },
+
+          // ==================================
+          // HUNTING & COLLECTION
+          // ==================================
+
           {
             name: '🏹 Hunting, Zoo & Collection',
+
             value: L(
               user,
-              '`Khunt` (`Kh`), `Kzoo` (`Kz`), `Kzoo id` (`Kzooid`), `Kcol [@user] [rank]`, `Ksell <id> [အရေအတွက်/all]`, `Ksell <rank>`, `Ksell all`, `Kopen 000 [အရေအတွက်/all]`',
-              '`Khunt` (`Kh`), `Kzoo` (`Kz`), `Kzoo id` (`Kzooid`), `Kcol [@user] [rank]`, `Ksell <id> [qty/all]`, `Ksell <rank>`, `Ksell all`, `Kopen 000 [qty/all]`'
+              '`Khunt` (`Kh`), `Kzoo` (`Kz`), ' +
+              '`Kzoo id` (`Kzooid`), ' +
+              '`Kcol [@user] [rank]`, ' +
+              '`Ksell <id> [အရေအတွက်/all]`, ' +
+              '`Ksell <rank>`, `Ksell all`, ' +
+              '`Kopen 000 [အရေအတွက်/all]`',
+
+              '`Khunt` (`Kh`), `Kzoo` (`Kz`), ' +
+              '`Kzoo id` (`Kzooid`), ' +
+              '`Kcol [@user] [rank]`, ' +
+              '`Ksell <id> [qty/all]`, ' +
+              '`Ksell <rank>`, `Ksell all`, ' +
+              '`Kopen 000 [qty/all]`'
             ),
           },
+
+          // ==================================
+          // GAMBLING GAMES
+          // ==================================
+
           {
-            name: '🎲 Gambling & PvP (Max Bet: 250,000 coins)',
+            name:
+              '🎲 Gambling & PvP (Max Bet: 250,000 coins)',
+
             value: L(
               user,
-              '`Kcf <amount/all> [h/t]`, `Ks <amount/all>`, `Kd <amount/all> <s/b/t>`, `Kbj [@user] <amount/all>`, `Kskm [@user] <amount/all>`, `Kgin <amount/all> [အကောင်]`, `Kmine <amount/all> [ဗုံး 1-6]` (3×3), `Kmines <amount/all> [ဗုံး 1-11]` (4×4), `Krps @user <amount/all>`',
-              '`Kcf <amount/all> [h/t]`, `Ks <amount/all>`, `Kd <amount/all> <s/b/t>`, `Kbj [@user] <amount/all>`, `Kskm [@user] <amount/all>`, `Kgin <amount/all> [animal]`, `Kmine <amount/all> [bombs 1-6]` (3×3), `Kmines <amount/all> [bombs 1-11]` (4×4), `Krps @user <amount/all>`'
+
+              '🪙 Coinflip — `Kcf <amount/all> [h/t]`\n' +
+              '🎰 Slots — `Ks <amount/all>`\n' +
+              '🎲 Dice — `Kd <amount/all> <s/b/t>`\n' +
+              '🃏 Blackjack — `Kbj [@user] <amount/all>`\n' +
+              '🎴 ရှမ်းကိုးမီး — `Kskm [@user] <amount/all>`\n' +
+              '🐾 Gin — `Kgin <amount/all> [အကောင်]`\n' +
+              '💣 Mines 3×3 — `Kmine <amount/all> [ဗုံး 1-6]`\n' +
+              '💣 Mines 4×4 — `Kmines <amount/all> [ဗုံး 1-11]`\n' +
+              '✊ RPS — `Krps @user <amount/all>`',
+
+              '🪙 Coinflip — `Kcf <amount/all> [h/t]`\n' +
+              '🎰 Slots — `Ks <amount/all>`\n' +
+              '🎲 Dice — `Kd <amount/all> <s/b/t>`\n' +
+              '🃏 Blackjack — `Kbj [@user] <amount/all>`\n' +
+              '🎴 Shan Koe Mee — `Kskm [@user] <amount/all>`\n' +
+              '🐾 Gin — `Kgin <amount/all> [animal]`\n' +
+              '💣 Mines 3×3 — `Kmine <amount/all> [bombs 1-6]`\n' +
+              '💣 Mines 4×4 — `Kmines <amount/all> [bombs 1-11]`\n' +
+              '✊ RPS — `Krps @user <amount/all>`'
             ),
           },
+
+          // ==================================
+          // NEW ARCADE GAMES
+          // ==================================
+
           {
-            name: L(user, '⚔️ Battle (တိုက်ခိုက်ခြင်း)', '⚔️ Battle'),
-            value: '`Kbattle` (`Kb`), `Kbattle @user`, `Kteam <id1> [id2] [id3]`, `Kteam clear`',
-          },
-          {
-            name: L(user, '🤗 Actions (လှုပ်ရှားမှု ၂၂ မျိုး)', '🤗 Actions (22 Social Actions)'),
-            value: '`Kcuddle`, `Khug`, `Kkiss`, `Klick`, `Knom`, `Kpat`, `Kpoke`, `Kslap`, `Kstare`, `Khighfive`, `Kbite`, `Kgreet`, `Kpunch`, `Khandholding`, `Ktickle`, `Kkill`, `Khold`, `Kpats`, `Kwave`, `Kboop`, `Ksnuggle`, `Kbully` (`@user`)',
-          },
-          {
-            name: L(user, '💍 Marriage (လက်ထပ်စနစ်)', '💍 Marriage'),
-            value: '`Kbuy <041-045>`, `Kmarry @user <041-045>`, `Kdivorce`, `Kprofile [@user]`',
-          },
-          {
-            name: L(user, '🛠️ Utility, Quest & Language', '🛠️ Utility, Quest & Language'),
+            name: L(
+              user,
+              '🎮 Arcade ဂိမ်းအသစ်များ',
+              '🎮 New Arcade Games'
+            ),
+
             value: L(
               user,
-              '`Klang [mm/en]`, `Kprofile [@user]` (`Klvl`), `Kcd`, `Kquest` (`Kquest claim`), `Kavatar` (`[@user]`), `Krepeat [အကြိမ်ရေ] <စာသား>`, `Khelp`',
-              '`Klang [mm/en]`, `Kprofile [@user]` (`Klvl`), `Kcd`, `Kquest` (`Kquest claim`), `Kavatar` (`[@user]`), `Krepeat [count] <text>`, `Khelp`'
+
+              '🐉 **Dragon Tiger**\n' +
+              '`Kdt <amount/all> <d/t/tie>`\n' +
+              'Dragon၊ Tiger သို့မဟုတ် Tie ရွေးပါ။\n\n' +
+
+              '🎡 **Roulette**\n' +
+              '`Kroulette <amount/all> <choice>`\n' +
+              'ရွေးချယ်မှု: `red`, `black`, `odd`, `even`, ' +
+              '`low`, `high`, `0-36`\n\n' +
+
+              '🔵 **Plinko**\n' +
+              '`Kplinko <amount/all>`\n' +
+              'ဘောလုံးကျရောက်သည့် အကွက်အလိုက် ရလဒ်ထွက်ပါမည်။',
+
+              '🐉 **Dragon Tiger**\n' +
+              '`Kdt <amount/all> <d/t/tie>`\n' +
+              'Choose Dragon, Tiger or Tie.\n\n' +
+
+              '🎡 **Roulette**\n' +
+              '`Kroulette <amount/all> <choice>`\n' +
+              'Choices: `red`, `black`, `odd`, `even`, ' +
+              '`low`, `high`, `0-36`\n\n' +
+
+              '🔵 **Plinko**\n' +
+              '`Kplinko <amount/all>`\n' +
+              'Drop the ball into a multiplier slot.'
+            ),
+          },
+
+          // ==================================
+          // BATTLE
+          // ==================================
+
+          {
+            name: L(
+              user,
+              '⚔️ Battle (တိုက်ခိုက်ခြင်း)',
+              '⚔️ Battle'
+            ),
+
+            value:
+              '`Kbattle` (`Kb`), ' +
+              '`Kbattle @user`, ' +
+              '`Kteam <id1> [id2] [id3]`, ' +
+              '`Kteam clear`',
+          },
+
+          // ==================================
+          // SOCIAL ACTIONS
+          // ==================================
+
+          {
+            name: L(
+              user,
+              '🤗 Actions (လှုပ်ရှားမှု ၂၂ မျိုး)',
+              '🤗 Actions (22 Social Actions)'
+            ),
+
+            value:
+              '`Kcuddle`, `Khug`, `Kkiss`, ' +
+              '`Klick`, `Knom`, `Kpat`, ' +
+              '`Kpoke`, `Kslap`, `Kstare`, ' +
+              '`Khighfive`, `Kbite`, `Kgreet`, ' +
+              '`Kpunch`, `Khandholding`, `Ktickle`, ' +
+              '`Kkill`, `Khold`, `Kpats`, ' +
+              '`Kwave`, `Kboop`, `Ksnuggle`, ' +
+              '`Kbully` (`@user`)',
+          },
+
+          // ==================================
+          // MARRIAGE
+          // ==================================
+
+          {
+            name: L(
+              user,
+              '💍 Marriage (လက်ထပ်စနစ်)',
+              '💍 Marriage'
+            ),
+
+            value:
+              '`Kbuy <041-045>`, ' +
+              '`Kmarry @user <041-045>`, ' +
+              '`Kdivorce`, `Kprofile [@user]`',
+          },
+
+          // ==================================
+          // UTILITY & QUEST
+          // ==================================
+
+          {
+            name: '🛠️ Utility, Quest & Language',
+
+            value: L(
+              user,
+
+              '`Klang [mm/en]`, ' +
+              '`Kprofile [@user]` (`Klvl`), ' +
+              '`Kcd`, `Kquest` (`Kquest claim`), ' +
+              '`Kavatar [@user]`, ' +
+              '`Krepeat [အကြိမ်ရေ] <စာသား>`, ' +
+              '`Khelp`, `Kcommand`, `Kcommands`, `Kcmd`',
+
+              '`Klang [mm/en]`, ' +
+              '`Kprofile [@user]` (`Klvl`), ' +
+              '`Kcd`, `Kquest` (`Kquest claim`), ' +
+              '`Kavatar [@user]`, ' +
+              '`Krepeat [count] <text>`, ' +
+              '`Khelp`, `Kcommand`, `Kcommands`, `Kcmd`'
             ),
           }
         )
+
         .setFooter({
-          text: L(user, 'ပျော်ရွှင်စွာ ကစားနိုင်ပါစေ!', 'Have fun playing Keo Bot!'),
+          text: L(
+            user,
+            'Keo Bot • Virtual Coins Only • ပျော်ရွှင်စွာ ကစားနိုင်ပါစေ!',
+            'Keo Bot • Virtual Coins Only • Have fun playing!'
+          ),
         });
 
-      return message.reply({ embeds: [helpEmbed] });
+      return message.reply({
+        embeds: [helpEmbed],
+      });
     },
   },
 ];
