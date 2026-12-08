@@ -1,3 +1,4 @@
+const { COLORS } = require('../../utils/ui');
 const {
   EmbedBuilder,
   ActionRowBuilder,
@@ -111,17 +112,13 @@ module.exports = [
       const boxes =
         (user.boxes || 0).toLocaleString();
 
-      return message.reply(
-        L(
-          user,
-
-          `💰 | **${message.author.username}**, သင့်လက်ကျန်ငွေမှာ **${bal} coins** ဖြစ်ပါတယ်!\n` +
-          `\`${CRATE_CODE}\` ${CRATE_EMOJI} | **×${boxes}**`,
-
-          `💰 | **${message.author.username}**, you currently have **${bal} coins**!\n` +
-          `\`${CRATE_CODE}\` ${CRATE_EMOJI} | **×${boxes}**`
-        )
-      );
+      return message.reply({ embeds: [new EmbedBuilder()
+        .setColor(COLORS.economy)
+        .setAuthor({ name: 'KEO WALLET', iconURL: message.author.displayAvatarURL() })
+        .setTitle(`${message.author.username} • Wallet`)
+        .setDescription(`💰 **${bal}** coins`)
+        .addFields({ name: '🎁 Crates', value: `\`${CRATE_CODE}\` ${CRATE_EMOJI} × **${boxes}**`, inline: true }, { name: '⭐ Level', value: `**${user.level || 1}**`, inline: true })
+        .setFooter({ text: 'Kdaily • Kwork • Virtual coins only' })] });
     },
   },
 

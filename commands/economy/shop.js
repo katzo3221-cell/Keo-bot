@@ -1,3 +1,5 @@
+const { EmbedBuilder } = require('discord.js');
+const { COLORS } = require('../../utils/ui');
 const {
   CRATE_CODE,
   CRATE_EMOJI,
@@ -54,12 +56,17 @@ module.exports = [
         '*(Buy: `Kbuy <ID>` | Marry: `Kmarry @user <ID>`)*'
       );
 
-      const shopText =
-        `**====== 🏪 Keo Shop ======**\n` +
-        `${sections.join('\n\n')}\n` +
-        footerHint;
-
-      return message.reply(shopText);
+      const embed = new EmbedBuilder().setColor(COLORS.economy).setTitle('✦ KEO MARKET').setDescription(`💰 **${(user.balance || 0).toLocaleString()} coins**\n${footerHint}`).setFooter({ text: 'KEO SHOP • Item ID • Uses • Price' });
+      for (const section of sections) {
+        const [name, ...rows] = section.split('\n');
+        let chunk = '';
+        for (const row of rows) {
+          if (chunk.length + row.length + 1 > 1024) { embed.addFields({ name, value: chunk }); chunk = ''; }
+          chunk += (chunk ? '\n' : '') + row;
+        }
+        if (chunk) embed.addFields({ name, value: chunk });
+      }
+      return message.reply({ embeds: [embed] });
     },
   },
 

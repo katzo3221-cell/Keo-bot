@@ -1,3 +1,4 @@
+const { COLORS, tabs, openMenu } = require('../../utils/ui');
 const { EmbedBuilder } = require('discord.js');
 const { User } = require('../../models/User');
 const ANIMALS = require('../../data/animals');
@@ -6,17 +7,27 @@ const ANIMAL_PRICE_MAP = new Map(ANIMALS.map((a) => [a.name, a.price]));
 const VALID_ANIMAL_IDS = new Set(ANIMALS.map((a) => a.id));
 const ANIMAL_NAME_TO_ID = new Map(ANIMALS.map((a) => [a.name, a.id]));
 
-module.exports = [
-  // ထိပ်တန်းစာရင်း Top 10 (Ktop [cash / lvl / battle / zoo / col])
-  {
-    names: ['top', 'lb'],
-    async execute(message, args) {
-      const category = (args[0] || 'cash').toLowerCase();
+const TOP_TABS = [
+  { value: 'cash', label: 'Cash', emoji: '💰' },
+  { value: 'lvl', label: 'Level', emoji: '⭐' },
+  { value: 'battle', label: 'Battle', emoji: '⚔️' },
+  { value: 'zoo', label: 'Zoo', emoji: '🐾' },
+  { value: 'col', label: 'Collection', emoji: '📖' },
+];
+function normalizeCategory(raw) {
+  const c = String(raw || 'cash').toLowerCase();
+  if (['lvl', 'level', 'profile', 'exp'].includes(c)) return 'lvl';
+  if (['battle', 'b', 'blvl', 'pvp'].includes(c)) return 'battle';
+  if (['zoo', 'z', 'animal', 'animals'].includes(c)) return 'zoo';
+  if (['col', 'collection', 'dex'].includes(c)) return 'col';
+  return 'cash';
+}
+async function loadLeaderboard(category) {
       const medals = ['🥇', '🥈', '🥉', '4️⃣', '5️⃣', '6️⃣', '7️⃣', '8️⃣', '9️⃣', '🔟'];
       const activeFilter = { isBanned: { $ne: true }, isHiddenTop: { $ne: true } };
 
       let title = '';
-      let color = '#FF4500';
+      let color = COLORS.economy;
       let lines = [];
 
       if (['lvl', 'level', 'profile', 'exp'].includes(category)) {
@@ -25,7 +36,7 @@ module.exports = [
           .limit(10)
           .lean();
         title = '🏅 Profile Level အမြင့်ဆုံး ကစားသမားများ (Top 10)';
-        color = '#3498DB';
+        color = COLORS.purple;
         lines = sorted.map(
           (u, idx) => `${medals[idx]} **${u.username}** — 🏅 **Lv.${u.level || 1}** (${(u.exp || 0).toLocaleString()} EXP)`
         );
@@ -35,7 +46,7 @@ module.exports = [
           .limit(10)
           .lean();
         title = '⚔️ Battle Level အမြင့်ဆုံး ကစားသမားများ (Top 10)';
-        color = '#E67E22';
+        color = COLORS.battle;
         lines = sorted.map(
           (u, idx) => `${medals[idx]} **${u.username}** — ⚔️ **Battle Lv.${u.battleLevel || 1}** (${(u.battleExp || 0).toLocaleString()} EXP)`
         );
@@ -75,7 +86,7 @@ module.exports = [
         }
 
         title = '🐾 တိရစ္ဆာန်ရုံ တန်ဖိုးအမြင့်ဆုံး ကစားသမားများ (Top 10)';
-        color = '#2ECC71';
+        color = COLORS.animals;
         lines = scored.map(
           (u, idx) => `${medals[idx]} **${u.username}** — 💵 **${u.totalValue.toLocaleString()} coins** (${u.totalCount.toLocaleString()} ကောင်)`
         );
@@ -114,7 +125,7 @@ module.exports = [
         }
 
         title = '📖 တိရစ္ဆာန် Collection အစုံဆုံး ကစားသမားများ (Top 10)';
-        color = '#9B59B6';
+        color = COLORS.animals;
         lines = scored.map(
           (u, idx) => `${medals[idx]} **${u.username}** — 📖 **${u.count} / ${ANIMALS.length}** (${u.percent}%)`
         );
@@ -124,24 +135,30 @@ module.exports = [
           .limit(10)
           .lean();
         title = '🏆 အချမ်းသာဆုံး ကစားသမားများ (Top 10)';
-        color = '#FF4500';
+        color = COLORS.economy;
         lines = sorted.map(
           (u, idx) => `${medals[idx]} **${u.username}** (Lv.${u.level || 1}) — 💰 **${(u.balance || 0).toLocaleString()} coins**`
         );
       }
 
-      if (lines.length === 0) {
-        return message.reply('စာရင်း မရှိသေးပါ။');
-      }
-
-      const topEmbed = new EmbedBuilder()
-        .setColor(color)
-        .setTitle(title)
-        .setDescription(lines.join('\n'))
-        .setFooter({ text: 'အခြားစာရင်းများ: Ktop cash | Ktop lvl | Ktop battle | Ktop zoo | Ktop col' })
-        .setTimestamp();
-
-      return message.reply({ embeds: [topEmbed] });
-    },
+      const embed = new EmbedBuilder().setColor(color).setTitle(title).setFooter({ text: 'KEO RANKINGS • Top 10 • Snapshot • Ktop to refresh' }).setTimestamp();
+      if (lines.length) {
+        embed.addFields({ name: '🏆 Top 3', value: lines.slice(0, 3).join('\n\n') });
+        if (lines.length > 3) embed.addFields({ name: 'Ranks 4–10', value: lines.slice(3).join('\n') });
+      } else embed.setDescription('စာရင်း မရှိသေးပါ။ / No rankings yet.');
+      return embed;
+}
+module.exports = [{
+  names: ['top', 'lb'],
+  async execute(message, args, user) {
+    const cache = new Map();
+    const render = async category => {
+      if (!cache.has(category)) cache.set(category, await loadLeaderboard(category));
+      return { embeds: [cache.get(category)], components: [tabs('ktop', TOP_TABS, category)] };
+    };
+    return openMenu(message, user, normalizeCategory(args[0]), render, i => {
+      const view = i.customId.slice(5);
+      return i.isButton() && i.customId.startsWith('ktop:') && TOP_TABS.some(t => t.value === view) ? view : null;
+    }, { key: 'leaderboard' });
   },
-];
+}];
