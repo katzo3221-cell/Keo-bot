@@ -278,8 +278,4 @@ module.exports = [
       );
     },
   },
-];ofile title updated!')
-      );
-    },
-  },
 ];
