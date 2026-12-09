@@ -5,7 +5,8 @@ const {
   ButtonStyle,
   MessageFlags,
 } = require('discord.js');
-const { getUser } = require('../../models/User');
+const { User, getUser } = require('../../models/User');
+const { lockPlayers } = require('../../utils/playerLocks');
 const { RINGS, findRing } = require('../../data/rings');
 const { L } = require('../../utils/i18n');
 
@@ -185,6 +186,7 @@ module.exports = [
         let handled = false;
 
         collector.on('collect', async (i) => {
+          let unlock = null;
           try {
             if (handled) {
               return i.deferUpdate().catch(() => {});
@@ -244,86 +246,30 @@ module.exports = [
               handled = true;
               collector.stop('accepted');
 
-              const [freshProposer, freshTarget] = await Promise.all([
-                getUser(message.author.id, message.author.username),
-                getUser(target.id, target.username),
-              ]);
-
-              const freshOwned = Number((freshProposer.rings && freshProposer.rings[ring.id]) || 0);
-              if (freshOwned < 1) {
-                const errEmbed = new EmbedBuilder()
-                  .setColor('#E74C3C')
-                  .setDescription(
-                    L(
-                      user,
-                      `❌ **${message.author.username}** ၏ Inventory ထဲတွင် \`${ring.code}\` ${ring.emoji} မရှိတော့ပါ!`,
-                      `❌ **${message.author.username}** no longer has \`${ring.code}\` ${ring.emoji} in their inventory!`
-                    )
-                  );
-                return i.update({ content: '', embeds: [errEmbed], components: [] });
-              }
-
-              const freshIsUpgrade =
-                freshProposer.marriedTo === target.id && freshTarget.marriedTo === message.author.id;
-
-              if (!freshIsUpgrade && (freshProposer.marriedTo || freshTarget.marriedTo)) {
-                const errEmbed = new EmbedBuilder()
-                  .setColor('#E74C3C')
-                  .setDescription(
-                    L(
-                      user,
-                      '❌ ကစားသမားတစ်ဦးသည် လက်ထပ်ပြီးသား ဖြစ်သွားသဖြင့် လုပ်ဆောင်ချက် ပျက်ပြယ်သွားပါပြီ။',
-                      '❌ Cancelled because one player is already married.'
-                    )
-                  );
-                return i.update({ content: '', embeds: [errEmbed], components: [] });
-              }
-
-              // Rollback အတွက် မူလအခြေအနေ မှတ်ထားခြင်း
-              const prevProposerState = {
-                marriedTo: freshProposer.marriedTo,
-                marriedToName: freshProposer.marriedToName,
-                marriedRing: freshProposer.marriedRing,
-                marriedAt: freshProposer.marriedAt,
-                ringCount: freshOwned,
-              };
-
-              freshProposer.rings = freshProposer.rings || {};
-              const remaining = freshOwned - 1;
-              if (remaining > 0) {
-                freshProposer.rings[ring.id] = remaining;
-              } else {
-                delete freshProposer.rings[ring.id];
-              }
-              freshProposer.markModified('rings');
-
-              const marriedDate =
-                freshIsUpgrade && freshProposer.marriedAt ? freshProposer.marriedAt : new Date();
-
-              freshProposer.marriedTo = target.id;
-              freshProposer.marriedToName = target.username;
-              freshProposer.marriedRing = ring.id;
-              freshProposer.marriedAt = marriedDate;
-
-              freshTarget.marriedTo = message.author.id;
-              freshTarget.marriedToName = message.author.username;
-              freshTarget.marriedRing = ring.id;
-              freshTarget.marriedAt = marriedDate;
-
-              await freshProposer.save();
-              try {
-                await freshTarget.save();
-              } catch (saveErr) {
-                freshProposer.marriedTo = prevProposerState.marriedTo;
-                freshProposer.marriedToName = prevProposerState.marriedToName;
-                freshProposer.marriedRing = prevProposerState.marriedRing;
-                freshProposer.marriedAt = prevProposerState.marriedAt;
-                freshProposer.rings[ring.id] = prevProposerState.ringCount;
-                freshProposer.markModified('rings');
-                await freshProposer.save().catch(() => {});
-                throw saveErr;
-              }
-
+              await i.deferUpdate();
+              unlock = lockPlayers([message.author.id,target.id]);
+              if (!unlock) return await i.editReply({content:L(user,'⏳ ကစားသူတစ်ဦး အလုပ်များနေပါသည်။','⏳ A player is busy.'),embeds:[],components:[]});
+              const outcome = await User.db.transaction(async session => {
+                const a = await User.findOne({userId:message.author.id}).session(session);
+                const b = await User.findOne({userId:target.id}).session(session);
+                if (!a || !b || a.isBanned || b.isBanned) return null;
+                const n = Number(a.rings?.[ring.id] || 0);
+                const upgrade = a.marriedTo === target.id && b.marriedTo === message.author.id;
+                if (n < 1 || (!upgrade && (a.marriedTo || b.marriedTo)) || upgrade !== isUpgrade) return null;
+                if (upgrade) {
+                  const current = RINGS.find(r => r.id === a.marriedRing);
+                  if (current && ring.rank <= current.rank) return null;
+                }
+                if (n === 1) delete a.rings[ring.id]; else a.rings[ring.id] = n - 1;
+                a.markModified('rings');
+                const date = upgrade && a.marriedAt ? a.marriedAt : new Date();
+                Object.assign(a,{marriedTo:target.id,marriedToName:target.username,marriedRing:ring.id,marriedAt:date});
+                Object.assign(b,{marriedTo:message.author.id,marriedToName:message.author.username,marriedRing:ring.id,marriedAt:date});
+                await a.save({session}); await b.save({session});
+                return {upgrade};
+              });
+              if (!outcome) return await i.editReply({content:L(user,'❌ လက်စွပ် သို့မဟုတ် လက်ထပ်မှု အခြေအနေ ပြောင်းလဲနေပါသည်။','❌ Ring or relationship status changed. Proposal cancelled.'),embeds:[],components:[]});
+              const freshIsUpgrade = outcome.upgrade;
               const successEmbed = new EmbedBuilder()
                 .setColor(ring.color)
                 .setTitle(
@@ -345,11 +291,12 @@ module.exports = [
                       )
                 );
 
-              return i.update({ content: '', embeds: [successEmbed], components: [] });
+              return await i.editReply({ content: '', embeds: [successEmbed], components: [] });
             }
           } catch (err) {
             console.error('Marry Collect Error:', err);
-          }
+            await proposalMsg.edit({content:L(user,'⚠️ လက်ထပ်မှု အတည်မပြုနိုင်ပါ။','⚠️ Relationship update could not be confirmed.'),embeds:[],components:[]}).catch(()=>{});
+          } finally { if (unlock) unlock(); }
         });
 
         collector.on('end', async (_, reason) => {
@@ -417,6 +364,7 @@ module.exports = [
       let handled = false;
 
       collector.on('collect', async (i) => {
+          let unlock = null;
         try {
           if (i.user.id !== message.author.id) {
             return i.reply({
@@ -448,38 +396,21 @@ module.exports = [
           if (i.customId === 'divorce_confirm') {
             collector.stop('confirmed');
 
-            const freshUser = await getUser(message.author.id, message.author.username);
-            if (!freshUser.marriedTo) {
-              return i.update({
-                embeds: [
-                  new EmbedBuilder()
-                    .setColor('#95A5A6')
-                    .setDescription(
-                      L(user, '💔 သင်သည် ကွာရှင်းပြီးသား ဖြစ်နေပါသည်။', '💔 You are already divorced.')
-                    ),
-                ],
-                components: [],
-              });
-            }
-
-            const oldPartnerId = freshUser.marriedTo;
-            const partnerUser = await getUser(oldPartnerId, freshUser.marriedToName || 'Unknown');
-
-            freshUser.marriedTo = null;
-            freshUser.marriedToName = null;
-            freshUser.marriedRing = null;
-            freshUser.marriedAt = null;
-            await freshUser.save();
-
-            if (partnerUser.marriedTo === message.author.id) {
-              partnerUser.marriedTo = null;
-              partnerUser.marriedToName = null;
-              partnerUser.marriedRing = null;
-              partnerUser.marriedAt = null;
-              await partnerUser.save();
-            }
-
-            return i.update({
+            await i.deferUpdate();
+            const oldPartnerId = user.marriedTo;
+            unlock = lockPlayers([message.author.id,oldPartnerId]);
+            if (!unlock) return await i.editReply({content:L(user,'⏳ ကစားသူတစ်ဦး အလုပ်များနေပါသည်။','⏳ A player is busy.'),embeds:[],components:[]});
+            const changed = await User.db.transaction(async session => {
+              const a = await User.findOne({userId:message.author.id}).session(session);
+              const b = await User.findOne({userId:oldPartnerId}).session(session);
+              if (!a || a.isBanned || a.marriedTo !== oldPartnerId) return false;
+              const clear = {marriedTo:null,marriedToName:null,marriedRing:null,marriedAt:null};
+              Object.assign(a,clear); await a.save({session});
+              if (b && b.marriedTo === message.author.id) { Object.assign(b,clear); await b.save({session}); }
+              return true;
+            });
+            if (!changed) return await i.editReply({content:L(user,'❌ လက်ထပ်မှု အခြေအနေ ပြောင်းသွားပါသည်။','❌ Relationship changed. Cancelled.'),embeds:[],components:[]});
+            return await i.editReply({
               embeds: [
                 new EmbedBuilder()
                   .setColor('#95A5A6')
@@ -497,7 +428,8 @@ module.exports = [
           }
         } catch (err) {
           console.error('Divorce Collect Error:', err);
-        }
+          await msg.edit({content:L(user,'⚠️ ကွာရှင်းမှု အတည်မပြုနိုင်ပါ။','⚠️ Divorce update could not be confirmed.'),embeds:[],components:[]}).catch(()=>{});
+        } finally { if (unlock) unlock(); }
       });
 
       collector.on('end', async (_, reason) => {

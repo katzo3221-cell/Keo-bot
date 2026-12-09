@@ -107,8 +107,11 @@ module.exports = [
         );
       }
 
-      let showIds = commandName === 'zooid' || ['id', 'ids', 'list'].includes(args[0]?.toLowerCase());
+      let showIds = commandName === 'zooid' || args.some(a => ['id', 'ids', 'list'].includes(a.toLowerCase()));
       let page = 0;
+      const rankArgs = args.filter(a => !['id','ids','list'].includes(a.toLowerCase()));
+      const requestedRank = resolveRankTag(rankArgs);
+      if (rankArgs.length && !requestedRank && rankArgs[0].toLowerCase() !== 'all') return message.reply('Usage: `kz [id] [c/u/r/sr/e/ue/l/m/dv/cl]`');
 
       const buildZooView = () => {
         let totalValue = 0;
@@ -138,54 +141,42 @@ module.exports = [
         for (const rankInfo of ranksOrder) {
           const rankTag = `(${rankInfo.name})`;
           const rankCode = ZOO_RANK_CODES[rankInfo.name] || rankInfo.name;
-          const tagPad = `[${rankCode}]`.padEnd(4, ' ');
+          if (requestedRank && requestedRank !== rankTag) continue;
           const ownedInRank = ANIMALS.filter(
             (a) => a.name.endsWith(rankTag) && (Number(zooData[a.name]) || 0) > 0
           );
 
           if (ownedInRank.length > 0) {
-            const listText = ownedInRank
-              .map((a) => {
-                const count = Number(zooData[a.name]) || 0;
-                return showIds
-                  ? `${a.emoji}\`${a.id}\`\`${count}\``
-                  : `${a.emoji}\`${count}\``;
-              })
-              .join(' ');
-
-            rankLines.push(`${rankInfo.emoji} **${rankInfo.name}** • \`${rankTotals[rankCode]}\`\n${listText}`);
+            const tokens = ownedInRank.map(a => {
+              const count = Number(zooData[a.name]) || 0;
+              return showIds ? `${a.emoji} \`${a.id}\` ×${count.toLocaleString()}` : `${a.emoji} ×\`${count.toLocaleString()}\``;
+            });
+            const size = showIds ? 2 : 4;
+            const rows = [];
+            for (let j = 0; j < tokens.length; j += size) rows.push(tokens.slice(j, j + size).join('　'));
+            rankLines.push(`**[${rankCode}]** • ${rankTotals[rankCode].toLocaleString()}\n${rows.join('\n')}`);
           }
         }
 
-        const summaryText = [...RANKS]
-          .reverse()
-          .map((r) => {
-            const code = ZOO_RANK_CODES[r.name] || r.name;
-            return `${code}-${rankTotals[code] || 0}`;
-          })
-          .join(', ');
-
-        const footerStats =
-          `\n\n**Zoo Value:** \`${totalValue.toLocaleString()} coins\` \`(${totalAnimals.toLocaleString()})\`\n` +
-          `\`\`\`\n${summaryText}\n\`\`\``;
-
+        const footerStats = '';
+        if (!rankLines.length) rankLines.push(L(user, 'ဒီ Rank မှာ အကောင်မရှိပါ။', 'No animals in this rank.'));
         const maxBodyLen = 3300 - footerStats.length;
         const pages = [];
         let currentLines = [];
         let currentLen = 0;
 
         for (const line of rankLines) {
-          if (currentLen + line.length + 1 > maxBodyLen && currentLines.length > 0) {
-            pages.push(currentLines.join('\n'));
+          if (currentLen + line.length + 2 > maxBodyLen && currentLines.length > 0) {
+            pages.push(currentLines.join('\n\n'));
             currentLines = [line];
             currentLen = line.length;
           } else {
             currentLines.push(line);
-            currentLen += line.length + 1;
+            currentLen += line.length + 2;
           }
         }
         if (currentLines.length > 0) {
-          pages.push(currentLines.join('\n'));
+          pages.push(currentLines.join('\n\n'));
         }
 
         const totalPages = Math.max(1, pages.length);
@@ -196,14 +187,14 @@ module.exports = [
 
         const embed = new EmbedBuilder()
           .setColor(COLORS.animals)
-          .setTitle(`🌿 ${message.author.username} • Zoo${showIds ? ' (IDs)' : ''}${pageNote}`)
-          .setThumbnail(message.author.displayAvatarURL({ size: 128 }))
+          .setTitle(`🌿 ${message.author.username} • Zoo${requestedRank ? ' ' + requestedRank : ''}${showIds ? ' (IDs)' : ''}${pageNote}`)
+          
           .addFields({ name: 'Animals', value: totalAnimals.toLocaleString(), inline: true }, { name: 'Species', value: `${ANIMALS.filter(a => Number(zooData[a.name]) > 0).length}/${ANIMALS.length}`, inline: true }, { name: 'Zoo value', value: `${totalValue.toLocaleString()} coins`, inline: true })
           .setDescription(`${pages[page]}${footerStats}`)
           .setFooter({
             text: showIds
               ? 'Kteam <id1> [id2] [id3] | Ksell <id/rank/all>'
-              : 'Kzoo id | Kteam <id1> [id2] [id3] | Ksell <rank/all>',
+              : 'Kzoo id | Kzoo <rank> | Kteam <id1> [id2] [id3]',
           });
 
         const buttons = [

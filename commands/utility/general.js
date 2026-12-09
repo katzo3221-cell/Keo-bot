@@ -349,6 +349,7 @@ module.exports = [
           embed.addFields(groups.slice(1).map(g => ({ name: `${g.emoji} ${g.label}`, value: `\`Khelp ${g.value}\``, inline: true })));
         } else {
           embed.addFields(group.indexes.map(i => fields[i]));
+          if (view === 'social') embed.addFields({name:'🍀 Pray & Curse',value:'`Kpray [@user]` • `Kcurse [@user]` • `Kluck [@user]` • `Kcurse on/off` • `Kcd`\nFree • Shared 10m • Each stack lasts 24h'});
           if (view === 'utility') embed.addFields({ name: 'Profile', value: '`Kp [@user]` • `Ksetbio <text>` • `Ksettitle <text>`' });
         }
         return { embeds: [embed], components: [select('keo_help', menuOptions, view, 'Select a category')] };

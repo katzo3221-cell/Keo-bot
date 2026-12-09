@@ -500,10 +500,8 @@ async function waitForAnimal(
 
             await i.deferUpdate();
 
-            if (!collector.ended) {
-              collector.stop('picked');
-            }
-
+            if (collector.ended) return resolve(null);
+            collector.stop('picked');
             resolve(animal);
 
           } catch (err) {

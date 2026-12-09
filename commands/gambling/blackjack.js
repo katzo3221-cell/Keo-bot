@@ -88,6 +88,8 @@ function soloPayout(p, d, bet) {
       : Math.floor(bet * 2.5);
   }
 
+  if (natural(d)) return 0;
+
   if (b > 21 || a > b) {
     return bet * 2;
   }
@@ -356,110 +358,35 @@ async function collectRound(
       time: timeout,
     });
 
-  let busy = false;
-  let task = Promise.resolve();
-
-  const completed =
-    new Promise(resolve => {
-
-      collector.on('end', (_, reason) => {
-        void task
-          .catch(console.error)
-          .then(() => resolve(reason));
-      });
+  const pvp = actions.includes('bjpvp_hit');
+  const pending = new Set();
+  const busy = new Set();
+  const validReasons = new Set(['accepted','rejected','stand','bust','finished']);
+  const completed = new Promise(resolve => {
+    collector.on('end', (_, reason) => {
+      void Promise.allSettled([...pending]).then(() => resolve(reason));
     });
-
+  });
   collector.on('collect', i => {
-
-    if (
-      !allowedUsers.includes(i.user.id)
-    ) {
-      void privateReply(
-        i,
-
-        L(
-          i.user.id,
-          '❌ သင့်ပွဲမဟုတ်ပါ။',
-          '❌ This is not your game.'
-        )
-      );
-
-      return;
+    const uid = i.user.id;
+    if (!allowedUsers.includes(uid) || !actions.includes(i.customId)) {
+      void privateReply(i, L(uid, '❌ သင့်ပွဲမဟုတ်ပါ။', '❌ Invalid game action.')); return;
     }
-
-    if (
-      !actions.includes(i.customId)
-    ) {
-      void privateReply(
-        i,
-
-        L(
-          i.user.id,
-          '❌ ဤခလုတ်ကို အသုံးပြု၍မရပါ။',
-          '❌ This button is unavailable.'
-        )
-      );
-
-      return;
+    const view = i.customId === 'bjpvp_view';
+    const key = pvp ? uid : 'shared';
+    if (collector.ended || (!view && busy.has(key))) {
+      void privateReply(i, L(uid, '⏳ လုပ်ဆောင်နေဆဲ ဖြစ်ပါတယ်။', '⏳ Processing or game ended.')); return;
     }
-
-    if (collector.ended || busy) {
-      void privateReply(
-        i,
-
-        L(
-          i.user.id,
-          '⏳ လုပ်ဆောင်နေဆဲ ဖြစ်ပါတယ်။',
-          '⏳ Processing your action.'
-        )
-      );
-
-      return;
-    }
-
-    busy = true;
-
-    task = Promise.resolve()
-      .then(async () => {
-
-        const reason =
-          await handler(
-            i,
-            collector
-          );
-
-        const validReasons = [
-  'accepted',
-  'rejected',
-  'stand',
-  'bust',
-  'finished',
-];
-
-if (
-  typeof reason === 'string' &&
-  validReasons.includes(reason) &&
-  !collector.ended
-) {
-  collector.stop(reason);
-}
-
-      })
-      .catch(err => {
-
-        console.error(
-          'Blackjack Collector:',
-          err
-        );
-
-        if (!collector.ended) {
-          collector.stop('error');
-        }
-
-      })
-      .finally(() => {
-        busy = false;
-      });
+    if (!view) busy.add(key);
+    const task = Promise.resolve().then(async () => {
+      if (collector.ended) return privateReply(i, 'Game ended.');
+      const reason = await handler(i, collector);
+      if (typeof reason === 'string' && validReasons.has(reason) && !collector.ended) collector.stop(reason);
+    }).catch(async err => {
+      console.error('Blackjack Collector:', err);
+      if (!collector.ended) await privateReply(i, L(uid, '⚠️ ထပ်စမ်းပါ။', '⚠️ Action failed. Try again.'));
+    }).finally(() => { if (!view) busy.delete(key); pending.delete(task); });
+    pending.add(task);
   });
 
   try {
@@ -1311,6 +1238,13 @@ async function playPvp(
         );
     }
 
+    let boardQueue = Promise.resolve();
+    function updateBoard(collector) {
+      boardQueue = boardQueue.then(async () => {
+        if (!collector.ended && !(p1.done && p2.done)) await gameMsg.edit({content:'', embeds:[buildPvpEmbed()], components:[buildPvpRow()]});
+      }).catch(err => console.error('Blackjack board:', err));
+      return boardQueue;
+    }
     let reason = 'finished';
 
     // ======================================
@@ -1440,20 +1374,8 @@ async function playPvp(
             return 'finished';
           }
 
-          if (!collector.ended) {
+          if (!collector.ended) await updateBoard(collector);
 
-            await gameMsg.edit({
-              content: '',
-
-              embeds: [
-                buildPvpEmbed(),
-              ],
-
-              components: [
-                buildPvpRow(),
-              ],
-            });
-          }
         },
 
         {

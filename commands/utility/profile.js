@@ -5,6 +5,7 @@ const { User, getUser } = require('../../models/User');
 const { getOrCreateProfile } = require('../../models/Profile');
 const { findRing } = require('../../data/rings');
 const { L } = require('../../utils/i18n');
+const { getLuck,signed } = require('../../utils/luck');
 
 
 
@@ -180,7 +181,7 @@ const PROFILE_TABS = [
   { value: 'marriage', label: 'Marriage', emoji: '💍' },
 ];
 
-function buildProfileEmbed({ targetUser, targetDbUser: u, profileDoc: p, partnerName, ktopRankNumber, viewerUser: viewer, view }) {
+function buildProfileEmbed({ targetUser, targetDbUser: u, profileDoc: p, partnerName, ktopRankNumber, luck, viewerUser: viewer, view }) {
   const tr = (mm, en) => L(viewer, mm, en);
   const embed = new EmbedBuilder()
     .setColor(/^#[0-9a-f]{6}$/i.test(p.color || '') ? p.color : COLORS.purple)
@@ -195,6 +196,7 @@ function buildProfileEmbed({ targetUser, targetDbUser: u, profileDoc: p, partner
     const { level, exp, neededExp } = buildLevelInfo(u, p);
     embed.setDescription(`${p.title ? `✦ **${p.title}**\n` : ''}${p.bio || tr('Bio မရှိသေးပါ။', 'No bio set yet.')}\n\n${ring.marriageText}`.slice(0, 4096));
     embed.addFields(field('🏆 Level Rank', formatKtopRankDisplay(ktopRankNumber, viewer)), field('⭐ Level', `**${level}**`), field('💰 Coins', `**${fmt(u.balance)}**`), field('✨ XP Progress', `${bar(exp, neededExp)} **${Math.floor(Math.min(1, exp / neededExp) * 100)}%**\n\`${fmt(exp)} / ${fmt(neededExp)} XP\``, false));
+    embed.addFields(field('🍀 Luck', signed(luck.net)));
     if (p.bannerUrl && /^https?:\/\//i.test(p.bannerUrl)) { try { embed.setImage(p.bannerUrl); } catch (_) {} }
   } else if (view === 'collection') {
     const owned = ANIMALS.filter(a => Number(u.zoo?.[a.name]) > 0);
@@ -219,8 +221,8 @@ module.exports = [
       const targetUser = message.mentions.users.first() || message.author;
       const targetDbUser = targetUser.id === message.author.id ? user : await getUser(targetUser.id, targetUser.username);
       const profileDoc = await getOrCreateProfile(targetUser.id, targetUser.username);
-      const [partnerName, ktopRankNumber] = await Promise.all([resolvePartnerName(targetDbUser, profileDoc, message.client), resolveKtopRankNumber(targetDbUser)]);
-      const render = view => ({ embeds: [buildProfileEmbed({ targetUser, targetDbUser, profileDoc, partnerName, ktopRankNumber, viewerUser: user, view })], components: [tabs('kp', PROFILE_TABS, view)] });
+      const [partnerName, ktopRankNumber, luck] = await Promise.all([resolvePartnerName(targetDbUser, profileDoc, message.client), resolveKtopRankNumber(targetDbUser), getLuck(targetUser.id)]);
+      const render = view => ({ embeds: [buildProfileEmbed({ targetUser, targetDbUser, profileDoc, partnerName, ktopRankNumber, luck, viewerUser: user, view })], components: [tabs('kp', PROFILE_TABS, view)] });
       return openMenu(message, user, 'overview', render, i => {
         if (!i.isButton() || !i.customId.startsWith('kp:')) return null;
         const view = i.customId.slice(3);

@@ -7,6 +7,7 @@ const {
   MessageFlags,
 } = require('discord.js');
 const {
+  User,
   getUser,
   addBattleExpReward,
   tryDropBattleCrate,
@@ -27,9 +28,9 @@ const {
 const { renderBattleCard } = require('../../utils/battleCanvas');
 const { CRATE_CODE, CRATE_EMOJI } = require('../../data/shopItems');
 const { L, isEn } = require('../../utils/i18n');
+const { lockPlayers } = require('../../utils/playerLocks');
 
 const EPHEMERAL_FLAG = MessageFlags?.Ephemeral ?? 64;
-const sleep = (ms) => new Promise((resolve) => setTimeout(resolve, ms));
 
 function formatPvpLevelUp(langTarget, username, userObj, expRes) {
   if (!expRes.leveledUp) return '';
@@ -69,15 +70,22 @@ function buildCardEmbed({
       { name: leftTitle, value: leftRoster, inline: true },
       { name: rightTitle, value: rightRoster, inline: true }
     )
-    .setImage(`attachment://${imageFileName}`)
     .setFooter({ text: footerText });
 
+  if (imageFileName) embed.setImage(`attachment://${imageFileName}`);
   if (description) {
     embed.setDescription(description);
   }
   return embed;
 }
 
+async function showFinalCard(msg, details, frame, name) {
+  try {
+    const buf = await renderBattleCard(frame.teamA, frame.teamB);
+    if (!buf) return; // Render busy: text result remains.
+    await msg.edit({embeds:[buildCardEmbed({...details,imageFileName:name})], files:[new AttachmentBuilder(buf,{name})], attachments:[]});
+  } catch (err) { console.error('Battle canvas fallback:',err); }
+}
 module.exports = [
   // တိရစ္ဆာန် တိုက်ခိုက်ရေး စနစ် — OwO Style HD Canvas RPG Card (Solo & PvP)
   {
@@ -173,6 +181,7 @@ module.exports = [
         let handled = false;
 
         collector.on('collect', async (i) => {
+          let unlock = null;
           try {
             if (handled) {
               return i.deferUpdate().catch(() => {});
@@ -235,26 +244,15 @@ module.exports = [
 
               await i.deferUpdate();
 
-              const [freshUser, freshOppUser] = await Promise.all([
-                getUser(message.author.id, message.author.username),
-                getUser(opponentMention.id, opponentMention.username),
-              ]);
+              unlock = lockPlayers([message.author.id, opponentMention.id]);
+              if (!unlock) return await i.editReply({embeds:[], components:[], content:L(user,'⏳ ကစားသူတစ်ဦး အလုပ်များနေပါသည်။','⏳ A player is busy. Challenge cancelled.')});
+              const result = await User.db.transaction(async session => {
+              const freshUser = await User.findOne({userId:message.author.id}).session(session);
+              const freshOppUser = await User.findOne({userId:opponentMention.id}).session(session);
+              if (!freshUser || !freshOppUser || freshUser.isBanned || freshOppUser.isBanned) return null;
               const freshMyStats = getBattleStats(freshUser);
               const freshOppStats = getBattleStats(freshOppUser);
-
-              if (freshMyStats.team.length === 0 || freshOppStats.team.length === 0) {
-                const errEmbed = new EmbedBuilder()
-                  .setColor('#E74C3C')
-                  .setDescription(
-                    L(
-                      user,
-                      '❌ ကစားသမားတစ်ဦးတွင် Battle Team မရှိတော့သဖြင့် တိုက်ပွဲပျက်ပြယ်သွားပါပြီ။',
-                      '❌ Battle cancelled because one player no longer has a Battle Team.'
-                    )
-                  );
-                return i.editReply({ content: '', embeds: [errEmbed], components: [] });
-              }
-
+              if (!freshMyStats.team.length || !freshOppStats.team.length) return null;
               const { arena } = pickArenaAndEnemy();
               const myUnits = buildBattleUnits(freshMyStats.team, freshMyStats.battleLevel, 1.0);
               const oppUnits = buildBattleUnits(freshOppStats.team, freshOppStats.battleLevel, 1.0);
@@ -272,7 +270,8 @@ module.exports = [
                 const loseExpRes = addBattleExpReward(freshOppUser, 10);
                 const crateRes = tryDropBattleCrate(freshUser, 0.20);
 
-                await Promise.all([freshUser.save(), freshOppUser.save()]);
+                await freshUser.save({session});
+                await freshOppUser.save({session});
 
                 if (crateRes.dropped) {
                   bonusText += L(
@@ -294,7 +293,8 @@ module.exports = [
                 const loseExpRes = addBattleExpReward(freshUser, 10);
                 const crateRes = tryDropBattleCrate(freshOppUser, 0.20);
 
-                await Promise.all([freshUser.save(), freshOppUser.save()]);
+                await freshUser.save({session});
+                await freshOppUser.save({session});
 
                 if (crateRes.dropped) {
                   bonusText += L(
@@ -312,52 +312,19 @@ module.exports = [
                 );
               }
 
-              const leftTitle = `🛡️ ${message.author.username}'s Team`;
-              const rightTitle = `🔥 ${opponentMention.username}'s Team`;
-              const leftRoster = formatCompactRoster(myUnits, freshMyStats.battleLevel);
-              const rightRoster = formatCompactRoster(oppUnits, freshOppStats.battleLevel);
-
-              const startBuf = await renderBattleCard(myUnits, oppUnits);
-              const startFile = new AttachmentBuilder(startBuf, { name: 'pvp-start.png' });
-              const startEmbed = buildCardEmbed({
-                color: '#F39C12',
-                authorName: `${message.author.username} VS ${opponentMention.username}`,
-                authorIcon: message.author.displayAvatarURL(),
-                description: `**${arena}**`,
-                leftTitle,
-                leftRoster,
-                rightTitle,
-                rightRoster,
-                imageFileName: 'pvp-start.png',
-                footerText: L(user, '⚔️ PvP တိုက်ပွဲ တိုက်ခိုက်နေပါသည်...', '⚔️ PvP battle in progress...'),
+              return {arena, myUnits, oppUnits, freshMyStats, freshOppStats, finalFrame, p1Won, bonusText, footerResult};
               });
+              if (!result) return await i.editReply({content:L(user,'❌ ကစားခွင့် သို့မဟုတ် Team မရှိတော့ပါ။','❌ Player unavailable or team missing.'), embeds:[], components:[]});
+              const {arena,myUnits,oppUnits,freshMyStats,freshOppStats,finalFrame,p1Won,bonusText,footerResult} = result;
+              const details = {color:p1Won ? '#2ECC71':'#E74C3C', authorName:`${message.author.username} VS ${opponentMention.username}`, authorIcon:message.author.displayAvatarURL(), description:`**${arena}**${bonusText}`, leftTitle:`🛡️ ${message.author.username}'s Team`, rightTitle:`🔥 ${opponentMention.username}'s Team`, leftRoster:formatCompactRoster(myUnits,freshMyStats.battleLevel), rightRoster:formatCompactRoster(oppUnits,freshOppStats.battleLevel), footerText:footerResult};
+              await i.editReply({content:'', embeds:[buildCardEmbed(details)], components:[]}).catch(console.error);
+              await showFinalCard(challengeMsg, details, finalFrame, 'pvp-final.png');
 
-              await i.editReply({ content: '', embeds: [startEmbed], components: [], files: [startFile] });
-
-              const [, finalBuf] = await Promise.all([
-                sleep(1300),
-                renderBattleCard(finalFrame.teamA, finalFrame.teamB),
-              ]);
-
-              const finalFile = new AttachmentBuilder(finalBuf, { name: 'pvp-final.png' });
-              const finalEmbed = buildCardEmbed({
-                color: p1Won ? '#2ECC71' : '#E74C3C',
-                authorName: `${message.author.username} VS ${opponentMention.username}`,
-                authorIcon: message.author.displayAvatarURL(),
-                description: `**${arena}**${bonusText}`,
-                leftTitle,
-                leftRoster,
-                rightTitle,
-                rightRoster,
-                imageFileName: 'pvp-final.png',
-                footerText: footerResult,
-              });
-
-              return challengeMsg.edit({ embeds: [finalEmbed], files: [finalFile], attachments: [] }).catch(() => {});
             }
           } catch (err) {
             console.error('Battle PvP Collect Error:', err);
-          }
+            await challengeMsg.edit({content:L(user,'⚠️ Battle ရလဒ် မအတည်ပြုနိုင်ပါ။','⚠️ Battle result could not be confirmed.'), embeds:[],components:[]}).catch(()=>{});
+          } finally { if (unlock) unlock(); }
         });
 
         collector.on('end', async (_, reason) => {
@@ -441,45 +408,10 @@ module.exports = [
       const leftRoster = formatCompactRoster(myUnits, myStats.battleLevel);
       const rightRoster = formatCompactRoster(enemyUnits, wild.wildLevel);
 
-      const startBuf = await renderBattleCard(myUnits, enemyUnits);
-      const startFile = new AttachmentBuilder(startBuf, { name: 'battle-start.png' });
-      const startEmbed = buildCardEmbed({
-        color: wild.difficulty.color,
-        authorName: `${message.author.username} goes into battle!`,
-        authorIcon: message.author.displayAvatarURL(),
-        description: `**${arena}** • ${diffLabel}`,
-        leftTitle,
-        leftRoster,
-        rightTitle,
-        rightRoster,
-        imageFileName: 'battle-start.png',
-        footerText: L(user, '⚔️ တိုက်ပွဲ တိုက်ခိုက်နေပါသည်...', '⚔️ Battle in progress...'),
-      });
+      const details = {color:finalColor, authorName:`${message.author.username} goes into battle!`, authorIcon:message.author.displayAvatarURL(), description:`**${arena}** • ${diffLabel}${bonusText}`, leftTitle,leftRoster,rightTitle,rightRoster,footerText:finalFooter};
+      const msg = await message.reply({embeds:[buildCardEmbed(details)]});
+      await showFinalCard(msg, details, finalFrame, 'battle-final.png');
 
-      const msg = await message.reply({ embeds: [startEmbed], files: [startFile] });
-
-      (async () => {
-        const [, finalBuf] = await Promise.all([
-          sleep(1300),
-          renderBattleCard(finalFrame.teamA, finalFrame.teamB),
-        ]);
-
-        const finalFile = new AttachmentBuilder(finalBuf, { name: 'battle-final.png' });
-        const finalEmbed = buildCardEmbed({
-          color: finalColor,
-          authorName: `${message.author.username} goes into battle!`,
-          authorIcon: message.author.displayAvatarURL(),
-          description: `**${arena}** • ${diffLabel}${bonusText}`,
-          leftTitle,
-          leftRoster,
-          rightTitle,
-          rightRoster,
-          imageFileName: 'battle-final.png',
-          footerText: finalFooter,
-        });
-
-        await msg.edit({ embeds: [finalEmbed], files: [finalFile], attachments: [] }).catch(() => {});
-      })().catch((err) => console.error('Battle Canvas Edit Error:', err));
     },
   },
 ];

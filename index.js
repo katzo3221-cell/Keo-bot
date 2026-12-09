@@ -54,7 +54,7 @@ const FAST_COMMANDS = new Set([
   'zoo', 'z', 'zooid',
   'inv', 'inventory', 'bag',
   'profile', 'p', 'lvl', 'level',
-  'cd', 'cooldown', 'cooldowns',
+  'cd', 'cooldown', 'cooldowns', 'luck',
   'limits', 'quest', 'quests', 'q',
   'col', 'collection',
   'shop', 'top', 'lb',
@@ -99,7 +99,11 @@ function loadCommandsFromDir(dirPath) {
       continue;
     }
 
-    const commands = require(fullPath);
+    let commands;
+    try { commands = require(fullPath); } catch (err) {
+      console.error(`[Startup] Failed loading ${fullPath}`, err);
+      throw err;
+    }
 
     if (!Array.isArray(commands)) {
       continue;
@@ -436,6 +440,7 @@ async function start() {
     }
   );
 
+  await require('./models/LuckEvent').init();
   console.log('✅ MongoDB connected');
 
   await client.login(

@@ -70,14 +70,13 @@ async function loadEmojiImage(emojiStr) {
     const arrayBuf = await res.arrayBuffer();
     const img = await loadImage(Buffer.from(arrayBuf));
 
-    if (emojiImageCache.size > 250) {
+    if (emojiImageCache.size >= 100) {
       const firstKey = emojiImageCache.keys().next().value;
       emojiImageCache.delete(firstKey);
     }
     emojiImageCache.set(emojiStr, img);
     return img;
   } catch {
-    emojiImageCache.set(emojiStr, null);
     return null;
   }
 }
@@ -109,7 +108,7 @@ function drawCrispText(ctx, text, x, y, maxWidth, startSize, minSize, fillColor 
   ctx.lineJoin = 'round';
   ctx.lineWidth = 4;
   ctx.strokeStyle = 'rgba(8, 10, 16, 0.92)';
-  ctx.strokeText(text, x, y);
+
   ctx.fillStyle = fillColor;
   ctx.fillText(text, x, y);
 }
@@ -155,6 +154,8 @@ function drawUnitCard(ctx, unit, emojiImg, x, y, width, height, side) {
       imgSize,
       imgSize
     );
+  } else {
+    ctx.font = "bold 12px sans-serif"; ctx.fillStyle = "#fff"; ctx.textAlign="center"; ctx.fillText(unit.id || "Animal", boxX + boxSize / 2, boxY + 35, boxSize-8);
   }
   ctx.restore();
 
@@ -221,7 +222,7 @@ function drawUnitCard(ctx, unit, emojiImg, x, y, width, height, side) {
 
   ctx.textAlign = 'center';
   ctx.textBaseline = 'middle';
-  const hpText = `${Math.max(0, unit.hp).toLocaleString()} / ${unit.maxHp.toLocaleString()}`;
+  const hpText = `HP ${Math.max(0, unit.hp).toLocaleString()} / ${unit.maxHp.toLocaleString()}`;
   drawCrispText(
     ctx,
     hpText,
@@ -284,7 +285,11 @@ function drawUnitCard(ctx, unit, emojiImg, x, y, width, height, side) {
 }
 
 // နှစ်ဖက်အဖွဲ့လုံးပါဝင်သော 2x HD Battle Card PNG Buffer ထုတ်ပေးခြင်း
+let rendering = 0;
 async function renderBattleCard(teamA, teamB) {
+  if (rendering >= 2) return null;
+  rendering++;
+  try {
   const rows = Math.max(1, teamA.length, teamB.length);
   const width = 720;
   const padX = 14;
@@ -350,6 +355,7 @@ async function renderBattleCard(teamA, teamB) {
   }
 
   return canvas.toBuffer('image/png');
+  } finally { rendering--; }
 }
 
 module.exports = {

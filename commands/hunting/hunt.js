@@ -22,6 +22,7 @@ const {
   syncZooStats,
 } = require('../../utils/huntingHelper');
 const { L } = require('../../utils/i18n');
+const { getLuck, applyLuck } = require('../../utils/luck');
 
 const EPHEMERAL_FLAG = MessageFlags?.Ephemeral ?? 64;
 
@@ -163,6 +164,7 @@ module.exports = [
         );
       }
 
+      const luck = await getLuck(user.userId);
       user.balance -= cost;
 
       const activeItems = getActiveHuntItems(user);
@@ -174,7 +176,7 @@ module.exports = [
       if (!user.zoo) user.zoo = {};
       const caughtSummary = {};
 
-      const weightedAnimals = ANIMALS.map((animal) => {
+      const weightedAnimals = applyLuck(ANIMALS.map((animal) => {
         const { rank } = getAnimalMeta(animal);
         let multiplier = 1;
         if (['Mythical', 'Divine', 'Celestial'].includes(rank)) {
@@ -186,8 +188,8 @@ module.exports = [
         } else if (['Rare', 'Super Rare'].includes(rank)) {
           multiplier = 1 + totalLuck * 0.02;
         }
-        return { animal, weight: animal.chance * multiplier };
-      });
+        return { animal, rank, weight: animal.chance * multiplier };
+      }), luck.effect);
 
       const totalWeight = weightedAnimals.reduce((sum, item) => sum + item.weight, 0);
 

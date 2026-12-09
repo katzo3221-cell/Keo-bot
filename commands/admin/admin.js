@@ -1,3 +1,5 @@
+const { User } = require('../../models/User');
+const { activeGambling, processingUsers } = require('../../utils/gamblingState');
 const { isOwner, findAnimal } = require('../../utils/helpers');
 const { resolveAdminTarget, parseAmount } = require('../../utils/adminHelper');
 const { getAnimalMeta, syncCollection, syncZooStats } = require('../../utils/huntingHelper');
@@ -5,7 +7,36 @@ const { CRATE_CODE, CRATE_EMOJI, findItemById, receiveDroppedItem } = require('.
 const { findRing } = require('../../data/rings');
 const { L } = require('../../utils/i18n');
 
-module.exports = [
+const MAX_SAFE = Number.MAX_SAFE_INTEGER;
+const AFTER = { returnDocument: 'after' };
+
+function updateFailed(message, user) {
+  return message.reply(L(user,
+    '⚠️ Data ပြောင်းလဲမှု မပြုလုပ်နိုင်ပါ။ လက်ကျန် သို့မဟုတ် ပမာဏကို စစ်ဆေးပါ။',
+    '⚠️ Update not applied. Check the balance or amount and try again.'
+  ));
+}
+
+// Compare-and-set prevents a concurrent change from being overwritten.
+async function removeCoins(target, amount) {
+  let current = target.dbUser.balance;
+  for (let attempt = 0; attempt < 3; attempt++) {
+    if (!Number.isSafeInteger(current) || current < 0) return null;
+    const removed = Math.min(current, amount);
+    const updated = await User.findOneAndUpdate(
+      { userId: target.id, balance: current },
+      { $set: { balance: current - removed } },
+      AFTER
+    );
+    if (updated) return { updated, removed };
+    const fresh = await User.findOne({ userId: target.id });
+    if (!fresh) return null;
+    current = fresh.balance;
+  }
+  return null;
+}
+
+const commands = [
   // ၁။ Coins ထည့်ပေးခြင်း (Kaddcoin <@user/ID> <amount>)
   {
     names: ['addcoin', 'addcoins'],
@@ -18,20 +49,24 @@ module.exports = [
 
       const target = await resolveAdminTarget(message, args[0]);
       const amount = parseAmount(args[1]);
-      if (!target || isNaN(amount)) {
+      if (!target || !Number.isSafeInteger(amount)) {
         return message.reply(
           L(user, '❌ အသုံးပြုပုံ: `Kaddcoin <@user/ID> <amount>`', '❌ Usage: `Kaddcoin <@user/ID> <amount>`')
         );
       }
 
-      target.dbUser.balance += amount;
-      await target.dbUser.save();
+      const updated = await User.findOneAndUpdate(
+        { userId: target.id, balance: { $gte: 0, $lte: MAX_SAFE - amount } },
+        { $inc: { balance: amount } },
+        AFTER
+      );
+      if (!updated) return updateFailed(message, user);
 
       return message.reply(
         L(
           user,
-          `✅ **${target.username}** ထံသို့ **+${amount.toLocaleString()} coins** ထည့်ပေးပြီးပါပြီ! (လက်ကျန်: **${target.dbUser.balance.toLocaleString()} coins**)`,
-          `✅ Added **+${amount.toLocaleString()} coins** to **${target.username}**! (Balance: **${target.dbUser.balance.toLocaleString()} coins**)`
+          `✅ **${target.username}** ထံသို့ **+${amount.toLocaleString()} coins** ထည့်ပေးပြီးပါပြီ! (လက်ကျန်: **${updated.balance.toLocaleString()} coins**)`,
+          `✅ Added **+${amount.toLocaleString()} coins** to **${target.username}**! (Balance: **${updated.balance.toLocaleString()} coins**)`
         )
       );
     },
@@ -49,20 +84,21 @@ module.exports = [
 
       const target = await resolveAdminTarget(message, args[0]);
       const amount = parseAmount(args[1]);
-      if (!target || isNaN(amount)) {
+      if (!target || !Number.isSafeInteger(amount)) {
         return message.reply(
           L(user, '❌ အသုံးပြုပုံ: `Kremovecoin <@user/ID> <amount>`', '❌ Usage: `Kremovecoin <@user/ID> <amount>`')
         );
       }
 
-      target.dbUser.balance = Math.max(0, target.dbUser.balance - amount);
-      await target.dbUser.save();
+      const result = await removeCoins(target, amount);
+      if (!result) return updateFailed(message, user);
+      const { updated, removed } = result;
 
       return message.reply(
         L(
           user,
-          `✅ **${target.username}** ထံမှ **-${amount.toLocaleString()} coins** နုတ်ယူပြီးပါပြီ! (လက်ကျန်: **${target.dbUser.balance.toLocaleString()} coins**)`,
-          `✅ Removed **-${amount.toLocaleString()} coins** from **${target.username}**! (Balance: **${target.dbUser.balance.toLocaleString()} coins**)`
+          `✅ **${target.username}** ထံမှ **-${removed.toLocaleString()} coins** နုတ်ယူပြီးပါပြီ! (လက်ကျန်: **${updated.balance.toLocaleString()} coins**)`,
+          `✅ Removed **-${removed.toLocaleString()} coins** from **${target.username}**! (Balance: **${updated.balance.toLocaleString()} coins**)`
         )
       );
     },
@@ -80,14 +116,18 @@ module.exports = [
 
       const target = await resolveAdminTarget(message, args[0]);
       const amount = parseAmount(args[1], true);
-      if (!target || isNaN(amount)) {
+      if (!target || !Number.isSafeInteger(amount)) {
         return message.reply(
           L(user, '❌ အသုံးပြုပုံ: `Ksetcoin <@user/ID> <amount>`', '❌ Usage: `Ksetcoin <@user/ID> <amount>`')
         );
       }
 
-      target.dbUser.balance = amount;
-      await target.dbUser.save();
+      const updated = await User.findOneAndUpdate(
+        { userId: target.id },
+        { $set: { balance: amount } },
+        AFTER
+      );
+      if (!updated) return updateFailed(message, user);
 
       return message.reply(
         L(
@@ -111,20 +151,27 @@ module.exports = [
 
       const target = await resolveAdminTarget(message, args[0]);
       const count = parseAmount(args[1]);
-      if (!target || isNaN(count)) {
+      if (!target || !Number.isSafeInteger(count)) {
         return message.reply(
           L(user, '❌ အသုံးပြုပုံ: `Kaddcrate <@user/ID> <count>`', '❌ Usage: `Kaddcrate <@user/ID> <count>`')
         );
       }
 
-      target.dbUser.boxes = (target.dbUser.boxes || 0) + count;
-      await target.dbUser.save();
+      const updated = await User.findOneAndUpdate(
+        { userId: target.id, $or: [
+          { boxes: { $gte: 0, $lte: MAX_SAFE - count } },
+          { boxes: { $exists: false } },
+        ] },
+        { $inc: { boxes: count } },
+        AFTER
+      );
+      if (!updated) return updateFailed(message, user);
 
       return message.reply(
         L(
           user,
-          `${CRATE_EMOJI} **${target.username}** ထံသို့ \`${CRATE_CODE}\` ${CRATE_EMOJI} **+${count.toLocaleString()}** ထည့်ပေးပြီးပါပြီ! (စုစုပေါင်း: **${target.dbUser.boxes.toLocaleString()}**)`,
-          `${CRATE_EMOJI} Added \`${CRATE_CODE}\` ${CRATE_EMOJI} **+${count.toLocaleString()}** to **${target.username}**! (Total: **${target.dbUser.boxes.toLocaleString()}**)`
+          `${CRATE_EMOJI} **${target.username}** ထံသို့ \`${CRATE_CODE}\` ${CRATE_EMOJI} **+${count.toLocaleString()}** ထည့်ပေးပြီးပါပြီ! (စုစုပေါင်း: **${updated.boxes.toLocaleString()}**)`,
+          `${CRATE_EMOJI} Added \`${CRATE_CODE}\` ${CRATE_EMOJI} **+${count.toLocaleString()}** to **${target.username}**! (Total: **${updated.boxes.toLocaleString()}**)`
         )
       );
     },
@@ -144,7 +191,7 @@ module.exports = [
       const animal = findAnimal(args[1]);
       const qty = args[2] !== undefined ? parseAmount(args[2]) : 1;
 
-      if (!target || !animal || isNaN(qty)) {
+      if (!target || !animal || !Number.isSafeInteger(qty)) {
         return message.reply(
           L(
             user,
@@ -155,10 +202,15 @@ module.exports = [
       }
 
       if (!target.dbUser.zoo) target.dbUser.zoo = {};
-      target.dbUser.zoo[animal.name] = (Number(target.dbUser.zoo[animal.name]) || 0) + qty;
+      const total = (Number(target.dbUser.zoo[animal.name]) || 0) + qty;
+      if (!Number.isSafeInteger(total) || total < 0) return updateFailed(message, user);
+      target.dbUser.zoo[animal.name] = total;
       target.dbUser.markModified('zoo');
       syncCollection(target.dbUser);
       syncZooStats(target.dbUser);
+      if (!Number.isSafeInteger(target.dbUser.zooCount) || !Number.isSafeInteger(target.dbUser.zooValue)) {
+        return updateFailed(message, user);
+      }
       await target.dbUser.save();
 
       const meta = getAnimalMeta(animal);
@@ -224,7 +276,7 @@ module.exports = [
       const ring = findRing(args[1]);
       const qty = args[2] !== undefined ? parseAmount(args[2]) : 1;
 
-      if (!target || !ring || isNaN(qty)) {
+      if (!target || !ring || !Number.isSafeInteger(qty)) {
         return message.reply(
           L(
             user,
@@ -235,7 +287,9 @@ module.exports = [
       }
 
       target.dbUser.rings = target.dbUser.rings || {};
-      target.dbUser.rings[ring.id] = (Number(target.dbUser.rings[ring.id]) || 0) + qty;
+      const total = (Number(target.dbUser.rings[ring.id]) || 0) + qty;
+      if (!Number.isSafeInteger(total) || total < 0) return updateFailed(message, user);
+      target.dbUser.rings[ring.id] = total;
       target.dbUser.markModified('rings');
       await target.dbUser.save();
 
@@ -263,7 +317,7 @@ module.exports = [
       const type = args[1]?.toLowerCase();
       const lvl = parseAmount(args[2]);
 
-      if (!target || !['profile', 'p', 'battle', 'b'].includes(type) || isNaN(lvl) || lvl > 999) {
+      if (!target || !['profile', 'p', 'battle', 'b'].includes(type) || !Number.isSafeInteger(lvl) || lvl > 999) {
         return message.reply(
           L(
             user,
@@ -299,3 +353,32 @@ module.exports = [
     },
   },
 ];
+
+// Reserve the target before fetching its document. This also covers items,
+// animals and level changes which use document saves.
+module.exports = commands.map(command => ({
+  ...command,
+  async execute(message, args, user, ...rest) {
+    const actor = message.author.id;
+    if (!isOwner(actor)) return command.execute(message, args, user, ...rest);
+
+    const raw = String(args[0] || '').trim();
+    const match = raw.match(/^<@!?(\d{17,20})>$/) || raw.match(/^(\d{17,20})$/);
+    if (!match) return command.execute(message, args, user, ...rest);
+    const targetId = match[1];
+    const busyReply = () => message.reply(L(user,
+      '⏳ ကစားသူသည် အခြားလုပ်ဆောင်ချက် လုပ်နေပါသည်။ ပြီးမှ ထပ်စမ်းပါ။',
+      '⏳ This player is busy. Try again after the current action.'
+    ));
+
+    // index.js already reserves the actor, including self-targeted commands.
+    if (targetId !== actor && processingUsers.has(targetId)) return busyReply();
+    const token = activeGambling.acquire(targetId);
+    if (!token) return busyReply();
+    try {
+      return await command.execute(message, args, user, ...rest);
+    } finally {
+      activeGambling.release(targetId, token);
+    }
+  },
+}));

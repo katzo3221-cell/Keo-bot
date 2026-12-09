@@ -15,7 +15,6 @@ const {
   validateBet,
 } = require('../../utils/gamblingState');
 
-const { isOwner } = require('../../utils/helpers');
 const { L } = require('../../utils/i18n');
 
 const EPHEMERAL_FLAG = MessageFlags?.Ephemeral ?? 64;
@@ -221,46 +220,6 @@ function calcMinesMultiplier(
     1.05,
     Math.round((0.96 / prob) * 100) / 100
   );
-}
-
-// ======================================
-// OWNER MINES MAP
-// ======================================
-
-function buildOwnerMineMap(
-  gridSize,
-  bombs,
-  opened
-) {
-  const hasItem = (col, idx) =>
-    col instanceof Set
-      ? col.has(idx)
-      : Array.isArray(col) &&
-        col.includes(idx);
-
-  const rows = [];
-
-  for (let r = 0; r < gridSize; r++) {
-    const cols = [];
-
-    for (let c = 0; c < gridSize; c++) {
-      const idx = r * gridSize + c;
-
-      if (hasItem(bombs, idx)) {
-        cols.push('💣');
-
-      } else if (hasItem(opened, idx)) {
-        cols.push('✅');
-
-      } else {
-        cols.push('💎');
-      }
-    }
-
-    rows.push(cols.join(' '));
-  }
-
-  return rows.join('\n');
 }
 
 // ======================================
@@ -735,28 +694,6 @@ module.exports = [
           // ======================================
 
           if (i.customId === 'mine_info') {
-            if (isOwner(i.user.id)) {
-              const mapText =
-                buildOwnerMineMap(
-                  gridSize,
-                  bombIndices,
-                  revealed
-                );
-
-              void privateReply(
-                i,
-                `👁️ **Mines Map (${gridSize}×${gridSize} • 💣 ${bombsCount})**\n` +
-                `${mapText}\n\n` +
-                L(
-                  i.user.id,
-                  '*(💣 ဗုံး • 💎 စိန် • ✅ ဖွင့်ပြီး)*',
-                  '*(💣 Bomb • 💎 Gem • ✅ Opened)*'
-                )
-              );
-
-              return;
-            }
-
             void privateReply(
               i,
               L(

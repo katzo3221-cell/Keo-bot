@@ -123,6 +123,10 @@ const userSchema = new mongoose.Schema({
     default: 0,
   },
 
+  lastLuckActionAt: { type: Number, default: 0 },
+  curseEnabled: { type: Boolean, default: true },
+  luckRevision: { type: Number, default: 0 },
+
   lastWork: {
     type: Number,
     default: 0,
