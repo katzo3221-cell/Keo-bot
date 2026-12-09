@@ -195,7 +195,7 @@ function buildProfileEmbed({ targetUser, targetDbUser: u, profileDoc: p, partner
   if (view === 'overview') {
     const { level, exp, neededExp } = buildLevelInfo(u, p);
     embed.setDescription(`${p.title ? `✦ **${p.title}**\n` : ''}${p.bio || tr('Bio မရှိသေးပါ။', 'No bio set yet.')}\n\n${ring.marriageText}`.slice(0, 4096));
-    embed.addFields(field('🏆 Level Rank', formatKtopRankDisplay(ktopRankNumber, viewer)), field('⭐ Level', `**${level}**`), field('💰 Coins', `**${fmt(u.balance)}**`), field('✨ XP Progress', `${bar(exp, neededExp)} **${Math.floor(Math.min(1, exp / neededExp) * 100)}%**\n\`${fmt(exp)} / ${fmt(neededExp)} XP\``, false));
+    embed.addFields(field('🏆 Level Rank', formatKtopRankDisplay(ktopRankNumber, viewer)), field('⭐ Level', `**${level}**`), field('✨ XP Progress', `${bar(exp, neededExp)} **${Math.floor(Math.min(1, exp / neededExp) * 100)}%**\n\`${fmt(exp)} / ${fmt(neededExp)} XP\``, false));
     embed.addFields(field('🍀 Luck', signed(luck.net)));
     if (p.bannerUrl && /^https?:\/\//i.test(p.bannerUrl)) { try { embed.setImage(p.bannerUrl); } catch (_) {} }
   } else if (view === 'collection') {
@@ -275,6 +275,10 @@ module.exports = [
 
       return message.reply(
         L(user, '✅ Title ကို ပြောင်းလဲသိမ်းဆည်းပြီးပါပြီ!', '✅ Profile title updated!')
+      );
+    },
+  },
+];ofile title updated!')
       );
     },
   },
