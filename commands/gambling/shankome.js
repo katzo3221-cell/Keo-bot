@@ -1,3 +1,4 @@
+const { isAuthorized, authorizationRequired } = require('../../utils/authorization');
 const {
   EmbedBuilder,
   ActionRowBuilder,
@@ -1454,6 +1455,8 @@ async function playPvp(
       oid,
       opponent.username
     );
+
+  if (!isAuthorized(oppUser)) return message.reply(authorizationRequired(user));
 
   if (
     oppUser.isBanned ||

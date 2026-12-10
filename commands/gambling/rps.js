@@ -1,3 +1,4 @@
+const { isAuthorized, authorizationRequired } = require('../../utils/authorization');
 const {
   EmbedBuilder,
   ActionRowBuilder,
@@ -271,6 +272,7 @@ module.exports = [
         p2.username
       );
 
+      if (!isAuthorized(oppUser)) return message.reply(authorizationRequired(user));
       if (oppUser.isBanned) {
         return message.reply(
           L(

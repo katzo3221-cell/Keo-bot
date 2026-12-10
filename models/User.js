@@ -95,6 +95,12 @@ const userSchema = new mongoose.Schema({
     default: 200,
   },
 
+  // New accounts are explicitly marked in getUser; legacy accounts keep their balance.
+  rulesAcceptedVersion: { type: Number, default: 0 },
+  rulesAcceptedAt: { type: Date, default: null },
+  starterGrantPending: { type: Boolean, default: false },
+  starterGrantClaimedAt: { type: Date, default: null },
+
   // ======================================
   // MINES RECOVERY SYSTEM
   // ======================================
@@ -384,9 +390,18 @@ async function getUser(
     user = new User({
       userId,
       username,
+      balance: 0,
+      starterGrantPending: true,
     });
 
-    await user.save();
+    try {
+      await user.save();
+    } catch (err) {
+      // A simultaneous mention / command can create the same account.
+      if (err?.code !== 11000) throw err;
+      user = await User.findOne({ userId });
+      if (!user) throw err;
+    }
 
   } else if (
     username !== 'Unknown' &&

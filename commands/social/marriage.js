@@ -1,3 +1,4 @@
+const { isAuthorized, authorizationRequired } = require('../../utils/authorization');
 const {
   EmbedBuilder,
   ActionRowBuilder,
@@ -68,6 +69,7 @@ module.exports = [
       }
 
       const targetUser = await getUser(target.id, target.username);
+      if (!isAuthorized(targetUser)) return message.reply(authorizationRequired(user));
       const isUpgrade =
         user.marriedTo === target.id && targetUser.marriedTo === message.author.id;
 

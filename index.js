@@ -10,7 +10,8 @@ const {
   GatewayIntentBits,
 } = require('discord.js');
 
-const { getUser } = require('./models/User');
+const { User, getUser } = require('./models/User');
+const { AUTH_COMMANDS, isAuthorized, sendRules, handleRulesInteraction } = require('./utils/authorization');
 const { isOwner } = require('./utils/helpers');
 
 const {
@@ -330,6 +331,10 @@ client.on('messageCreate', async message => {
       );
     }
 
+    if (!isAuthorized(user) && !AUTH_COMMANDS.includes(commandName)) {
+      return await sendRules(message, user);
+    }
+
     // Database ဖတ်နေစဉ် Game Lock
     // အသစ်ရရှိခဲ့ခြင်း ရှိမရှိ ပြန်စစ်ခြင်း
 
@@ -375,6 +380,10 @@ client.on('messageCreate', async message => {
 // ==========================================
 // ERROR HANDLING
 // ==========================================
+
+client.on('interactionCreate', interaction => {
+  handleRulesInteraction(interaction).catch(err => console.error('[Authorization] interaction error:', err));
+});
 
 client.on('error', err => {
   console.error(
@@ -440,6 +449,7 @@ async function start() {
     }
   );
 
+  await User.init();
   await require('./models/LuckEvent').init();
   console.log('✅ MongoDB connected');
 

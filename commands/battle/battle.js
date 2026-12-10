@@ -1,3 +1,4 @@
+const { isAuthorized, authorizationRequired } = require('../../utils/authorization');
 const {
   EmbedBuilder,
   ActionRowBuilder,
@@ -131,6 +132,7 @@ module.exports = [
         }
 
         const oppUser = await getUser(opponentMention.id, opponentMention.username);
+        if (!isAuthorized(oppUser)) return message.reply(authorizationRequired(user));
         const oppStats = getBattleStats(oppUser);
         if (oppStats.team.length === 0) {
           return message.reply(

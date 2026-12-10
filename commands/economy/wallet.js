@@ -1,3 +1,4 @@
+const { isAuthorized, authorizationRequired } = require('../../utils/authorization');
 const { COLORS } = require('../../utils/ui');
 const {
   EmbedBuilder,
@@ -592,10 +593,11 @@ module.exports = [
 
           locked = true;
 
-          await getUser(
+          const recipientUser = await getUser(
             recipient,
             target.username
           );
+          if (!isAuthorized(recipientUser)) return await show('#E74C3C', authorizationRequired(user));
 
           // ==================================
           // ATOMIC TRANSFER

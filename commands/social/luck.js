@@ -1,3 +1,4 @@
+const { isAuthorized, authorizationRequired } = require('../../utils/authorization');
 const { EmbedBuilder } = require('discord.js');
 const { User,getUser } = require('../../models/User');
 const LuckEvent = require('../../models/LuckEvent');
@@ -20,7 +21,10 @@ function action(delta){return {names:[delta>0?'pray':'curse'],async execute(mess
   const now=Date.now();
   if (Number(user.lastLuckActionAt||0)+COOLDOWN_MS>now) return message.reply(L(user,'⏳ Pray/Curse cooldown: ','⏳ Pray/Curse cooldown: ')+timeLeft(Number(user.lastLuckActionAt)+COOLDOWN_MS-now));
   // Ensure the target exists outside the transaction. No effect is granted until commit.
-  if (target.id!==actorId) await getUser(target.id,target.username);
+  if (target.id!==actorId) {
+    const targetUser = await getUser(target.id,target.username);
+    if (!isAuthorized(targetUser)) return message.reply(authorizationRequired(user));
+  }
   let result;
   try {
     result=await User.db.transaction(async session=>{

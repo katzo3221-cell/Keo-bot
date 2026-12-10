@@ -350,7 +350,7 @@ module.exports = [
         } else {
           embed.addFields(group.indexes.map(i => fields[i]));
           if (view === 'social') embed.addFields({name:'🍀 Pray & Curse',value:'`Kpray [@user]` • `Kcurse [@user]` • `Kluck [@user]` • `Kcurse on/off` • `Kcd`\nFree • Shared 10m • Each stack lasts 24h'});
-          if (view === 'utility') embed.addFields({ name: 'Profile', value: '`Kp [@user]` • `Ksetbio <text>` • `Ksettitle <text>`' });
+          if (view === 'utility') embed.addFields({ name: 'Profile', value: '`Kp [@user]` • `Ksetbio <text>` • `Ksettitle <text>`' }, { name: 'Player Authorization', value: '`Kauth` • `Krules` • `Kstart` — read and accept rules; new player reward 50,000 coins once.' });
         }
         return { embeds: [embed], components: [select('keo_help', menuOptions, view, 'Select a category')] };
       };
