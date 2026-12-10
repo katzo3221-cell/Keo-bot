@@ -1,5 +1,5 @@
 const { EmbedBuilder, ActionRowBuilder, ButtonBuilder, ButtonStyle, MessageFlags } = require('discord.js');
-const { User } = require('../models/User');
+const { User, getUser } = require('../models/User');
 const { L, setLangCache } = require('./i18n');
 const { isOwner } = require('./helpers');
 
