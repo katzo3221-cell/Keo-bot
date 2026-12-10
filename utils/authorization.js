@@ -42,8 +42,7 @@ const NO_MENTIONS = {
   repliedUser: false,
 };
 
-const EPHEMERAL =
-  MessageFlags?.Ephemeral ?? 64;
+const EPHEMERAL = MessageFlags.Ephemeral;
 
 // ======================================
 // AUTHORIZATION STATUS
@@ -64,69 +63,23 @@ function authorizationRequired(user) {
   );
 }
 
-// ======================================
-// PENDING USER FILTER
-// ======================================
+function playerFilter(userId) {
+  return isOwner(userId) ? { userId } : { userId, isBanned: { $ne: true } };
+}
 
 function pendingFilter(userId) {
   return {
-    userId,
-
+    ...playerFilter(userId),
     $or: [
-      {
-        rulesAcceptedVersion: {
-          $lt: RULES_VERSION,
-        },
-      },
-      {
-        rulesAcceptedVersion: {
-          $exists: false,
-        },
-      },
+      { rulesAcceptedVersion: { $lt: RULES_VERSION } },
+      { rulesAcceptedVersion: { $exists: false } },
     ],
-
-    ...(isOwner(userId)
-      ? {}
-      : {
-          isBanned: {
-            $ne: true,
-          },
-        }),
   };
 }
 
-// ======================================
-// PRIVATE BUTTON
-// ======================================
-
-function button(
-  userId,
-  action,
-  label,
-  style
-) {
+function button(scope, action, label, style) {
   return new ButtonBuilder()
-    .setCustomId(
-      `${PREFIX}${RULES_VERSION}:${userId}:${action}`
-    )
-    .setLabel(label)
-    .setStyle(style);
-}
-
-// ======================================
-// PUBLIC LANGUAGE BUTTON
-// EVERY PLAYER CAN CLICK
-// ======================================
-
-function publicButton(
-  action,
-  label,
-  style
-) {
-  return new ButtonBuilder()
-    .setCustomId(
-      `${PREFIX}${RULES_VERSION}:public:${action}`
-    )
+    .setCustomId(`${PREFIX}${RULES_VERSION}:${scope}:${action}`)
     .setLabel(label)
     .setStyle(style);
 }
@@ -159,12 +112,14 @@ function publicLanguagePayload() {
 
   const row = new ActionRowBuilder()
     .addComponents(
-      publicButton(
+      button(
+        'public',
         'lang-mm',
         '🇲🇲 မြန်မာ',
         ButtonStyle.Primary
       ),
-      publicButton(
+      button(
+        'public',
         'lang-en',
         '🇬🇧 English',
         ButtonStyle.Primary
@@ -354,19 +309,8 @@ function rulesPayload(user, userId) {
 // SEND RULES
 // ======================================
 
-function sendRules(message, user) {
-  if (isAuthorized(user)) {
-    return message.reply(
-      rulesPayload(
-        user,
-        message.author.id
-      )
-    );
-  }
-
-  return message.reply(
-    publicLanguagePayload()
-  );
+function sendRules(message) {
+  return message.reply(publicLanguagePayload());
 }
 
 // ======================================
@@ -374,7 +318,7 @@ function sendRules(message, user) {
 // ATOMIC STARTER REWARD
 // ======================================
 
-async function acceptRules(userId, lang) {
+async function acceptRules(userId) {
   const eligible =
     pendingFilter(userId);
 
@@ -384,10 +328,6 @@ async function acceptRules(userId, lang) {
     rulesAcceptedVersion: RULES_VERSION,
     rulesAcceptedAt: now,
   };
-
-  if (lang === 'en' || lang === 'mm') {
-    setAccepted.lang = lang;
-  }
 
   // New player: grant exactly once.
   const granted = await User.updateOne(
@@ -462,282 +402,13 @@ async function acceptRules(userId, lang) {
     : 'unavailable';
 }
 
-// ======================================
-// BUTTON INTERACTION HANDLER
-// ======================================
+function statusPayload(content) {
+  return { content, embeds: [], components: [], allowedMentions: NO_MENTIONS };
+}
 
-async function handleRulesInteraction(i) {
-  if (
-    !i.isButton() ||
-    !i.customId.startsWith(PREFIX)
-  ) {
-    return;
-  }
-
-  const payload =
-    i.customId.slice(PREFIX.length);
-
-  const [
-    version,
-    ownerId,
-    ...actionParts
-  ] = payload.split(':');
-
-  const action =
-    actionParts.join(':');
-
-  const reply = content =>
-    i.reply({
-      content,
-      flags: EPHEMERAL,
-      allowedMentions: NO_MENTIONS,
-    });
-
-  // ====================================
-  // CHECK RULES VERSION
-  // ====================================
-
-  if (
-    version !== String(RULES_VERSION)
-  ) {
-    return reply(
-      '🔄 Rules were updated. Use `kauth` again.'
-    );
-  }
-
-  // ====================================
-  // UNIVERSAL LANGUAGE BUTTON
-  // ANY PLAYER CAN CLICK
-  // IMPORTANT: BEFORE OWNER CHECK
-  // ====================================
-
-  if (
-    ['lang-mm', 'lang-en'].includes(action)
-  ) {
-    await i.deferReply({
-      flags: EPHEMERAL,
-    });
-
-    try {
-      // Always use the actual button clicker's ID.
-      const userId = i.user.id;
-
-      const current = await getUser(
-        userId,
-        i.user.username
-      );
-
-      if (
-        current.isBanned &&
-        !isOwner(userId)
-      ) {
-        return i.editReply({
-          content: L(
-            current,
-            '🚫 သင်သည် Keo Bot အသုံးပြုခွင့် ပိတ်ပင်ခံထားရပါသည်။',
-            '🚫 You are banned from using Keo Bot.'
-          ),
-          allowedMentions: NO_MENTIONS,
-        });
-      }
-
-      const lang =
-        action === 'lang-en'
-          ? 'en'
-          : 'mm';
-
-      // Update the actual clicker's account only.
-      current.lang = lang;
-
-      await current.save();
-
-      setLangCache(
-        userId,
-        lang
-      );
-
-      // Show this player their own private rules.
-      return await i.editReply(
-        rulesPayload(
-          current,
-          userId
-        )
-      );
-
-    } catch (err) {
-      console.error(
-        '[Authorization] universal language selection error:',
-        err
-      );
-
-      return i.editReply({
-        content:
-          '⚠️ Language selection failed. Use `kauth` again.',
-        allowedMentions: NO_MENTIONS,
-      });
-    }
-  }
-
-  // ====================================
-  // INVALID PUBLIC BUTTON
-  // ====================================
-
-  if (ownerId === 'public') {
-    return reply(
-      '🔄 Please use `kauth` again.'
-    );
-  }
-
-  // ====================================
-  // PRIVATE BUTTON OWNER SECURITY
-  // ACCEPT / DECLINE MUST BE PRIVATE
-  // ====================================
-
-  if (
-    !ownerId ||
-    ownerId !== String(i.user.id)
-  ) {
-    console.error(
-      '[Authorization] OWNER MISMATCH:',
-      {
-        buttonOwner: ownerId,
-        clickedUser: i.user.id,
-        username: i.user.username,
-        customId: i.customId,
-      }
-    );
-
-    return reply(
-      '🔒 This authorization is not yours. Use `kauth`.'
-    );
-  }
-
-  // ====================================
-  // PRIVATE LANGUAGE MENU
-  // ====================================
-
-  if (action === 'language') {
-    await i.deferUpdate();
-
-    try {
-      const current = await User.findOne(
-        pendingFilter(ownerId)
-      ).lean();
-
-      if (!current) {
-        return i.followUp({
-          content:
-            '🔄 Use `kauth` to refresh your authorization status.',
-          flags: EPHEMERAL,
-          allowedMentions: NO_MENTIONS,
-        });
-      }
-
-      return await i.editReply(
-        languagePayload(
-          current,
-          ownerId
-        )
-      );
-
-    } catch (err) {
-      console.error(
-        '[Authorization] private language menu error:',
-        err
-      );
-
-      return i.followUp({
-        content:
-          '⚠️ Language selection failed. Use `kauth` again.',
-        flags: EPHEMERAL,
-        allowedMentions: NO_MENTIONS,
-      });
-    }
-  }
-
-  // ====================================
-  // ACCEPT / DECLINE
-  // ====================================
-
-  const match =
-    /^(accept|decline)-(mm|en)$/.exec(
-      action || ''
-    );
-
-  if (!match) {
-    return reply(
-      '🔄 Please open `kauth` again to choose your language.'
-    );
-  }
-
-  const [
-    ,
-    choice,
-    lang,
-  ] = match;
-
-  const t = (mm, en) =>
-    L(lang, mm, en);
-
-  // ====================================
-  // DECLINE
-  // ====================================
-
-  if (choice === 'decline') {
-    return reply(
-      t(
-        '🚫 စည်းမျဉ်းလက်ခံမှ ကစားနိုင်ပါမည်။ `kauth` ဖြင့် ပြန်လုပ်နိုင်ပါသည်။',
-        '🚫 You must accept the rules before playing. Use `kauth` later.'
-      )
-    );
-  }
-
-  // ====================================
-  // ACCEPT
-  // ====================================
-
-  await i.deferReply({
-    flags: EPHEMERAL,
-  });
-
-  let result;
-
-  try {
-    result = await acceptRules(
-      ownerId,
-      lang
-    );
-
-  } catch (err) {
-    console.error(
-      '[Authorization] acceptance error:',
-      err
-    );
-
-    return i.editReply({
-      content: t(
-        '⚠️ အတည်ပြုချက် မသေချာပါ။ `kauth` ဖြင့် ပြန်စစ်ပါ။',
-        '⚠️ Authorization not confirmed. Check `kauth` before retrying.'
-      ),
-      allowedMentions: NO_MENTIONS,
-    });
-  }
-
-  if (
-    result === 'granted' ||
-    result === 'accepted'
-  ) {
-    setLangCache(
-      ownerId,
-      lang
-    );
-  }
-
-  // ====================================
-  // RESULT MESSAGES
-  // ====================================
-
-  const messages = {
+function acceptanceMessage(result, lang) {
+  const t = (mm, en) => L(lang, mm, en);
+  return {
     granted: t(
       '✅ ကစားခွင့်ရရှိပါပြီ! 🎁 စတင်ဆု **+50,000 coins** ရရှိပါပြီ။ `khelp` သို့မဟုတ် `kcash`',
       '✅ Authorized! 🎁 You received **+50,000 coins**. Use `khelp` or `kcash`.'
@@ -757,41 +428,100 @@ async function handleRulesInteraction(i) {
       '⚠️ အတည်ပြု၍ မရပါ။ `kauth` သို့မဟုတ် Admin ထံ ဆက်သွယ်ပါ။',
       '⚠️ Authorization unavailable. Use `kauth` or contact an admin.'
     ),
-  };
+  }[result];
+}
 
-  await i.editReply({
-    content: messages[result],
-    allowedMentions: NO_MENTIONS,
-  });
-
-  // ====================================
-  // UPDATE COMPLETED PRIVATE MESSAGE
-  // ====================================
-
-  if (result !== 'unavailable') {
-    const done = new EmbedBuilder()
-      .setColor('#2ECC71')
-      .setTitle(
-        t(
-          '✅ ကစားခွင့် ရရှိပါပြီ',
-          '✅ Authorized'
-        )
-      )
-      .setDescription(
-        messages[result]
-      );
-
-    await i.message.edit({
-      embeds: [done],
-      components: [],
-      allowedMentions: NO_MENTIONS,
-    }).catch(err => {
-      console.error(
-        '[Authorization] completed message edit error:',
-        err
-      );
-    });
+async function showPlayerRules(user, lang) {
+  let current = await getUser(user.id, user.username);
+  if (lang && (!current.isBanned || isOwner(user.id))) {
+    current = await User.findOneAndUpdate(
+      playerFilter(user.id),
+      { $set: { lang } },
+      { returnDocument: 'after' }
+    ).lean();
   }
+
+  if (!current || (current.isBanned && !isOwner(user.id))) {
+    return statusPayload(L(
+      lang || user.id,
+      '🚫 သင်သည် Keo Bot အသုံးပြုခွင့် ပိတ်ပင်ခံထားရပါသည်။',
+      '🚫 You are banned from using Keo Bot.'
+    ));
+  }
+
+  setLangCache(user.id, current.lang);
+  return lang || isAuthorized(current)
+    ? rulesPayload(current, user.id)
+    : languagePayload(current, user.id);
+}
+
+async function handleRulesInteraction(i) {
+  if (!i.isButton() || !i.customId.startsWith(PREFIX) || i.deferred || i.replied) return;
+
+  const [version, scope, action, extra] = i.customId.slice(PREFIX.length).split(':');
+  const reply = content => i.reply({ ...statusPayload(content), flags: EPHEMERAL });
+
+  if (version !== String(RULES_VERSION)) {
+    return reply('🔄 Rules were updated. Use `kauth` again.');
+  }
+
+  const match = /^(lang|accept|decline)-(mm|en)$/.exec(action || '');
+  if (
+    extra !== undefined ||
+    (scope !== 'public' && !/^\d+$/.test(scope)) ||
+    (!match && action !== 'language') ||
+    (scope === 'public' && match?.[1] !== 'lang')
+  ) {
+    return reply('🔄 Please open `kauth` again to choose your language.');
+  }
+
+  const [, choice, lang] = match || [];
+  const userId = i.user.id;
+  const privatePrompt = scope !== 'public' && i.message.flags.has(EPHEMERAL);
+
+  if (privatePrompt && scope !== userId) {
+    return reply('🔒 This authorization is not yours. Use `kauth`.');
+  }
+
+  // Older channel messages carry the panel creator's ID even on rules buttons.
+  // Open a private prompt for the clicker before accepting any rules.
+  if (privatePrompt) {
+    await i.deferUpdate();
+  } else {
+    await i.deferReply({ flags: EPHEMERAL });
+  }
+
+  const accepting = privatePrompt && choice === 'accept';
+  let payload;
+  try {
+    if (accepting) {
+      const result = await acceptRules(userId);
+      payload = statusPayload(acceptanceMessage(result, lang));
+    } else if (privatePrompt && choice === 'decline') {
+      payload = statusPayload(L(
+        lang,
+        '🚫 စည်းမျဉ်းလက်ခံမှ ကစားနိုင်ပါမည်။ `kauth` ဖြင့် ပြန်လုပ်နိုင်ပါသည်။',
+        '🚫 You must accept the rules before playing. Use `kauth` later.'
+      ));
+    } else {
+      payload = await showPlayerRules(i.user, choice === 'lang' ? lang : undefined);
+    }
+  } catch (err) {
+    console.error('[Authorization] player data operation failed', {
+      code: typeof err?.code === 'number' ? err.code : undefined,
+    });
+    payload = statusPayload(accepting
+      ? L(
+          lang,
+          '⚠️ အတည်ပြုချက် မသေချာပါ။ `kauth` ဖြင့် ပြန်စစ်ပါ။',
+          '⚠️ Authorization could not be confirmed. Check `kauth` before retrying.'
+        )
+      : '⚠️ The authorization prompt could not be loaded. Try `kauth` again.');
+  }
+
+  // For a private prompt, this edits the source through the interaction webhook.
+  // For a public panel, this completes the new ephemeral reply.
+  return i.editReply(payload);
 }
 
 // ======================================
