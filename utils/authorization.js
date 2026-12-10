@@ -115,7 +115,7 @@ function button(
 
 // ======================================
 // PUBLIC LANGUAGE BUTTON
-// Every player can click this.
+// EVERY PLAYER CAN CLICK
 // ======================================
 
 function publicButton(
@@ -263,7 +263,6 @@ function rulesPayload(user, userId) {
         '**📜 Game Rules**'
       ),
 
-      // Old Rule 1 removed.
       t(
         '**1.** အကောင့်အများအပြားဖြင့် စတင်ဆု ထပ်မံရယူခြင်း မပြုရ။',
         '**1.** No alternate-account starter reward farming.'
@@ -365,8 +364,6 @@ function sendRules(message, user) {
     );
   }
 
-  // All players can click the shared language menu.
-  // Their next rules screen will be private.
   return message.reply(
     publicLanguagePayload()
   );
@@ -496,7 +493,10 @@ async function handleRulesInteraction(i) {
       allowedMentions: NO_MENTIONS,
     });
 
-  // Check rules version.
+  // ====================================
+  // CHECK RULES VERSION
+  // ====================================
+
   if (
     version !== String(RULES_VERSION)
   ) {
@@ -506,27 +506,22 @@ async function handleRulesInteraction(i) {
   }
 
   // ====================================
-  // PUBLIC LANGUAGE BUTTON
+  // UNIVERSAL LANGUAGE BUTTON
   // ANY PLAYER CAN CLICK
+  // IMPORTANT: BEFORE OWNER CHECK
   // ====================================
 
-  if (ownerId === 'public') {
-    if (
-      !['lang-mm', 'lang-en'].includes(action)
-    ) {
-      return reply(
-        '🔄 Please use `kauth` again.'
-      );
-    }
-
+  if (
+    ['lang-mm', 'lang-en'].includes(action)
+  ) {
     await i.deferReply({
       flags: EPHEMERAL,
     });
 
     try {
+      // Always use the actual button clicker's ID.
       const userId = i.user.id;
 
-      // Load the account of the actual button clicker.
       const current = await getUser(
         userId,
         i.user.username
@@ -551,7 +546,7 @@ async function handleRulesInteraction(i) {
           ? 'en'
           : 'mm';
 
-      // Save the selected language to this player's account.
+      // Update the actual clicker's account only.
       current.lang = lang;
 
       await current.save();
@@ -571,7 +566,7 @@ async function handleRulesInteraction(i) {
 
     } catch (err) {
       console.error(
-        '[Authorization] public language selection error:',
+        '[Authorization] universal language selection error:',
         err
       );
 
@@ -584,7 +579,18 @@ async function handleRulesInteraction(i) {
   }
 
   // ====================================
+  // INVALID PUBLIC BUTTON
+  // ====================================
+
+  if (ownerId === 'public') {
+    return reply(
+      '🔄 Please use `kauth` again.'
+    );
+  }
+
+  // ====================================
   // PRIVATE BUTTON OWNER SECURITY
+  // ACCEPT / DECLINE MUST BE PRIVATE
   // ====================================
 
   if (
@@ -607,35 +613,16 @@ async function handleRulesInteraction(i) {
   }
 
   // ====================================
-  // PRIVATE LANGUAGE SELECTION
+  // PRIVATE LANGUAGE MENU
   // ====================================
 
-  if (
-    ['lang-mm', 'lang-en', 'language'].includes(action)
-  ) {
+  if (action === 'language') {
     await i.deferUpdate();
 
     try {
-      const lang =
-        action === 'language'
-          ? null
-          : action.slice(5);
-
-      const current = lang
-        ? await User.findOneAndUpdate(
-            pendingFilter(ownerId),
-            {
-              $set: {
-                lang,
-              },
-            },
-            {
-              returnDocument: 'after',
-            }
-          ).lean()
-        : await User.findOne(
-            pendingFilter(ownerId)
-          ).lean();
+      const current = await User.findOne(
+        pendingFilter(ownerId)
+      ).lean();
 
       if (!current) {
         return i.followUp({
@@ -646,28 +633,16 @@ async function handleRulesInteraction(i) {
         });
       }
 
-      if (lang) {
-        setLangCache(
-          ownerId,
-          current.lang
-        );
-      }
-
       return await i.editReply(
-        lang
-          ? rulesPayload(
-              current,
-              ownerId
-            )
-          : languagePayload(
-              current,
-              ownerId
-            )
+        languagePayload(
+          current,
+          ownerId
+        )
       );
 
     } catch (err) {
       console.error(
-        '[Authorization] language selection error:',
+        '[Authorization] private language menu error:',
         err
       );
 
@@ -704,6 +679,10 @@ async function handleRulesInteraction(i) {
   const t = (mm, en) =>
     L(lang, mm, en);
 
+  // ====================================
+  // DECLINE
+  // ====================================
+
   if (choice === 'decline') {
     return reply(
       t(
@@ -712,6 +691,10 @@ async function handleRulesInteraction(i) {
       )
     );
   }
+
+  // ====================================
+  // ACCEPT
+  // ====================================
 
   await i.deferReply({
     flags: EPHEMERAL,
@@ -750,6 +733,10 @@ async function handleRulesInteraction(i) {
     );
   }
 
+  // ====================================
+  // RESULT MESSAGES
+  // ====================================
+
   const messages = {
     granted: t(
       '✅ ကစားခွင့်ရရှိပါပြီ! 🎁 စတင်ဆု **+50,000 coins** ရရှိပါပြီ။ `khelp` သို့မဟုတ် `kcash`',
@@ -777,8 +764,10 @@ async function handleRulesInteraction(i) {
     allowedMentions: NO_MENTIONS,
   });
 
-  // Update only the private rules message.
-  // Do not change any other player's message.
+  // ====================================
+  // UPDATE COMPLETED PRIVATE MESSAGE
+  // ====================================
+
   if (result !== 'unavailable') {
     const done = new EmbedBuilder()
       .setColor('#2ECC71')
