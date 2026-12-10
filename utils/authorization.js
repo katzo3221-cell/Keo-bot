@@ -109,10 +109,29 @@ async function acceptRules(userId, lang) {
 
 async function handleRulesInteraction(i) {
   if (!i.isButton() || !i.customId.startsWith(PREFIX)) return;
-  const [, version, ownerId, action] = i.customId.split(':');
-  const reply = content => i.reply({ content, flags: EPHEMERAL, allowedMentions: NO_MENTIONS });
-  if (ownerId !== i.user.id) return reply('🔒 This authorization is not yours. Use `kauth`.');
-  if (version !== String(RULES_VERSION)) return reply('🔄 Rules were updated. Use `kauth` again.');
+  const payload = i.customId.slice(PREFIX.length);
+const [version, ownerId, ...actionParts] = payload.split(':');
+const action = actionParts.join(':');
+
+const reply = content => i.reply({
+  content,
+  flags: EPHEMERAL,
+  allowedMentions: NO_MENTIONS
+});
+
+if (!ownerId || ownerId !== String(i.user.id)) {
+  console.error('[Authorization] OWNER MISMATCH:', {
+    buttonOwner: ownerId,
+    clickedUser: i.user.id,
+    username: i.user.username,
+    customId: i.customId
+  });
+
+  return reply(
+    '🔒 Authorization owner mismatch. Please use `kauth` again.'
+  );
+}
+ if (version !== String(RULES_VERSION)) return reply('🔄 Rules were updated. Use `kauth` again.');
   if (['lang-mm', 'lang-en', 'language'].includes(action)) {
     await i.deferUpdate();
     try {
