@@ -1,6 +1,14 @@
 const assert = require('node:assert/strict');
 const { test } = require('node:test');
-const { MessageFlags, MessageFlagsBitField } = require('discord.js');
+const {
+  ButtonInteraction,
+  Client,
+  ComponentType,
+  InteractionResponseType,
+  InteractionType,
+  MessageFlags,
+  MessageFlagsBitField,
+} = require('discord.js');
 const { User } = require('../models/User');
 const { getLang } = require('../utils/i18n');
 const { handleRulesInteraction, isAuthorized } = require('../utils/authorization');
@@ -67,7 +75,7 @@ function mockCollection(t, users = []) {
   return records;
 }
 
-function click(customId, { userId = PLAYER, ephemeral = false } = {}) {
+function click(customId, { userId = PLAYER, ephemeral = false, message } = {}) {
   const calls = [];
   const acknowledge = (interaction, method) => {
     assert.ok(!interaction.replied && !interaction.deferred, 'interaction already acknowledged');
@@ -79,7 +87,7 @@ function click(customId, { userId = PLAYER, ephemeral = false } = {}) {
     customId,
     user: { id: userId, username: 'test-player' },
     isButton: () => true,
-    message: {
+    message: message ?? {
       flags: new MessageFlagsBitField(ephemeral ? MessageFlags.Ephemeral : 0),
       edit: () => assert.fail('source message must not be edited via channel API'),
     },
@@ -121,7 +129,7 @@ test('two players use the same panel from an authorized creator with independent
   assert.deepEqual([mm, en], ['keo_rules:1:public:lang-mm', 'keo_rules:1:public:lang-en']);
 
   const english = click(en);
-  const burmese = click(mm, { userId: SECOND_PLAYER });
+  const burmese = click(mm, { userId: SECOND_PLAYER, message: english.message });
   await Promise.all([handleRulesInteraction(english), handleRulesInteraction(burmese)]);
 
   for (const interaction of [english, burmese]) {
@@ -152,7 +160,17 @@ test('two players use the same panel from an authorized creator with independent
   assert.ok(users.get(PLAYER).rulesAcceptedAt instanceof Date);
   assert.equal(isAuthorized(users.get(SECOND_PLAYER)), false);
   assert.equal(users.get(SECOND_PLAYER).balance, 0);
+
+  const firstPlayerAfterAccepting = structuredClone(users.get(PLAYER));
+  const acceptSecond = click(acceptMm, { userId: SECOND_PLAYER, ephemeral: true });
+  await handleRulesInteraction(acceptSecond);
+  assert.deepEqual(acceptSecond.calls, ['deferUpdate', 'editReply']);
+  assert.equal(isAuthorized(users.get(SECOND_PLAYER)), true);
+  assert.equal(users.get(SECOND_PLAYER).lang, 'mm');
+  assert.equal(users.get(SECOND_PLAYER).balance, 50000);
+  assert.deepEqual(users.get(PLAYER), firstPlayerAfterAccepting);
   assert.deepEqual(users.get(CREATOR), creator);
+  assert.deepEqual(buttonIds(panel), [mm, en]);
 });
 
 test('legacy public buttons carrying a different creator ID start the clicker’s own flow', async t => {
@@ -175,6 +193,17 @@ test('legacy public buttons carrying a different creator ID start the clicker’
   await handleRulesInteraction(legacyLanguage);
   assert.equal(buttonIds(legacyLanguage.payload)[0], `keo_rules:1:${PLAYER}:accept-en`);
   assert.deepEqual(users.get(PLAYER), { ...player, lang: 'en' });
+
+  const creatorClick = click(`keo_rules:1:${CREATOR}:accept-en`, { userId: CREATOR });
+  await handleRulesInteraction(creatorClick);
+  assert.deepEqual(creatorClick.calls, ['deferReply', 'editReply']);
+  assert.equal(User.collection.updateOne.mock.callCount(), 0);
+  assert.deepEqual(users.get(CREATOR), creator);
+
+  const [privateAcceptId] = buttonIds(legacyLanguage.payload);
+  await handleRulesInteraction(click(privateAcceptId, { ephemeral: true }));
+  assert.equal(isAuthorized(users.get(PLAYER)), true);
+  assert.equal(users.get(PLAYER).balance, player.balance);
   assert.deepEqual(users.get(CREATOR), creator);
 });
 
@@ -202,13 +231,27 @@ test('retrying concurrent private accept clicks grants the starter balance once'
   const acceptance = Array.from({ length: 2 }, () => click(acceptId, { ephemeral: true }));
   await Promise.all(acceptance.map(handleRulesInteraction));
   assert.deepEqual(acceptance.map(i => i.calls), Array(2).fill(['deferUpdate', 'editReply']));
-  const messages = acceptance.map(i => i.payload.content).join('\n');
-  assert.match(messages, /received \*\*\+50,000 coins/);
-  assert.match(messages, /Already authorized/);
+  const messages = acceptance.map(i => i.payload.content);
+  assert.equal(messages.filter(message => /received \*\*\+50,000 coins/.test(message)).length, 1);
+  assert.equal(messages.filter(message => /Already authorized/.test(message)).length, 1);
   const player = users.get(PLAYER);
+  assert.equal(isAuthorized(player), true);
   assert.equal(player.balance, 50000);
   assert.equal(player.starterGrantPending, false);
   assert.ok(player.starterGrantClaimedAt instanceof Date);
+
+  const rewardAttempts = User.collection.updateOne.mock.calls
+    .map(call => call.arguments)
+    .filter(([, update]) => update.$inc?.balance === 50000);
+  assert.equal(rewardAttempts.length, 2);
+  for (const [filter, update] of rewardAttempts) {
+    assert.equal(filter.userId, PLAYER);
+    assert.equal(filter.starterGrantPending, true);
+    assert.equal(filter.starterGrantClaimedAt, null);
+    assert.equal(update.$set.rulesAcceptedVersion, 1);
+    assert.equal(update.$set.starterGrantPending, false);
+    assert.ok(update.$set.starterGrantClaimedAt instanceof Date);
+  }
 });
 
 test('private language changes stay on the private prompt and acceptance preserves the selected language', async t => {
@@ -307,6 +350,93 @@ test('a failed Discord edit is propagated without a second acknowledgement or ed
   await assert.rejects(handleRulesInteraction(select), /webhook expired/);
   assert.deepEqual(select.calls, ['deferReply']);
   assert.equal(edit.mock.callCount(), 1);
+});
+
+test('retrying acceptance after a failed Discord confirmation preserves the committed reward', async t => {
+  const users = mockCollection(t, [{ userId: PLAYER, lang: 'en', balance: 0, starterGrantPending: true }]);
+  const acceptId = `keo_rules:1:${PLAYER}:accept-en`;
+  const first = click(acceptId, { ephemeral: true });
+  const edit = t.mock.method(first, 'editReply', async () => {
+    throw new Error('confirmation could not be delivered');
+  });
+  await assert.rejects(handleRulesInteraction(first), /confirmation could not be delivered/);
+  assert.deepEqual(first.calls, ['deferUpdate']);
+  assert.equal(edit.mock.callCount(), 1);
+  const committed = structuredClone(users.get(PLAYER));
+  assert.equal(isAuthorized(committed), true);
+  assert.equal(committed.balance, 50000);
+  assert.ok(committed.starterGrantClaimedAt instanceof Date);
+
+  const retry = click(acceptId, { ephemeral: true });
+  await handleRulesInteraction(retry);
+  assert.deepEqual(retry.calls, ['deferUpdate', 'editReply']);
+  assert.match(retry.payload.content, /Already authorized/);
+  assert.deepEqual(users.get(PLAYER), committed);
+});
+
+test('discord.js acknowledges public and private clicks and edits each reply through its webhook', async t => {
+  const users = mockCollection(t, [{ userId: PLAYER, lang: 'mm', balance: 25 }]);
+  const client = new Client({ intents: [] });
+  const responses = [];
+  const applicationId = '100000000000000004';
+  const channelId = '100000000000000005';
+  const rulesMessageId = '100000000000000006';
+  t.mock.method(client.rest, 'post', async (route, { body }) => {
+    responses.push({ method: 'POST', route, body });
+  });
+  t.mock.method(client.rest, 'patch', async (route, { body }) => {
+    responses.push({ method: 'PATCH', route, body });
+    return {
+      id: rulesMessageId,
+      channel_id: channelId,
+      flags: MessageFlags.Ephemeral,
+      content: body.content ?? '',
+      embeds: body.embeds,
+      components: body.components,
+    };
+  });
+
+  const publicId = '100000000000000007';
+  const privateId = '100000000000000009';
+  const publicToken = 'simulated-public-interaction';
+  const privateToken = 'simulated-private-interaction';
+  const interaction = (id, token, customId, messageId, flags) =>
+    new ButtonInteraction(client, {
+      id,
+      application_id: applicationId,
+      type: InteractionType.MessageComponent,
+      token,
+      authorizing_integration_owners: {},
+      user: { id: PLAYER, username: 'test-player' },
+      entitlements: [],
+      message: { id: messageId, channel_id: channelId, flags },
+      data: { component_type: ComponentType.Button, custom_id: customId },
+    });
+  const publicClick = interaction(publicId, publicToken, 'keo_rules:1:public:lang-en', '100000000000000008', 0);
+  await handleRulesInteraction(publicClick);
+  const rulesReply = responses[1].body;
+  const privateClick = interaction(
+    privateId,
+    privateToken,
+    rulesReply.components[0].components[0].custom_id,
+    rulesMessageId,
+    MessageFlags.Ephemeral
+  );
+  await handleRulesInteraction(privateClick);
+
+  assert.deepEqual(responses.map(({ method, route }) => [method, decodeURIComponent(route)]), [
+    ['POST', `/interactions/${publicId}/${publicToken}/callback`],
+    ['PATCH', `/webhooks/${applicationId}/${publicToken}/messages/@original`],
+    ['POST', `/interactions/${privateId}/${privateToken}/callback`],
+    ['PATCH', `/webhooks/${applicationId}/${privateToken}/messages/@original`],
+  ]);
+  assert.equal(responses[0].body.type, InteractionResponseType.DeferredChannelMessageWithSource);
+  assert.equal(responses[0].body.data.flags, MessageFlags.Ephemeral);
+  assert.equal(responses[2].body.type, InteractionResponseType.DeferredMessageUpdate);
+  assert.deepEqual(responses[3].body.components, []);
+  assert.match(responses[3].body.content, /Authorized/);
+  assert.equal(isAuthorized(users.get(PLAYER)), true);
+  assert.equal(users.get(PLAYER).balance, 25);
 });
 
 test('authorization does not confer access to an owner-only command', async t => {
