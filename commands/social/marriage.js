@@ -330,6 +330,8 @@ module.exports = [
   {
     names: ['divorce'],
     async execute(message, args, user) {
+      const lockedMessage = L(user, '🔒 မတော်တဆ ကွာရှင်းမှုကာကွယ်ရန် Divorce Command ကို ပိတ်ထားပါသည်။ ပြန်ဖွင့်ရန် Bot Owner ထံ ဆက်သွယ်ပါ။', '🔒 Divorce protection is enabled for this account. Contact the bot owner to unlock it.');
+      if (user.divorceLocked === true) return message.reply(lockedMessage);
       if (!user.marriedTo) {
         return message.reply(
           L(user, '💔 သင်သည် လက်ထပ်ထားခြင်း မရှိပါဘူး!', '💔 You are not married!')
@@ -406,11 +408,13 @@ module.exports = [
               const a = await User.findOne({userId:message.author.id}).session(session);
               const b = await User.findOne({userId:oldPartnerId}).session(session);
               if (!a || a.isBanned || a.marriedTo !== oldPartnerId) return false;
+              if (a.divorceLocked === true) return 'locked';
               const clear = {marriedTo:null,marriedToName:null,marriedRing:null,marriedAt:null};
               Object.assign(a,clear); await a.save({session});
               if (b && b.marriedTo === message.author.id) { Object.assign(b,clear); await b.save({session}); }
               return true;
             });
+            if (changed === 'locked') return await i.editReply({content:lockedMessage,embeds:[],components:[]});
             if (!changed) return await i.editReply({content:L(user,'❌ လက်ထပ်မှု အခြေအနေ ပြောင်းသွားပါသည်။','❌ Relationship changed. Cancelled.'),embeds:[],components:[]});
             return await i.editReply({
               embeds: [
