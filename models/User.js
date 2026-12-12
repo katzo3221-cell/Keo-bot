@@ -191,6 +191,12 @@ const userSchema = new mongoose.Schema({
     default: null,
   },
 
+  // Reversible per-player protection against accidental divorce.
+  divorceLocked: {
+    type: Boolean,
+    default: false,
+  },
+
   // ======================================
   // ANIMAL COLLECTION
   // ======================================
