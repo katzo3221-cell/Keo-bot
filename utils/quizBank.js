@@ -6,8 +6,7 @@ const LEVELS = Object.freeze(['easy','medium','hard','expert','legendary']);
 const REWARDS = Object.freeze([500,1000,2000,3000,5000]);
 const TIMES = Object.freeze([30,25,20,20,15]);
 const LADDER = Object.freeze([500,1000,2000,3500,5000,8000,12000,20000,35000,50000]);
-const API_CATEGORIES = {9:'general',10:'literature',11:'movies',12:'music',14:'movies',15:'gaming',17:'science',18:'computer',19:'math',21:'sports',22:'geography',23:'history',27:'animals',29:'anime',31:'anime'};
-const normalize = s => String(s).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}]+/gu,' ').trim();
+const normalize = s => String(s).normalize('NFKC').toLowerCase().replace(/[^\p{L}\p{N}\p{M}+×−-]+/gu,' ').trim();
 const idFor = q => createHash('sha256').update(normalize(q)).digest('hex');
 function valid(q) {
   return !!q && CATEGORIES.includes(q.category) && LEVELS.includes(q.level) && typeof q.id==='string' && typeof q.text==='string' && q.text.length>0 && q.text.length<=500 && Array.isArray(q.options) && q.options.length===4 && q.options.every(x=>typeof x==='string' && x.length>0 && x.length<=150 && normalize(x)) && new Set(q.options.map(normalize)).size===4 && Number.isInteger(q.answer) && q.answer>=0 && q.answer<4;
@@ -71,6 +70,12 @@ async function pick({lang='mm',category='random',level=null,unseen,rng=randomInt
       const q=await unseen(api);
       if(q) return present(q,rng);
     }
+  }
+  // Prefer one random category, avoiding overrepresentation by the generated math bank.
+  if(category==='random') {
+    const preferred=CATEGORIES[rng(CATEGORIES.length)];
+    const preferredQuestion=await pick({lang,category:preferred,level,unseen,rng,fetcher});
+    if(preferredQuestion)return preferredQuestion;
   }
   const start=rng(LOCAL_COUNT);
   let batch=[];
