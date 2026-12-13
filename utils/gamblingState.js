@@ -1,6 +1,12 @@
 const { L } = require('./i18n');
 
 const MAX_BET = 250000;
+const MAX_BET_OVERRIDE = 5000000;
+
+function getMaxBet(user) {
+  const value = user?.maxBetOverride;
+  return Number.isSafeInteger(value) && value >= MAX_BET && value <= MAX_BET_OVERRIDE ? value : MAX_BET;
+}
 const LOCK_TTL_MS = 5 * 60 * 1000;
 
 const processingUsers = new Set();
@@ -87,7 +93,7 @@ const sleep = ms =>
 // PARSE BET
 // ==========================================
 
-function parseBet(rawArg, balance) {
+function parseBet(rawArg, balance, maxBet = MAX_BET) {
   if (!rawArg) return NaN;
 
   const cleaned = String(rawArg)
@@ -98,7 +104,7 @@ function parseBet(rawArg, balance) {
   if (cleaned === 'all') {
     return Math.min(
       Math.floor(balance),
-      MAX_BET
+      maxBet
     );
   }
 
@@ -151,9 +157,11 @@ function validateBet(
     return insufficient();
   }
 
+  const maxBet = getMaxBet(user);
   const bet = parseBet(
     rawArg,
-    balance
+    balance,
+    maxBet
   );
 
   if (
@@ -164,13 +172,13 @@ function validateBet(
     return invalid();
   }
 
-  if (bet > MAX_BET) {
+  if (bet > maxBet) {
     return {
       bet: null,
       error: L(
         user,
-        `❌ တစ်ပွဲလျှင် အများဆုံး **${MAX_BET.toLocaleString()} coins** အထိသာ လောင်းနိုင်ပါတယ်!`,
-        `❌ Maximum bet per game is **${MAX_BET.toLocaleString()} coins**!`
+        `❌ တစ်ပွဲလျှင် အများဆုံး **${maxBet.toLocaleString()} coins** အထိသာ လောင်းနိုင်ပါတယ်!`,
+        `❌ Maximum bet per game is **${maxBet.toLocaleString()} coins**!`
       ),
     };
   }
@@ -271,6 +279,7 @@ function formatHand(
 
 module.exports = {
   MAX_BET,
+  getMaxBet,
   activeGambling,
   processingUsers,
   sleep,

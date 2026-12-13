@@ -13,7 +13,7 @@ const {
   processingUsers,
   sleep,
   validateBet,
-  MAX_BET,
+  getMaxBet,
 } = require('../../utils/gamblingState');
 
 const { L } =
@@ -180,7 +180,7 @@ function buildButtons(
           )
           .setDisabled(
             disabled ||
-            doubleBet > MAX_BET
+            doubleBet > getMaxBet(user)
           )
       );
 
@@ -600,7 +600,7 @@ module.exports = [
           if (
             !Number.isSafeInteger(nextBet) ||
             nextBet < 1 ||
-            nextBet > MAX_BET
+            nextBet > getMaxBet(user)
           ) {
             return replyEphemeral(
               i,
@@ -637,6 +637,12 @@ module.exports = [
 
             if (collector.ended) return;
 
+            const freshUser = await User.findOne({ userId }).lean();
+            if (!freshUser || freshUser.isBanned || validateBet(String(nextBet), freshUser.balance, 'Kcf <amount>', freshUser).error) {
+              collector.stop('ineligible');
+              await gameMsg.edit({ content: L(user, '❌ လောင်းကြေး သို့မဟုတ် လက်ကျန်ငွေ မမှန်ပါ။', '❌ Bet limit or balance no longer allows this round.'), components: [] });
+              return;
+            }
             currentBet = nextBet;
 
             const res =
@@ -646,7 +652,7 @@ module.exports = [
                 message,
                 nextBet,
                 match[1],
-                user
+                freshUser
               );
 
             if (res.insufficient) {

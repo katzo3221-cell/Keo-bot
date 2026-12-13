@@ -16,6 +16,7 @@ const {
   activeGambling,
   processingUsers,
   validateBet,
+  getMaxBet,
   extractBetAndOpponent,
 } = require('../../utils/gamblingState');
 
@@ -281,6 +282,10 @@ module.exports = [
             '❌ This player is unavailable.'
           )
         );
+      }
+
+      if (bet > getMaxBet(oppUser)) {
+        return message.reply(L(user, '❌ ပြိုင်ဘက်၏ လောင်းကြေးကန့်သတ်ချက်ထက် ကျော်နေပါသည်။', '❌ Bet exceeds the opponent’s individual limit.'));
       }
 
       if (oppUser.balance < bet) {
@@ -864,7 +869,9 @@ module.exports = [
             freshP1.isBanned ||
             freshP2.isBanned ||
             freshP1.balance < bet ||
-            freshP2.balance < bet
+            freshP2.balance < bet ||
+            bet > getMaxBet(freshP1) ||
+            bet > getMaxBet(freshP2)
           ) {
             await showResult(
               '#E74C3C',

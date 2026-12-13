@@ -16,6 +16,7 @@ const {
   activeGambling,
   processingUsers,
   validateBet,
+  getMaxBet,
   extractBetAndOpponent,
   createShuffledDeck,
   formatHand,
@@ -187,7 +188,7 @@ async function eligible(uid, bet) {
     user &&
     !user.isBanned &&
     Number.isSafeInteger(user.balance) &&
-    user.balance >= bet
+    user.balance >= bet && bet <= getMaxBet(user)
   );
 }
 
@@ -904,7 +905,7 @@ async function playPvp(
 
   if (
     oppUser.isBanned ||
-    oppUser.balance < bet
+    oppUser.balance < bet || bet > getMaxBet(oppUser)
   ) {
     return message.reply(
       rejectedPayload(user)
