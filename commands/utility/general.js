@@ -349,7 +349,7 @@ module.exports = [
           embed.setDescription(L(user, 'ကြိုဆိုပါတယ်! Category ရွေးပြီး Command များကြည့်ပါ။', 'Welcome! Choose a category to explore commands.'));
           embed.addFields(groups.slice(1).map(g => ({ name: `${g.emoji} ${g.label}`, value: `\`Khelp ${g.value}\``, inline: true })));
         } else {
-          embed.addFields(group.indexes.map(i => fields[i]));
+          if (group.indexes.length) embed.addFields(group.indexes.map(i => fields[i]));
           if (view === 'quiz') embed.addFields({ name: '🧠 Quiz Center', value: L(user, '`Kquiz [category] [difficulty]` — အခမဲ့၊ 30s\n`Kquiz tournament` — 10 stages၊ တစ်နေ့တစ်ကြိမ်\n`Kquiz @user <bet>` — 5 questions\n`Kquiz daily` — 5 questions\n`Kquiz event` — server manager\n`Kquiz categories`, `Kquiz stats`, `Kquiz top`, `Kquiz help`', '`Kquiz [category] [difficulty]` — free, 30s\n`Kquiz tournament` — 10 stages, once per day\n`Kquiz @user <bet>` — 5 questions\n`Kquiz daily` — 5 questions\n`Kquiz event` — server manager\n`Kquiz categories`, `Kquiz stats`, `Kquiz top`, `Kquiz help`') });
           if (view === 'social') embed.addFields({name:'🍀 Pray & Curse',value:'`Kpray [@user]` • `Kcurse [@user]` • `Kluck [@user]` • `Kcurse on/off` • `Kcd`\nFree • Shared 10m • Permanent stacks • No expiry'});
           if (view === 'utility') embed.addFields({ name: 'Profile', value: '`Kp [@user]` • `Ksetbio <text>` • `Ksettitle <text>`' }, { name: 'Player Authorization', value: '`Kauth` • `Krules` • `Kstart` — read and accept rules; new player reward 50,000 coins once.' });
