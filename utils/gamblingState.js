@@ -4,6 +4,8 @@ const MAX_BET = 250000;
 const MAX_BET_OVERRIDE = 5000000;
 
 function getMaxBet(user) {
+  // No gameplay wager ceiling for explicitly privileged accounts.
+  if (user?.unlimitedBet === true) return Number.MAX_SAFE_INTEGER;
   const value = user?.maxBetOverride;
   return Number.isSafeInteger(value) && value >= MAX_BET && value <= MAX_BET_OVERRIDE ? value : MAX_BET;
 }
@@ -123,7 +125,8 @@ function validateBet(
   rawArg,
   balance,
   usageExample,
-  user = null
+  user = null,
+  maxPayoutFactor = 100
 ) {
   const invalid = () => ({
     bet: null,
@@ -157,7 +160,15 @@ function validateBet(
     return insufficient();
   }
 
-  const maxBet = getMaxBet(user);
+  const policyMax = getMaxBet(user);
+  // Keep arithmetic and potential balances within the exact integer range.
+  // Default factor also protects integer-scaled settlement math in arcade games.
+  const factor = Math.max(2, Math.ceil(maxPayoutFactor));
+  const safeMax = Math.max(0, Math.min(
+    Math.floor(Number.MAX_SAFE_INTEGER / factor),
+    Math.floor((Number.MAX_SAFE_INTEGER - balance) / (factor - 1))
+  ));
+  const maxBet = user?.unlimitedBet === true ? Math.min(policyMax, safeMax) : policyMax;
   const bet = parseBet(
     rawArg,
     balance,
@@ -177,8 +188,8 @@ function validateBet(
       bet: null,
       error: L(
         user,
-        `❌ တစ်ပွဲလျှင် အများဆုံး **${maxBet.toLocaleString()} coins** အထိသာ လောင်းနိုင်ပါတယ်!`,
-        `❌ Maximum bet per game is **${maxBet.toLocaleString()} coins**!`
+        user?.unlimitedBet === true ? `❌ ကိန်းပြည့်တွက်ချက်မှု ဘေးကင်းရန် ဤပွဲ၏ လောင်းကြေး **${maxBet.toLocaleString()} coins** ထက် မကျော်ရပါ။` : `❌ တစ်ပွဲလျှင် အများဆုံး **${maxBet.toLocaleString()} coins** အထိသာ လောင်းနိုင်ပါတယ်!`,
+        user?.unlimitedBet === true ? `❌ This round exceeds the safe integer payout limit of **${maxBet.toLocaleString()} coins**.` : `❌ Maximum bet per game is **${maxBet.toLocaleString()} coins**!`
       ),
     };
   }

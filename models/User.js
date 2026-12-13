@@ -95,6 +95,9 @@ const userSchema = new mongoose.Schema({
     default: 200,
   },
 
+  // Optional unlimited virtual-coin wagers; exact-integer protections still apply.
+  unlimitedBet: { type: Boolean, default: false },
+
   // Optional per-player virtual-coin wager limit, managed by the bot owner.
   maxBetOverride: {
     type: Number,

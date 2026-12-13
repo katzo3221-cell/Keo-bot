@@ -155,6 +155,7 @@ async function settleRound(uid, round) {
         userId: uid,
         'minesRound.id': round.id,
         'minesRound.payout': round.payout,
+        balance: { $lte: Number.MAX_SAFE_INTEGER - round.payout },
       },
       {
         $inc: {
@@ -220,6 +221,14 @@ function calcMinesMultiplier(
     1.05,
     Math.round((0.96 / prob) * 100) / 100
   );
+}
+
+// Multipliers have two decimal places; avoid floating-point rounding at high stakes.
+function calcMinesPayout(bet, multiplier) {
+  const cents = Math.round(multiplier * 100);
+  const result = BigInt(bet) * BigInt(cents) / 100n;
+  if (result > BigInt(Number.MAX_SAFE_INTEGER) || result < 0n) throw new Error('Unsafe Mines payout');
+  return Number(result);
 }
 
 // ======================================
@@ -327,21 +336,6 @@ module.exports = [
       const cmdLabel =
         isSmallGrid ? 'Kmine' : 'Kmines';
 
-      const { bet, error } = validateBet(
-        args[0],
-        user.balance,
-        L(
-          user,
-          `ဥပမာ - \`${cmdLabel} 1000\` သို့မဟုတ် \`${cmdLabel} 1000 ${defaultBombs}\``,
-          `e.g. \`${cmdLabel} 1000\` or \`${cmdLabel} 1000 ${defaultBombs}\``
-        ),
-        user
-      );
-
-      if (error) {
-        return message.reply(error);
-      }
-
       let bombsCount = defaultBombs;
 
       // ======================================
@@ -370,6 +364,22 @@ module.exports = [
         }
 
         bombsCount = parsedBombs;
+      }
+
+      const { bet, error } = validateBet(
+        args[0],
+        user.balance,
+        L(
+          user,
+          `ဥပမာ - \`${cmdLabel} 1000\` သို့မဟုတ် \`${cmdLabel} 1000 ${defaultBombs}\``,
+          `e.g. \`${cmdLabel} 1000\` or \`${cmdLabel} 1000 ${defaultBombs}\``
+        ),
+        user,
+        Math.ceil(calcMinesMultiplier(totalCells - bombsCount, bombsCount, totalCells))
+      );
+
+      if (error) {
+        return message.reply(error);
       }
 
       // ======================================
@@ -511,7 +521,7 @@ module.exports = [
             );
 
           const cashoutAmount =
-            Math.floor(bet * mult);
+            calcMinesPayout(bet, mult);
 
           const controlRow =
             new ActionRowBuilder()
@@ -878,7 +888,7 @@ module.exports = [
               );
 
             const payout =
-              Math.floor(bet * nextMult);
+              calcMinesPayout(bet, nextMult);
 
             // ဆုကြေးကို Database မှာ
             // အရင်သိမ်းပြီးမှ အကွက်ဖွင့်မည်
