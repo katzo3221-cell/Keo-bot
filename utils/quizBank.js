@@ -80,8 +80,13 @@ async function pick({lang='mm',category='random',level=null,unseen,rng=randomInt
   const start=rng(LOCAL_COUNT);
   let batch=[];
   for(let step=0;step<LOCAL_COUNT;step++) {
-    const q=localAt((start+step)%LOCAL_COUNT,lang);
-    if(matches(q)) batch.push(q);
+    const i=(start+step)%LOCAL_COUNT;
+    const cat=i<rows.length?rows[i][0]:'math';
+    const tier=i<rows.length?rows[i][1]:LEVELS[Math.floor((i-rows.length)/200)];
+    if((category==='random'||category===cat)&&(!level||level===tier)) {
+      const q=localAt(i,lang);
+      if(matches(q))batch.push(q);
+    }
     if(batch.length===64 || step===LOCAL_COUNT-1) {
       if(batch.length) {const got=await unseen(shuffle(batch,rng));if(got)return present(got,rng);}
       batch=[];
