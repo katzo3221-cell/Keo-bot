@@ -1,0 +1,41 @@
+name: Quiz verification
+on:
+  push:
+    branches: [feature/quiz-v1]
+  pull_request:
+    paths:
+      - 'commands/quiz/**'
+      - 'utils/quiz*.js'
+      - 'data/quizStarter.js'
+      - 'test/quiz*.js'
+      - '.github/workflows/quiz-check.yml'
+permissions:
+  contents: read
+jobs:
+  quiz:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '22'
+      - run: npm ci
+      - run: node --check index.js && node --check commands/quiz/quiz.js && node --check utils/quizStore.js && node --test test/quiz.test.js
+      - name: Start disposable MongoDB replica set
+        run: |
+          docker run -d --name quiz-ci-mongo -p 127.0.0.1:27017:27017 mongo:7.0 --replSet rs0 --bind_ip_all
+          for i in $(seq 1 40); do
+            docker exec quiz-ci-mongo mongosh --quiet --eval 'db.adminCommand({ping:1}).ok' && break
+            sleep 1
+          done
+          docker exec quiz-ci-mongo mongosh --quiet --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"localhost:27017"}]})'
+          for i in $(seq 1 40); do
+            docker exec quiz-ci-mongo mongosh --quiet --eval 'if (!db.hello().isWritablePrimary) quit(1)' && exit 0
+            sleep 1
+          done
+          exit 1
+      - name: MongoDB integration test
+        env:
+          QUIZ_TEST_MONGO_URI: mongodb://127.0.0.1:27017/quiz_ci?replicaSet=rs0
+        run: node --test test/quiz.mongo.test.js
