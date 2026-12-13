@@ -14,7 +14,7 @@ const button=(id,label,style=1)=>({type:2,custom_id:id,label,style});
 const row=(...components)=>({type:1,components});
 const payload=(title,description,components=[],color=0x5865f2,footer)=>({embeds:[{title,description,color,...(footer?{footer:{text:footer}}:{})}],components,allowedMentions:{parse:[]}});
 const tell=(message,title,desc,color)=>message.reply(payload(title,desc,[],color));
-const clean=s=>String(s).replace(/[\u0000-\u001f\u007f]/g,' ').replace(/([*_~|\\])/g,'\\$1');
+const clean=s=>String(s).replace(/[\u0000-\u001f\u007f]/g,' ').replace(/([*_~|\\\x60])/g,'\\$1');
 function collect(msg,ids,allowed,ms){
   const results=new Map();
   return new Promise(resolve=>{
@@ -134,8 +134,9 @@ async function pvp(message,user,id,opponent,raw,tokens){
 }
 async function event(message,user,id,tokens){
   if(!message.guild||!(isOwner(message.author.id)||message.member?.permissions?.has(PermissionsBitField.Flags.ManageGuild)))return tell(message,'🎉 Server Quiz','Only server managers or the bot owner may start an event.');
+  if(!await store.gate(message.guild.id,'event'))return tell(message,'🎉 Server Quiz','This server has already started an event today.');
   const players=new Set([user.userId]), pending=new Set();
-  const lobby=await message.reply(payload('🎉 Server Quiz','Join within 30s • up to 10 players • 10 questions • Free entry',[row(button('join','Join',3))]));
+  const lobby=await message.reply(payload('🎉 Server Quiz','Join within 30s • up to 10 players • 10 questions • Free entry • Once per server per day',[row(button('join','Join',3))]));
   await new Promise(resolve=>{
     const collector=lobby.createMessageComponentCollector({time:30000,filter:i=>i.customId==='join'&&!i.user.bot});
     let ended=false;
