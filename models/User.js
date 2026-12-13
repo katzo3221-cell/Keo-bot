@@ -95,6 +95,15 @@ const userSchema = new mongoose.Schema({
     default: 200,
   },
 
+  // Optional per-player virtual-coin wager limit, managed by the bot owner.
+  maxBetOverride: {
+    type: Number,
+    default: null,
+    min: 250000,
+    max: 5000000,
+    validate: { validator: value => value == null || Number.isSafeInteger(value) },
+  },
+
   // New accounts are explicitly marked in getUser; legacy accounts keep their balance.
   rulesAcceptedVersion: { type: Number, default: 0 },
   rulesAcceptedAt: { type: Date, default: null },
