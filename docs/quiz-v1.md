@@ -1,0 +1,19 @@
+# Keo Quiz V1 — staging notes
+
+## Commands
+- Kquiz [category] [difficulty]: free solo, 30-second persistent start-to-start cooldown, max 30,000 free solo coins/day.
+- Kquiz tournament: free 10 stages, once per Myanmar day; rewards 500 to 50,000, cash-out between stages; wrong answer or decision timeout forfeits the pending reward only.
+- Kquiz @user <bet>: five questions; virtual coins only; minimum 100; both individual limits and balances checked; draw/no common question/cancellation does not transfer coins; winning transfer is transactional.
+- Kquiz daily: five questions, one attempt/day, 2,000 coins per correct answer upon completion.
+- Kquiz event: server manager or bot owner; 30s lobby, 2–10 players, ten questions, one event per server/day, 50k/25k/10k prizes; ties split occupied prize positions.
+- Kquiz categories, stats, top, help; Khelp quiz.
+
+## Architecture
+37 original bilingual starter trivia items + 1,000 lazily generated arithmetic exercises (1,037 stable IDs total, not 25,000). Questions have a shared ID across their two language renderings. Many non-math categories have only one or two starter questions. Some options remain in English where appropriate; interface localization is partial. Online questions use Open Trivia DB in English with a 100-item shared cache, at least six seconds between batch requests, four-second timeout, local fallback, and attribution (CC BY-SA 4.0, https://opentdb.com/api_config.php). Exact normalized question identity is checked across sources; arbitrary paraphrases of the same fact cannot be guaranteed to deduplicate. Seen IDs are reserved before display; if a round is interrupted the question stays consumed to avoid repeats. History is persisted separately from user docs. Six concurrent rounds maximum, one active game lock per user. Reward/settlement records are permanent; no production DB migration or test writes were performed while preparing this branch.
+
+## Testing
+Run: node --test test/quiz.test.js
+Run syntax checks: node --check commands/quiz/quiz.js; node --check utils/quizStore.js; node --check utils/quizBank.js
+During authoring, isolated mocked command tests exercised solo, cooldown, tournament cash-out/loss/all 10 stages, daily, PvP, and server event; mocked transaction tests exercised duplicate reservation/rollback, midnight reset, reward cap, duplicate settlement, balance conservation and banned-player rollback. These are not live Discord/Mongo tests.
+
+Before merging: test against a disposable replica-set MongoDB database and separate Discord bot/test guild. Verify buttons, authorization, timeout, concurrent joins, cancellation, reward persistence after restart, user isolation, actual API HTTP handling, and Render RAM/CPU during concurrent sessions. Verify that production MongoDB has permissions to create the four new collections/indexes and supports transactions. Review reward economics and add curated questions before treating this as the full 25k bank. Do not use production user balances for testing.
