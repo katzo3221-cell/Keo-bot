@@ -299,8 +299,8 @@ const roulette = {
 // Avoid floating point settlement errors
 
 const mult10 = [
-  80, 25, 12, 8, 5,
-  8, 12, 25, 80,
+  100, 30, 14, 9, 5,
+  7, 10, 20, 60,
 ];
 const multLabel = m =>
   `${m / 10}x`;
@@ -389,7 +389,7 @@ const plinko = {
   usage: '`kplinko 100`',
 
   rules:
-  '8 rows • Returns: 8x / 2.5x / 1.2x / 0.8x / 0.5x (mirrored)',
+  `8 rows • Fixed left-to-right returns: ${mult10.map(multLabel).join(' / ')}`,
    parse(raw) {
 
     return raw === undefined
