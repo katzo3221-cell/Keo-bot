@@ -1,18 +1,17 @@
 const LuckEvent = require('../models/LuckEvent');
 const COOLDOWN_MS = 10*60*1000;
-const DURATION_MS = 24*60*60*1000;
 const BOOSTED = new Set(['Rare','Super Rare','Epic','Ultra Epic','Legendary','Mythical']);
 function luckEffect(net) { return Math.max(-0.10, Math.min(0.10, net * 0.001)); }
 function signed(n) { return n > 0 ? `+${n}` : String(n); }
-async function getLuck(targetId, session=null, now=Date.now()) {
+async function getLuck(targetId, session=null) {
   const query = LuckEvent.aggregate([
-    {$match:{targetId,expiresAt:{$gt:new Date(now)}}},
-    {$group:{_id:null,prays:{$sum:{$cond:[{$eq:['$delta',1]},1,0]}},curses:{$sum:{$cond:[{$eq:['$delta',-1]},1,0]}},next:{$min:'$expiresAt'}}}
+    {$match:{targetId}},
+    {$group:{_id:null,prays:{$sum:{$cond:[{$eq:['$delta',1]},1,0]}},curses:{$sum:{$cond:[{$eq:['$delta',-1]},1,0]}}}}
   ]);
   if (session) query.session(session);
   const [row] = await query;
   const prays=row?.prays||0, curses=row?.curses||0, net=prays-curses;
-  return {prays,curses,net,effect:luckEffect(net),next:row?.next||null};
+  return {prays,curses,net,effect:luckEffect(net)};
 }
 // Keep the total non-protected weight constant so Divine/Celestial probabilities are unchanged.
 function applyLuck(weights, effect) {
@@ -23,4 +22,4 @@ function applyLuck(weights, effect) {
   if (!changed) return weights;
   return weights.map(w=>['Divine','Celestial'].includes(w.rank)?w:{...w,weight:w.weight*(BOOSTED.has(w.rank)?1+effect:1)*sum/changed});
 }
-module.exports={getLuck,luckEffect,applyLuck,signed,COOLDOWN_MS,DURATION_MS};
+module.exports={getLuck,luckEffect,applyLuck,signed,COOLDOWN_MS};
