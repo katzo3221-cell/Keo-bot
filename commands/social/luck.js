@@ -2,7 +2,7 @@ const { isAuthorized, authorizationRequired } = require('../../utils/authorizati
 const { EmbedBuilder } = require('discord.js');
 const { User,getUser } = require('../../models/User');
 const LuckEvent = require('../../models/LuckEvent');
-const { getLuck,signed,COOLDOWN_MS,DURATION_MS } = require('../../utils/luck');
+const { getLuck,signed,COOLDOWN_MS } = require('../../utils/luck');
 const { L } = require('../../utils/i18n');
 const mention = id=>`<@${id}>`;
 const noPing = {parse:[],repliedUser:false};
@@ -39,15 +39,15 @@ function action(delta){return {names:[delta>0?'pray':'curse'],async execute(mess
       if (actorId===target.id) actor.luckRevision=(actor.luckRevision||0)+1;
       await actor.save({session});
       if (actorId!==target.id) { recipient.luckRevision=(recipient.luckRevision||0)+1; await recipient.save({session}); }
-      const before=await getLuck(target.id,session,now);
-      await LuckEvent.create([{actorId,targetId:target.id,delta,expiresAt:new Date(now+DURATION_MS)}],{session});
+      const before=await getLuck(target.id,session);
+      await LuckEvent.create([{actorId,targetId:target.id,delta}],{session});
       return {before:before.net,after:before.net+delta};
     });
   } catch(err){console.error('[Luck] Transaction:',err);return message.reply(L(user,'⚠️ Luck update အတည်မပြုနိုင်ပါ။ `kluck` ဖြင့်စစ်ပါ။','⚠️ Luck update not confirmed. Check `kluck`.'));}
   if(result.error) return message.reply(result.error==='cooldown'?`⏳ Pray/Curse cooldown: ${timeLeft(result.remain)}`:result.error==='optout'?L(user,'❌ Curse လက်မခံပါ။','❌ This player disabled curses from others.'):L(user,'❌ ကစားသူ အသုံးပြုခွင့်မရှိပါ။','❌ Player unavailable.'));
   const embed=new EmbedBuilder().setColor(delta>0?'#F1C40F':'#9333EA').setTitle(delta>0?'🙏 Divine Prayer':'🔮 Shadow Curse')
     .setDescription(`${mention(actorId)} ${delta>0?'prayed for':'cursed'} ${target.id===actorId?'themselves':mention(target.id)}!\n\n🍀 **Luck: ${signed(result.before)} → ${signed(result.after)}**`)
-    .setFooter({text:'Individual expiry: 24h • Shared cooldown: 10m • Free'});
+    .setFooter({text:'No expiry • Shared cooldown: 10m • Free'});
   return message.reply({embeds:[embed],allowedMentions:noPing});
 }};}
 module.exports=[action(1),action(-1),{names:['luck'],async execute(message,args,user){
@@ -56,7 +56,7 @@ module.exports=[action(1),action(-1),{names:['luck'],async execute(message,args,
   const v=await getLuck(target.id);
   const embed=new EmbedBuilder().setColor('#7C5CFF').setTitle(`🍀 ${target.username} • Luck`)
     .setDescription(`🙏 Prayers: **${v.prays}**\n🔮 Curses: **${v.curses}**\n✨ Net luck: **${signed(v.net)}**\n🌿 Hunting weight: **${effectText(v.effect)}**`)
-    .setFooter({text:v.next?`Next expiry: ${new Date(v.next).toISOString().replace('T',' ').slice(0,16)} UTC`:'No active stacks • 24h rolling expiry'});
+    .setFooter({text:'No expiry • Shared cooldown: 10m'});
   return message.reply({embeds:[embed],allowedMentions:noPing});
 }},{names:['cd','cooldown','cooldowns'],async execute(message,args,user){
   const now=Date.now();

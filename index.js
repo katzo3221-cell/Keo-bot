@@ -450,7 +450,9 @@ async function start() {
   );
 
   await User.init();
-  await require('./models/LuckEvent').init();
+  const LuckEvent = require('./models/LuckEvent');
+  await LuckEvent.init();
+  await LuckEvent.removeLegacyExpiryIndex();
   console.log('✅ MongoDB connected');
 
   await client.login(
