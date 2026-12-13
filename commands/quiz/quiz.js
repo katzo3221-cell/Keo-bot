@@ -18,8 +18,9 @@ const clean=s=>String(s).replace(/[\u0000-\u001f\u007f]/g,' ').replace(/([*_~|\\
 function collect(msg,ids,allowed,ms){
   const results=new Map();
   return new Promise(resolve=>{
-    const collector=msg.createMessageComponentCollector({time:ms,filter:i=>ids.includes(i.user.id)&&allowed.includes(i.customId)});
+    const collector=msg.createMessageComponentCollector({time:ms,filter:i=>allowed.includes(i.customId)});
     collector.on('collect',i=>{
+      if(!ids.includes(i.user.id)){void i.reply({content:'This quiz is not yours.',flags:64}).catch(()=>{});return;}
       if(results.has(i.user.id)){void i.reply({content:'Answer already locked.',flags:64}).catch(()=>{});return;}
       results.set(i.user.id,i.customId);
       void i.deferUpdate().catch(()=>{});
@@ -72,7 +73,12 @@ async function tournament(message,user,id){
   for(let i=0;i<10;i++){
     const level=bank.LEVELS[Math.floor(i/2)];
     const s=await step(message,[uid],user,id,i,'random',level,false,'🏆 Tournament • '+(i+1)+'/10','Next reward: '+fmt(bank.LADDER[i])+' coins');
-    if(!s)return tell(message,'🏆 Tournament','No unseen question available. Run cancelled without a payout.');
+    if(!s){
+      // Running out of unseen questions is not a wrong answer.
+      const amount=i?bank.LADDER[i-1]:0;
+      if(amount) await store.award(id+':final',[[uid,amount]]);
+      return tell(message,'🏆 Tournament','No unseen question available. Run ended. Reward: '+fmt(amount)+' coins.');
+    }
     if(!s.result.get(uid))return tell(message,'❌ Tournament Over',L(user,'စုထားသော ဆုအားလုံး ဆုံးရှုံးပါသည်။ Account coins မဖြတ်ပါ။','All pending rewards lost. Your existing balance is unchanged.'),0xda373c);
     const amount=bank.LADDER[i];
     if(i===9){
@@ -190,6 +196,10 @@ module.exports=[{names:['quiz'],cooldown:3000,async execute(message,args,user){
   const opponent=message.mentions.users.first();
   if(!opponent&&mode==='help')return tell(message,'🧠 Quiz Help',HELP);
   if(!opponent&&mode==='categories')return tell(message,'📚 Quiz Categories',bank.CATEGORIES.join(' • ')+'\n\nDifficulty: '+bank.LEVELS.join(' • '));
+  try { await store.init(); } catch(err) {
+    console.error('[Quiz] database initialization:',err);
+    return tell(message,'⚠️ Quiz',L(user,'Quiz စနစ် ယာယီအသုံးပြု၍မရပါ။','Quiz is temporarily unavailable.'),0xda373c);
+  }
   if(!opponent&&mode==='stats'){
     const p=await store.profile(uid)||{};
     return tell(message,'📊 Quiz Stats','Answered: '+(p.answered||0)+'\nCorrect: '+(p.correct||0)+'\nAccuracy: '+(p.answered?Math.round(100*(p.correct||0)/p.answered):0)+'%\nBest streak: '+(p.bestStreak||0)+'\nPvP wins/losses: '+(p.pvpWins||0)+' / '+(p.pvpLosses||0)+'\nFree rewards: '+fmt(p.earned||0));

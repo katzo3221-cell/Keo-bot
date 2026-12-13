@@ -48,3 +48,13 @@ test('API failures fall back to local questions',async()=>{
   const q=await bank.pick({lang:'en',category:'myanmar',rng:()=>0,fetcher:async()=>{throw Error('offline')},unseen:async list=>list[0]||null});
   assert.ok(q);assert.equal(q.source,'local');
 });
+
+test('math answers are not predictably the smallest option',()=>{
+  const counts=[0,0,0,0];
+  for(let i=bank.LOCAL_COUNT-1000;i<bank.LOCAL_COUNT;i++){
+    const q=bank.localAt(i,'en');
+    const ordered=q.options.map(Number).sort((a,b)=>a-b);
+    counts[ordered.indexOf(Number(q.options[q.answer]))]++;
+  }
+  assert.ok(counts.every(n=>n>150));
+});

@@ -30,7 +30,17 @@ function localAt(i,lang) {
   else if(tier===3){expr='('+a+'² − '+b+'²)';result=a*a-b*b;}
   else {expr='('+a+' × '+b+' + 7) mod 13';result=(a*b+7)%13;}
   const en='What is '+expr+'?';
-  return {id:idFor(en),category:'math',level:LEVELS[tier],text:lang==='mm'?expr+' ၏ အဖြေမှာ ဘာလဲ။':en,options:[result,result+1,result+2,result+3].map(String),answer:0,source:'local'};
+  // Stable, varied distractors; never reveal the key through numeric ordering.
+  const spread=tier===4?1:Math.max(1,Math.floor(Math.sqrt(result)/2));
+  const shifts=[[-2,1,3],[-3,-1,2],[1,2,4],[-4,-2,-1]][k%4];
+  const alternatives=new Set([result]);
+  for(const shift of shifts) {
+    let value=result+shift*spread;
+    if(tier===4)value=(value+13)%13;
+    if(value>=0)alternatives.add(value);
+  }
+  for(let d=1;alternatives.size<4;d++) alternatives.add(tier===4?(result+d)%13:result+d);
+  return {id:idFor(en),category:'math',level:LEVELS[tier],text:lang==='mm'?expr+' ၏ အဖြေမှာ ဘာလဲ။':en,options:[...alternatives].map(String),answer:0,source:'local'};
 }
 const LOCAL_COUNT=rows.length+1000;
 let cache=[],pending=null,lastFetch=0;
@@ -73,9 +83,11 @@ async function pick({lang='mm',category='random',level=null,unseen,rng=randomInt
   }
   // Prefer one random category, avoiding overrepresentation by the generated math bank.
   if(category==='random') {
-    const preferred=CATEGORIES[rng(CATEGORIES.length)];
-    const preferredQuestion=await pick({lang,category:preferred,level,unseen,rng,fetcher});
-    if(preferredQuestion)return preferredQuestion;
+    for(const preferred of shuffle(CATEGORIES,rng)) {
+      const preferredQuestion=await pick({lang,category:preferred,level,unseen,rng,fetcher});
+      if(preferredQuestion)return preferredQuestion;
+    }
+    return null;
   }
   const start=rng(LOCAL_COUNT);
   let batch=[];

@@ -453,7 +453,6 @@ async function start() {
   const LuckEvent = require('./models/LuckEvent');
   await LuckEvent.init();
   await LuckEvent.removeLegacyExpiryIndex();
-  await require('./utils/quizStore').init();
   console.log('✅ MongoDB connected');
 
   await client.login(

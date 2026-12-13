@@ -6,11 +6,16 @@ const {getMaxBet}=require('./gamblingState');
 const {day}=require('./quizBank');
 const MAX=Number.MAX_SAFE_INTEGER;
 const c=name=>mongoose.connection.db.collection('quiz_'+name);
-async function init(){
+let initialization=null;
+async function createIndexes(){
   await c('seen').createIndex({userId:1,questionId:1},{unique:true});
   await c('profiles').createIndex({correct:-1,answered:1});
   await c('awards').createIndex({createdAt:1});
   await c('gates').createIndex({expiresAt:1},{expireAfterSeconds:0});
+}
+function init(){
+  if(!initialization) initialization=createIndexes().catch(err=>{initialization=null;throw err;});
+  return initialization;
 }
 async function tx(fn){
   const session=await mongoose.startSession();
