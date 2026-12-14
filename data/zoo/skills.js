@@ -1,0 +1,37 @@
+'use strict';
+
+const { freeze } = require('./config');
+
+module.exports = freeze({
+  A1: ['ATK 165% ထိခိုက်မှု', '165% ATK direct damage'],
+  A2: ['ATK 75% နှုန်းဖြင့် နှစ်ကြိမ်တိုက်ခိုက်သည်', 'Two hits at 75% ATK each'],
+  A3: ['မိမိ HP 20% ဒိုင်းနှင့် ATK 85% ထိခိုက်မှု', 'Shield for 20% of own max HP, then deal 85% ATK damage'],
+  A4: ['ATK 125% ထိခိုက်မှုနှင့် ထိခိုက်ခဲ့သော HP 25% ကုသမှု', '125% ATK damage and heal for 25% of HP damage dealt'],
+  A5: ['ATK 110% ထိခိုက်မှုနှင့် အဆိပ်', '110% ATK damage and poison'],
+  A6: ['မဟာမိတ် HP 15% ကုသ၍ ATK 85% ထိခိုက်မှု', 'Heal an ally for 15% max HP and deal 85% ATK damage'],
+  A7: ['မဟာမိတ် ATK +15% နှစ်လှည့်နှင့် ATK 70% ထိခိုက်မှု', 'Ally ATK +15% for two rounds and 70% ATK damage'],
+  A8: ['ATK 100% ထိခိုက်မှု၊ ရန်သူ ACC −10 နှစ်လှည့်', '100% ATK damage and −10 accuracy points for two rounds'],
+  A9: ['ATK 170% ထိခိုက်မှု၊ နောက်တန်းကို ဦးစားပေးသည်', '170% ATK damage with back-row priority'],
+  A10: ['ရန်သူအားလုံးကို ATK 50% ထိခိုက်မှု', '50% ATK damage to each enemy'],
+  A11: ['ATK 100% ထိခိုက်မှုနှင့် မူးဝေမှု 35% အခွင့်အရေး', '100% ATK damage and a 35% chance to stun on hit'],
+  A12: ['ရန်သူအားလုံးကို ATK 45% ထိခိုက်မှုနှင့် မီးလောင်ခြင်း', '45% ATK damage and burn to each enemy'],
+  P1: ['ရန်သူ HP 30% အောက်တွင် ထိခိုက်မှု +10%', '+10% damage against targets below 30% HP'],
+  P2: ['ထိခိုက်ခဲ့သော HP 8% ကုသမှု', 'Heal 8% of direct HP damage dealt'],
+  P3: ['ခံရသော ထိခိုက်မှု −5%', 'Reduce incoming damage by 5%'],
+  P4: ['ပထမအလှည့် SPD +15%', 'First-round speed +15%'],
+  P5: ['ကုသမှုနှင့် ဒိုင်း +10%', 'Healing and shielding +10%'],
+  P6: ['EVA +5 ရာခိုင်နှုန်းမှတ်', 'Evasion +5 percentage points'],
+  P7: ['HP 25% အောက်သို့ ရောက်လျှင် HP 8% တစ်ကြိမ်ကုသမှု', 'Heal 8% max HP once below 25% HP'],
+  P8: ['ပထမ အနုတ်လက္ခဏာ သက်ရောက်မှုကို ကာကွယ်သည်', 'Block the first negative status'],
+  P9: ['HP 25% အောက်တွင် ကျန်တိုက်ပွဲအတွက် ATK +10%', '+10% ATK for the rest of battle once below 25% HP'],
+  U1: ['ပထမထိမှန်မှု ထိခိုက်မှု +8%', '+8% damage on the first successful attack'],
+  U2: ['HP 50% အောက် သို့မဟုတ် တူသော မဟာမိတ်ကို HP 4% ကုသသည်', 'Heal an ally at or below 50% HP for 4% max HP once'],
+  U3: ['HP 10% ဖြင့် တစ်ကြိမ် ပြန်လည်ရှင်သန်သည်', 'Revive once at 10% max HP'],
+  U4: ['ပထမထိမှန်မှု ATK +8%', '+8% ATK on the first successful attack'],
+  U5: ['ပထမခံရသော ထိခိုက်မှု −10%', 'Reduce the first incoming hit by 10%'],
+  U6: ['အစတွင် HP 8% ဒိုင်းရသည်', 'Start with a shield for 8% max HP'],
+  U7: ['ပထမအလှည့် SPD +10%', '+10% speed in the first round'],
+  U8: ['ပထမအလှည့် မဟာမိတ် DEF +8%', 'Allies gain 8% DEF during round one'],
+  U9: ['ပထမအလှည့် SPD +8%', '+8% speed in the first round'],
+  U10: ['ပထမထိခိုက်မှု ခံရလျှင် DEF +8% နှစ်လှည့်', 'First incoming hit grants 8% DEF for two rounds'],
+});

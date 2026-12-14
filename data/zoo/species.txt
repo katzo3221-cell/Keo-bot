@@ -1,0 +1,182 @@
+[C]
+ant|Ant|T|910,113,88,63|A3:Colony Guard|P3:United Armor|01
+beetle|Beetle|T|965,110,90,59|A3:Carapace Wall|P3:Hardened Shell|01
+frog|Frog|B|650,150,65,90|A1:Tongue Lash|P6:Pond Reflex|01
+mouse|Mouse|S|520,158,49,131|A2:Quick Nibble|P4:Scurry|01
+chick|Chick|B|689,147,66,85|A1:Peck Rush|P7:Tiny Courage|02
+duck|Duck|B|611,161,62,93|A1:Bill Slam|P3:Waterproof Guard|05
+bee|Bee|A|618,195,52,90|A5:Venom Sting|P1:Hive Hunter|01
+butterfly|Butterfly|H|650,105,65,99|A6:Healing Dust|P5:Gentle Wings|01
+snail|Snail|T|855,120,84,65|A3:Spiral Shell|P3:Shell Retreat|01
+lizard|Lizard|S|551,154,50,123|A2:Tail Swipe|P6:Wall Crawler|06
+fly|Fly|S|489,169,47,134|A2:Buzz Assault|P4:Rapid Flight|06
+mosquito|Mosquito|S|541,150,53,121|A5:Toxic Bite|P2:Blood Sip|03
+grasshopper|Grasshopper|S|499,161,45,142|A2:Leap Kick|P4:Spring Legs|01
+cricket|Cricket|H|689,103,66,93|A8:Disruptive Chirp|P5:Resonant Song|01
+worm|Worm|T|946,107,95,59|A4:Earth Siphon|P7:Burrow Recovery|07
+ladybug|Ladybug|H|611,112,62,102|A6:Scarlet Remedy|P3:Dotted Armor|01
+caterpillar|Caterpillar|T|874,115,82,69|A3:Silken Cocoon|P7:Metamorphic Hope|01
+moth|Moth|H|676,100,70,92|A8:Dusk Powder|P6:Night Flutter|01
+dragonfly|Dragonfly|S|530,164,46,131|A2:Twin Dive|P4:Airborne Reflex|03
+cockroach|Cockroach|T|928,117,82,63|A4:Scrap Feast|P7:Undying Resolve|06
+firefly|Firefly|H|624,107,60,108|A7:Guiding Glow|P5:Lantern Aura|08
+slug|Slug|T|892,108,91,66|A5:Toxic Trail|P3:Slime Coat|07
+centipede|Centipede|A|655,191,53,85|A5:Hundred Fangs|P1:Relentless Predator|03
+millipede|Millipede|T|983,106,90,59|A3:Coiling Bulwark|P3:Segmented Armor|03
+sparrow|Sparrow|S|510,151,51,137|A2:Feather Jab|P4:Morning Flight|02
+pigeon|Pigeon|B|676,143,70,84|A1:Wing Bash|P7:Homing Heart|07
+goldfish|Goldfish|H|663,109,61,99|A6:Golden Ripple|P5:Lucky Current|05
+shrimp|Shrimp|B|624,153,60,98|A2:Twin Pinch|P6:Tail Flick|05
+crab|Crab|T|864,116,94,60|A3:Claw Bastion|P3:Armored Shell|05
+clam|Clam|T|937,109,92,60|A3:Pearl Fortress|P7:Tidal Endurance|05
+[U]
+rabbit|Rabbit|S|558,169,50,132|A2:Bunny Barrage|P4:Fleet Hops|01
+squirrel|Squirrel|S|591,166,51,124|A2:Acorn Flurry|P6:Branch Escape|01
+hedgehog|Hedgehog|T|976,121,91,64|A3:Quill Fortress|P3:Spiked Coat|01
+turtle|Turtle|T|1034,118,93,60|A3:Shell Bastion|P3:Ancient Shell|05
+dove|Dove|H|697,113,67,100|A6:Peaceful Light|P5:White Wing Grace|01
+cat|Cat|S|524,181,48,136|A2:Twin Claw|P1:Feline Hunt|07
+dog|Dog|B|697,161,67,91|A1:Loyal Fang|P7:Faithful Heart|07
+goat|Goat|B|739,158,69,86|A1:Horn Ram|P3:Mountain Hide|02
+sheep|Sheep|H|739,110,69,94|A6:Wool Remedy|P5:Flock Comfort|02
+pig|Pig|T|917,129,87,66|A4:Rooting Rush|P7:Sturdy Spirit|02
+cow|Cow|T|1015,115,98,59|A3:Pasture Guard|P3:Heavy Hide|02
+horse|Horse|S|580,160,55,123|A1:Galloping Kick|P4:Open Plains|02
+donkey|Donkey|T|937,123,85,69|A3:Stubborn Wall|P7:Never Yield|02
+goose|Goose|A|662,209,54,91|A1:Territorial Peck|P1:Fierce Temper|07
+turkey|Turkey|B|655,172,65,94|A8:Intimidating Gobble|P6:Feather Dodge|06
+ferret|Ferret|S|535,172,47,144|A2:Tunnel Flurry|P6:Slippery Form|07
+guineapig|Guinea Pig|H|655,120,65,103|A6:Comfort Call|P7:Cavy Resolve|04
+parrot|Parrot|H|725,107,73,93|A7:Echo Chant|P5:Vibrant Spirit|03
+chameleon|Chameleon|S|569,176,47,132|A5:Camouflage Venom|P6:Color Shift|03
+iguana|Iguana|B|725,153,73,85|A5:Toxic Tail|P3:Scaled Hide|03
+mole|Mole|S|546,162,53,139|A2:Burrow Ambush|P6:Underground Escape|01
+rat|Rat|A|702,205,55,86|A5:Plague Bite|P2:Scavenger Feast|07
+raccoondog|Raccoon Dog|B|669,164,63,99|A1:Forest Pounce|P7:Trickster Resolve|08
+koifish|Koi Fish|H|669,115,63,109|A6:Koi Harmony|P5:Serene Flow|05
+hermitcrab|Hermit Crab|T|995,125,85,64|A3:Borrowed Fortress|P3:Shell Keeper|05
+[R]
+fox|Fox|S|604,183,53,134|A9:Cunning Ambush|P1:Vulpine Instinct|01
+raccoon|Raccoon|B|755,174,70,92|A1:Masked Swipe|P6:Nimble Paws|08
+owl|Owl|H|755,122,70,101|A8:Nocturnal Hush|P5:Wisdom Aura|01
+deer|Deer|H|801,120,71,95|A6:Forest Remedy|P4:Graceful Start|01
+wolf|Wolf|B|801,171,71,87|A1:Pack Fang|P1:Hunting Instinct|04
+boar|Boar|T|1057,131,95,65|A1:Tusk Charge|P3:Bristled Hide|08
+monkey|Monkey|B|710,186,67,95|A2:Branch Barrage|P6:Canopy Dodge|03
+bat|Bat|S|640,179,54,126|A4:Night Siphon|P6:Echo Evasion|08
+swan|Swan|H|710,131,67,104|A7:Whitewater Grace|P5:Elegant Aura|05
+penguin|Penguin|T|1121,128,96,61|A3:Ice Colony Guard|P7:Winter Resolve|04
+lynx|Lynx|A|717,227,56,92|A9:Silent Pounce|P1:Sharp Instinct|01
+badger|Badger|T|994,140,91,66|A3:Burrow Bastion|P3:Thick Fur|01
+jackal|Jackal|S|568,196,50,138|A2:Desert Flurry|P1:Opportunist Fang|02
+coyote|Coyote|B|785,166,76,86|A1:Prairie Strike|P6:Trickster Step|06
+mongoose|Mongoose|S|628,174,57,124|A5:Venom Counter|P6:Serpent Reflex|03
+meerkat|Meerkat|H|785,116,76,94|A7:Sentinel Call|P5:Lookout Aura|02
+flamingo|Flamingo|H|725,124,65,111|A6:Rosewater Heal|P4:One Leg Poise|05
+pelican|Pelican|B|725,178,65,100|A1:Pouch Slam|P7:Coastal Resolve|05
+armadillo|Armadillo|T|1100,124,102,60|A3:Rolling Fortress|P3:Plated Body|06
+redpanda|Red Panda|H|770,127,66,101|A6:Bamboo Remedy|P7:Scarlet Resilience|03
+[SR]
+kangaroo|Kangaroo|A|781,247,58,94|A2:Double Kick|P1:Outback Fighter|03
+koala|Koala|H|822,133,73,103|A6:Eucalyptus Remedy|P7:Sleepy Resolve|03
+hamster|Hamster|S|658,199,55,136|A2:Wheel Rush|P6:Pocket Escape|06
+zebra|Zebra|S|697,195,56,128|A1:Striped Kick|P4:Savannah Dash|02
+giraffe|Giraffe|H|872,130,75,97|A7:Highland Rally|P5:Watchful Grace|02
+camel|Camel|T|1151,142,99,66|A4:Oasis Siphon|P7:Desert Endurance|06
+hippo|Hippo|T|1220,139,101,62|A1:River Maw|P3:River Armor|07
+otter|Otter|B|822,190,73,94|A2:River Flurry|P6:Slippery Current|05
+beaver|Beaver|T|1082,152,95,67|A3:Dam Bulwark|P3:Timber Hide|01
+peacock|Peacock|H|773,142,70,106|A8:Dazzling Display|P5:Royal Feathers|07
+capybara|Capybara|H|855,126,79,96|A6:Calming Waters|P5:Gentle Presence|05
+sloth|Sloth|T|1197,135,107,61|A4:Canopy Siphon|P7:Slow Resilience|03
+alpaca|Alpaca|H|789,135,68,112|A6:Soft Fleece Heal|P7:Andean Heart|04
+llama|Llama|B|872,186,75,88|A8:Dazzling Spit|P3:Mountain Fleece|04
+tapir|Tapir|T|1105,145,92,71|A3:Forest Bulwark|P3:Dense Hide|03
+anteater|Anteater|A|828,242,60,88|A5:Venom Claw|P1:Insect Hunter|03
+ostrich|Ostrich|S|618,213,53,140|A2:Sprint Kick|P4:Long Stride|02
+axolotl|Axolotl|H|839,138,69,103|A6:Gill Regrowth|P7:Renewing Spirit|05
+[E]
+eagle|Eagle|S|717,217,57,138|A9:Sky Talon|P1:Raptor Focus|04
+crocodile|Crocodile|A|851,269,61,95|A1:Death Roll|P2:River Hunter|07
+bear|Bear|B|896,207,76,95|A1:Forest Maul|P3:Thick Coat|04
+panda|Panda|T|1254,155,103,67|A3:Bamboo Bastion|P7:Gentle Resolve|03
+leopard|Leopard|A|902,263,62,89|A9:Spotted Ambush|P1:Silent Hunter|03
+gorilla|Gorilla|A|800,288,59,98|A1:Primal Smash|P3:Muscle Guard|03
+buffalo|Buffalo|T|1330,152,105,63|A3:Herd Fortress|P3:Iron Horns|02
+bison|Bison|T|1179,166,99,69|A1:Thunder Charge|P3:Prairie Armor|04
+dolphin|Dolphin|H|896,145,76,105|A7:Ocean Rally|P5:Sonar Harmony|05
+seal|Seal|B|950,203,78,89|A4:Tidal Siphon|P7:Coastal Endurance|05
+cheetah|Cheetah|S|760,213,58,130|A2:Rapid Strike|P4:Quick Step|02
+jaguar|Jaguar|A|885,255,66,88|A9:Jungle Ambush|P1:Apex Instinct|03
+hyena|Hyena|A|817,274,57,104|A5:Laughing Bite|P2:Scavenger Hunger|02
+komododragon|Komodo Dragon|A|868,280,57,95|A5:Komodo Venom|P1:Island Predator|06
+mantaray|Manta Ray|H|950,142,78,98|A8:Ocean Veil|P6:Gliding Escape|05
+[UE]
+polarbear|Polar Bear|T|1365,169,107,68|A3:Arctic Fortress|P3:Polar Coat|04
+shark|Shark|A|926,293,64,97|A1:Razor Maw|P1:Blood Scent|05
+whale|Whale|T|1447,165,110,64|A4:Ocean Siphon|P7:Deepwater Resolve|05
+octopus|Octopus|H|975,158,80,106|A8:Ink Cloud|P6:Eightfold Escape|05
+cobra|Cobra|A|982,287,65,91|A5:Royal Venom|P1:Hooded Hunter|03
+scorpion|Scorpion|A|871,313,61,100|A5:Fatal Sting|P3:Chitin Guard|06
+spider|Spider|S|780,236,60,140|A5:Silken Venom|P6:Web Reflex|08
+falcon|Falcon|S|827,232,61,132|A9:Peregrine Dive|P4:Sky Sprint|06
+moose|Moose|T|1283,181,103,70|A1:Antler Smash|P3:Boreal Armor|04
+orangutan|Orangutan|B|975,225,80,97|A7:Canopy Rally|P5:Forest Wisdom|03
+orca|Orca|A|963,278,69,90|A1:Killer Wave|P2:Pod Hunter|05
+giantsquid|Giant Squid|B|1034,221,81,91|A10:Abyssal Sweep|P6:Deep Escape|05
+[L]
+lion|Lion|A|1005,317,66,98|A1:King's Roar|P1:Predator Instinct|02
+tiger|Tiger|A|1066,311,68,93|A9:Striped Ambush|P1:Apex Focus|03
+elephant|Elephant|T|1481,183,112,69|A3:Guardian Wall|P3:Iron Body|02
+rhino|Rhino|T|1570,179,114,65|A1:Horn Charge|P3:Plate Armor|06
+panther|Panther|S|846,256,62,143|A9:Midnight Pounce|P6:Shadow Reflex|08
+whitewolf|White Wolf|B|1058,244,83,98|A7:Frost Pack Rally|P1:Winter Hunter|01
+bluewhale|Blue Whale|T|1392,196,107,71|A4:Oceanic Siphon|P7:Abyssal Heart|07
+mammoth|Mammoth|T|1541,174,121,64|A10:Glacial Stomp|P3:Ice Age Hide|04
+trex|T-Rex|A|945,340,64,101|A1:Tyrant Bite|P1:Prehistoric Hunger|06
+bronto|Bronto|T|1422,187,104,75|A3:Titan Bulwark|P7:Ancient Resolve|06
+[M]
+unicorn|Unicorn|H|1144,185,86,110|A6:Sacred Light|P8:Pure Spirit|08
+dragon|Dragon|A|1087,343,69,100|A10:Dragon Flame|P1:Draconic Instinct|08
+phoenix|Phoenix|B|1144,264,86,100|A10:Eternal Flame|P9:Flame Heart|08
+pegasus|Pegasus|S|916,277,65,145|A9:Heavenly Dive|P4:Winged Dawn|08
+mermaid|Mermaid|H|1213,181,88,104|A6:Siren Remedy|P5:Ocean Grace|08
+spiritfox|Spirit Fox|H|1076,198,83,114|A8:Spirit Mist|P8:Soul Ward|08
+icedragon|Ice Dragon|A|1152,336,70,94|A11:Glacial Breath|P3:Frost Scales|04
+jadeturtle|Jade Turtle|T|1602,198,116,70|A3:Jade Bastion|P3:Emerald Shell|07
+[DV]
+thunderlion|Thunder Lion|A|1172,370,72,102|A11:Thunder Roar|P1:Storm Hunter|09
+suntiger|Sun Tiger|A|1242,363,73,96|A10:Solar Sweep|P9:Sunfire Awakening|09
+moonwolf|Moon Wolf|S|987,299,67,148|A9:Lunar Ambush|P6:Moonlit Step|09
+seadragon|Sea Dragon|B|1233,285,90,102|A10:Tidal Cataclysm|P7:Ocean Resolve|09
+lavadragon|Lava Dragon|A|1101,396,69,105|A12:Magma Eruption|P1:Molten Predator|09
+stormbird|Storm Bird|S|1046,293,68,139|A11:Storm Talon|P4:Gale Wings|09
+darkdragon|Dark Dragon|B|1307,279,91,96|A4:Dark Siphon|P6:Void Evasion|09
+[CL]
+stardragon|Star Dragon|A|1265,400,74,104|A10:Stellar Burst|P1:Star Hunter|10
+galaxyphoenix|Galaxy Phoenix|B|1332,307,93,104|A12:Galactic Inferno|P9:Nebula Awakening|10
+cosmiclion|Cosmic Lion|A|1341,392,76,98|A1:Cosmic Roar|P9:Astral Awakening|10
+infinitedragon|Infinite Dragon|T|1865,231,126,73|A3:Infinite Barrier|P3:Eternal Scales|10
+solarwhale|Solar Whale|H|1332,215,93,115|A6:Solar Restoration|P8:Sun Ward|10
+[Legacy]
+fairy|Fairy|H|1190,176,93,103|A6:Fae Remedy|P5:Fae Grace|M
+goldeagle|Gold Eagle|S|861,297,62,150|A9:Golden Dive|P4:Gilded Wings|M
+goldunicorn|Gold Unicorn|H|1233,199,90,112|A6:Golden Sanctuary|P8:Gilded Spirit|DV
+divineelephant|Divine Elephant|T|1727,213,121,71|A3:Divine Bastion|P3:Sacred Armor|DV
+rainbowphoenix|Rainbow Phoenix|B|1159,305,86,105|A10:Prismatic Flame|P9:Spectrum Awakening|DV
+timegod|Time God|H|1412,211,95,108|A11:Chrono Shock|P8:Temporal Ward|CL
+heavenlord|Heaven Lord|H|1252,230,89,118|A7:Heavenly Decree|P5:Celestial Grace|CL
+godking|God King|A|1190,428,71,107|A1:Sovereign Strike|P9:Royal Awakening|CL
+primordialdragon|Primordial Dragon|T|1977,226,128,69|A12:Primordial Inferno|P3:Ancient Scales|CL
+celestiallord|Celestial Lord|B|1412,301,95,98|A10:Celestial Judgment|P7:Immortal Resolve|CL
+[UNQ]
+voiddragon|Void Dragon|A|1295,409,75,105|A10:Void Storm|U1:Void Strike|1
+eternalfox|Eternal Fox|H|1363,220,94,115|A6:Eternal Remedy|U2:Eternal Blessing|2
+genesisphoenix|Genesis Phoenix|B|1363,315,94,105|A12:Genesis Inferno|U3:Genesis Rebirth|2
+eclipselion|Eclipse Lion|A|1373,401,77,99|A1:Eclipse Roar|U4:Eclipse Power|3
+chronosturtle|Chronos Turtle|T|1909,236,127,73|A3:Chronos Fortress|U5:Time Barrier|5
+astralleviathan|Astral Leviathan|T|2023,231,130,69|A4:Astral Siphon|U6:Astral Armor|5
+phantomwolf|Phantom Wolf|S|1091,330,71,152|A9:Phantom Ambush|U7:Phantom Speed|5
+aurorastag|Aurora Stag|H|1445,216,96,108|A7:Aurora Rally|U8:Aurora Blessing|7
+tempesteagle|Tempest Eagle|S|1156,324,72,143|A11:Tempest Bolt|U9:Tempest Wings|10
+infinityserpent|Infinity Serpent|B|1445,308,96,99|A5:Infinity Venom|U10:Infinity Guard|10

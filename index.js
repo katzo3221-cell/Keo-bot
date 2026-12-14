@@ -10,6 +10,7 @@ const {
   GatewayIntentBits,
 } = require('discord.js');
 
+const { enabled: zooV2Enabled } = require('./utils/zoo/migration');
 const { User, getUser } = require('./models/User');
 const { AUTH_COMMANDS, isAuthorized, sendRules, handleRulesInteraction } = require('./utils/authorization');
 const { isOwner } = require('./utils/helpers');
@@ -135,6 +136,7 @@ function loadCommandsFromDir(dirPath) {
 }
 
 loadCommandsFromDir(commandsPath);
+if (zooV2Enabled()) require('./commands/zoo/v2').install(commandMap);
 
 // ==========================================
 // CLIENT READY
@@ -454,6 +456,12 @@ async function start() {
   await LuckEvent.init();
   await LuckEvent.removeLegacyExpiryIndex();
   console.log('✅ MongoDB connected');
+
+  if (zooV2Enabled()) {
+    const { initZoo, startRecovery } = require('./utils/zoo/startup');
+    await initZoo();
+    startRecovery();
+  }
 
   await client.login(
     process.env.DISCORD_TOKEN

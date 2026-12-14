@@ -1,0 +1,76 @@
+'use strict';
+
+const { readFile } = require('node:fs/promises');
+const { join } = require('node:path');
+const { byId } = require('../../data/zoo/catalog');
+
+const queue = [];
+const maxQueue = 6;
+let busy = false;
+const sprites = new Map();
+
+function sprite(id, loadImage) {
+  if (!sprites.has(id)) {
+    const path = join(__dirname, '..', '..', 'assets', 'zoo', 'battle', `${id}.png`);
+    sprites.set(id, readFile(path).then(buffer => buffer.length <= 1024 * 1024 ? loadImage(buffer) : null).catch(() => null));
+  }
+  return sprites.get(id);
+}
+
+async function draw(outcome) {
+  const { createCanvas, loadImage } = require('@napi-rs/canvas');
+  const canvas = createCanvas(720, 480);
+  const ctx = canvas.getContext('2d');
+  ctx.fillStyle = '#111930';
+  ctx.fillRect(0, 0, 720, 480);
+  ctx.font = 'bold 28px sans-serif';
+  ctx.fillStyle = '#f1f5ff';
+  ctx.fillText(outcome.winner === null ? 'Draw' : `Team ${outcome.winner + 1} wins`, 28, 52);
+  ctx.font = '18px sans-serif';
+  ctx.fillText(`Rounds: ${outcome.rounds}`, 28, 86);
+  for (const [side, team] of outcome.teams.entries()) {
+    const x = 28 + side * 350;
+    for (const [position, unit] of team.entries()) {
+      const y = 140 + 105 * position;
+      const animal = byId[unit.id];
+      ctx.fillStyle = side === 0 ? '#80e2c3' : '#e8b1ff';
+      ctx.font = 'bold 20px sans-serif';
+      const image = await sprite(animal.id, loadImage);
+      if (image && image.width <= 128 && image.height <= 128) {
+        ctx.drawImage(image, x, y - 25, 32, 32);
+        ctx.fillText(animal.name, x + 38, y, 265);
+      } else ctx.fillText(`${animal.emoji} ${animal.name}`, x, y, 300);
+      ctx.fillStyle = '#303c59';
+      ctx.fillRect(x, y + 14, 275, 12);
+      ctx.fillStyle = '#69d49e';
+      ctx.fillRect(x, y + 14, 275 * unit.hp / unit.maxHp, 12);
+      ctx.fillStyle = '#f1f5ff';
+      ctx.font = '16px sans-serif';
+      ctx.fillText(`${unit.hp} / ${unit.maxHp} HP`, x, y + 51);
+    }
+  }
+  return canvas.encode('png');
+}
+
+async function drain() {
+  if (busy) return;
+  busy = true;
+  try {
+    while (queue.length) {
+      const { outcome, resolve } = queue.shift();
+      try { resolve(await draw(outcome)); } catch { resolve(null); }
+    }
+  } finally {
+    busy = false;
+  }
+}
+
+function render(outcome) {
+  if (queue.length >= maxQueue) return Promise.resolve(null);
+  return new Promise(resolve => {
+    queue.push({ outcome, resolve });
+    void drain();
+  });
+}
+
+module.exports = { render };

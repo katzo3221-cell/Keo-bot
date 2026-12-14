@@ -1,3 +1,5 @@
+const { collection: zooCollection } = require('../../utils/zoo/rules');
+const zooCatalog = require('../../data/zoo/catalog');
 const { EmbedBuilder } = require('discord.js');
 const { COLORS, fmt, bar, tabs, openMenu } = require('../../utils/ui');
 const ANIMALS = require('../../data/animals');
@@ -192,13 +194,25 @@ function buildProfileEmbed({ targetUser, targetDbUser: u, profileDoc: p, partner
   embed.setTitle(`${title.emoji} ${targetUser.username} • ${title.label}`);
   const field = (name, value, inline = true) => ({ name, value: String(value || '—').slice(0, 1024), inline });
   const ring = resolveRingInfo(p, u, partnerName, viewer);
+  const zoo = u.zooV2?.version === 2 ? u.zooV2 : null;
+  const collection = zoo && zooCollection({ ...zoo, discoveries: zoo.discoveries ?? {} });
   if (view === 'overview') {
     const { level, exp, neededExp } = buildLevelInfo(u, p);
     embed.setDescription(`${p.title ? `✦ **${p.title}**\n` : ''}${p.bio || tr('Bio မရှိသေးပါ။', 'No bio set yet.')}\n\n${ring.marriageText}`.slice(0, 4096));
     embed.addFields(field('🏆 Level Rank', formatKtopRankDisplay(ktopRankNumber, viewer)), field('⭐ Level', `**${level}**`), field('✨ XP Progress', `${bar(exp, neededExp)} **${Math.floor(Math.min(1, exp / neededExp) * 100)}%**\n\`${fmt(exp)} / ${fmt(neededExp)} XP\``, false));
     embed.addFields(field('🍀 Luck', signed(luck.net)));
+    if (collection?.title) embed.addFields(field('🏅 Collector', collection.title));
     if (p.bannerUrl && /^https?:\/\//i.test(p.bannerUrl)) { try { embed.setImage(p.bannerUrl); } catch (_) {} }
   } else if (view === 'collection') {
+    if (zoo) {
+      const owned = Object.values(zoo.owned ?? {});
+      const total = owned.reduce((sum, quantity) => sum + quantity, 0);
+      embed.setColor(COLORS.animals).addFields(field('🐾 Animals', fmt(total)),
+        field('🌿 Owned species', owned.length), field('📖 Collection', `${collection.count}/150`),
+        field('✨ Progress', `${bar(collection.count, 150)} ${Math.round(collection.count / 150 * 100)}%`, false),
+        field('🏅 Badges', (p.badges || []).join(' ') || tr('Badge မရှိသေးပါ။', 'No badges yet.'), false));
+      return embed;
+    }
     const owned = ANIMALS.filter(a => Number(u.zoo?.[a.name]) > 0);
     const unlocked = new Set([...(u.collectedAnimals || []), ...owned.map(a => a.id)]);
     const count = ANIMALS.filter(a => unlocked.has(a.id)).length;
@@ -206,7 +220,10 @@ function buildProfileEmbed({ targetUser, targetDbUser: u, profileDoc: p, partner
     embed.setColor(COLORS.animals).addFields(field('🐾 Animals', fmt(total)), field('🌿 Owned species', `${owned.length}/${ANIMALS.length}`), field('📖 Collection', `${count}/${ANIMALS.length}`), field('✨ Progress', `${bar(count, ANIMALS.length)} ${Math.round(count / ANIMALS.length * 100)}%`, false), field('🏅 Badges', (p.badges || []).join(' ') || tr('Badge မရှိသေးပါ။', 'No badges yet.'), false));
   } else if (view === 'battle') {
     const level = Math.max(1, Number(u.battleLevel) || 1), xp = Number(u.battleExp) || 0;
-    const team = (u.battleTeam || []).slice(0, 3).map(id => { const a = ANIMALS.find(a => a.id === id); return a ? `${a.emoji} **${a.id}**` : id; });
+    const team = (zoo?.team ?? u.battleTeam ?? []).slice(0, 3).map(id => {
+      const animal = zoo ? zooCatalog.byId[id.split(':').length === 3 ? id.split(':')[1] : id] : ANIMALS.find(a => a.id === id);
+      return animal ? `${animal.emoji} **${id}**` : id;
+    });
     embed.setColor(COLORS.battle).addFields(field('⚔️ Battle Level', `**${level}**`), field('✨ Battle XP', `${fmt(xp)}/${fmt(level * 100)}`), field('Progress', bar(xp, level * 100), false), field('🛡️ Team', team.join(' • ') || tr('Team မရှိသေးပါ။', 'No team set yet.'), false));
   } else {
     embed.setColor(COLORS.marriage).addFields(field('❤️ Relationship', ring.marriageText, false), field('💍 Ring', ring.ringOnlyText), field('📅 Marriage Date', ring.marriageDateText));

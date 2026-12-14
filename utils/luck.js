@@ -1,11 +1,17 @@
+const { Types } = require('mongoose');
 const LuckEvent = require('../models/LuckEvent');
 const COOLDOWN_MS = 10*60*1000;
 const BOOSTED = new Set(['Rare','Super Rare','Epic','Ultra Epic','Legendary','Mythical']);
 function luckEffect(net) { return Math.max(-0.10, Math.min(0.10, net * 0.001)); }
 function signed(n) { return n > 0 ? `+${n}` : String(n); }
-async function getLuck(targetId, session=null) {
+async function getLuck(targetId, session=null, { expiring = process.env.ZOO_V2_ENABLED === '1', at = new Date() } = {}) {
+  const match = { targetId };
+  if (expiring) {
+    const recent = Types.ObjectId.createFromTime(Math.floor((+at - 86400000) / 1000));
+    match.$or = [{ expiresAt: { $gt: at } }, { expiresAt: { $exists: false }, _id: { $gte: recent } }];
+  }
   const query = LuckEvent.aggregate([
-    {$match:{targetId}},
+    {$match:match},
     {$group:{_id:null,prays:{$sum:{$cond:[{$eq:['$delta',1]},1,0]}},curses:{$sum:{$cond:[{$eq:['$delta',-1]},1,0]}}}}
   ]);
   if (session) query.session(session);

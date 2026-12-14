@@ -146,9 +146,9 @@ module.exports = [
         );
       }
 
-      target.dbUser.amvLocked = false;
-      target.dbUser.huntCount = 0;
-      await target.dbUser.save();
+      const reset = { amvLocked: false, huntCount: 0 };
+      if (target.dbUser.zooV2?.version === 2) reset['zooV2.huntsSinceVerification'] = 0;
+      await User.updateOne({ userId: target.id }, { $set: reset });
 
       return message.reply(
         L(
@@ -191,7 +191,11 @@ module.exports = [
         );
       }
 
-      await User.deleteOne({ userId: target.id });
+      if (target.dbUser.zooV2?.version === 2) {
+        return message.reply(L(user, 'Zoo V2 အကောင့်ကို ဖျက်၍ မရပါ။',
+          'Zoo V2 accounts require an escrow-aware retention procedure before account removal.'));
+      }
+      await User.deleteOne({ userId: target.id, 'zooV2.version': { $ne: 2 } });
 
       return message.reply(
         L(

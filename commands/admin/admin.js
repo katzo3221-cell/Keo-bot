@@ -5,6 +5,10 @@ const { resolveAdminTarget, parseAmount } = require('../../utils/adminHelper');
 const { getAnimalMeta, syncCollection, syncZooStats } = require('../../utils/huntingHelper');
 const { CRATE_CODE, CRATE_EMOJI, findItemById, receiveDroppedItem } = require('../../data/shopItems');
 const { findRing } = require('../../data/rings');
+const { enabled: zooV2Enabled, storeEquipment } = require('../../utils/zoo/migration');
+const { byId: zooSpecies } = require('../../data/zoo/catalog');
+const { equipment: zooEquipment } = require('../../utils/zoo/rules');
+const { transact: zooTransaction, stateOf, receive, savePlayer } = require('../../utils/zoo/store');
 const { L } = require('../../utils/i18n');
 
 const MAX_SAFE = Number.MAX_SAFE_INTEGER;
@@ -188,7 +192,9 @@ const commands = [
       }
 
       const target = await resolveAdminTarget(message, args[0]);
-      const animal = findAnimal(args[1]);
+      const useZooV2 = zooV2Enabled() && target?.dbUser.zooV2?.version === 2;
+      const id = args[1]?.toLowerCase();
+      const animal = useZooV2 && Object.hasOwn(zooSpecies, id) ? zooSpecies[id] : findAnimal(args[1]);
       const qty = args[2] !== undefined ? parseAmount(args[2]) : 1;
 
       if (!target || !animal || !Number.isSafeInteger(qty)) {
@@ -201,6 +207,16 @@ const commands = [
         );
       }
 
+      if (useZooV2) {
+        if (animal.kind === 'unique' || qty <= 0) return updateFailed(message, user);
+        await zooTransaction({ id: `zoo-admin:${message.id}`, actor: message.author.id, kind: 'admin-animal' }, async context => {
+          const recipient = await User.findOne({ userId: target.id }).session(context.session);
+          receive(stateOf(recipient), animal.id, qty, 'admin', context.at);
+          await savePlayer(recipient, context.session);
+          return { result: { animal: animal.id, qty } };
+        });
+        return message.reply(L(user, `${animal.emoji} ×${qty} ထည့်ပေးပြီးပါပြီ။`, `Granted ${animal.emoji} ×${qty}.`));
+      }
       if (!target.dbUser.zoo) target.dbUser.zoo = {};
       const total = (Number(target.dbUser.zoo[animal.name]) || 0) + qty;
       if (!Number.isSafeInteger(total) || total < 0) return updateFailed(message, user);
@@ -246,6 +262,15 @@ const commands = [
         );
       }
 
+      if (zooV2Enabled() && target.dbUser.zooV2?.version === 2) {
+        await zooTransaction({ id: `zoo-admin:${message.id}`, actor: message.author.id, kind: 'admin-equipment' }, async ({ session }) => {
+          const recipient = await User.findOne({ userId: target.id }).session(session);
+          storeEquipment(stateOf(recipient), item.code, zooEquipment[item.code].durability);
+          await savePlayer(recipient, session);
+          return { result: { code: item.code } };
+        });
+        return message.reply(L(user, `${item.code} ထည့်ပေးပြီးပါပြီ။`, `Granted equipment ${item.code}.`));
+      }
       const res = receiveDroppedItem(target.dbUser, item);
       await target.dbUser.save();
 

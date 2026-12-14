@@ -104,6 +104,15 @@ module.exports = [
 
     async execute(message, args, user) {
 
+      if (args[0] === 'zoo' && require('../../utils/zoo/migration').enabled()) {
+        return message.reply(L(user, 'Zoo V2 အမိန့်များ', 'Zoo V2 commands') + '\n' +
+          '`kh` · `kpity` · `kmap` · `kzone` · `ktravel` · `ktarget`\n' +
+          '`kzoo` · `kcollection` · `kanimal` · `kachievements` · `kclaim collection all`\n' +
+          '`kshop` · `kbuy` · `kequip` · `kinv` · `kopen` · `klock` · `kunlock` · `ksell`\n' +
+          '`ktrade` · `kmarket` · `kauction` · `kunique`\n' +
+          '`kb` · `kteam` · `kformation` · `kstrategy` · `ktraining` · `kbattle history|stats|skills`');
+      }
+
       const helpEmbed = new EmbedBuilder()
 
         .setColor('#5865F2')

@@ -1,8 +1,8 @@
 const ANIMALS = require('../data/animals');
 
 // မြန်မာစံတော်ချိန် (UTC+6:30) ယနေ့ရက်စွဲ
-function getTodayMyanmarDate() {
-  return new Date(Date.now() + 6.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
+function getTodayMyanmarDate(at = Date.now()) {
+  return new Date(Number(at) + 6.5 * 60 * 60 * 1000).toISOString().slice(0, 10);
 }
 
 // English ID သို့မဟုတ် မြန်မာနာမည်ဖြင့် တိရစ္ဆာန် ရှာဖွေခြင်း

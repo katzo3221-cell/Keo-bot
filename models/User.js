@@ -1,4 +1,5 @@
 const mongoose = require('mongoose');
+const { enabled: zooV2Enabled, newState: newZooState } = require('../utils/zoo/migration');
 
 const {
   getTodayMyanmarDate,
@@ -153,6 +154,8 @@ const userSchema = new mongoose.Schema({
   // ======================================
   // ZOO SYSTEM
   // ======================================
+
+  zooV2: { type: mongoose.Schema.Types.Mixed, default: undefined },
 
   zoo: {
     type: Object,
@@ -387,6 +390,27 @@ userSchema.index({
   collectedCount: -1,
 });
 
+// Zoo operations use transactions. A legacy single-document save on another bot
+// process must not overwrite currency changed after that command loaded the player.
+userSchema.post('init', function rememberBalance(doc) {
+  doc.$locals.loadedZooBalance = doc.balance;
+});
+
+userSchema.pre('save', function protectZooBalance() {
+  if (!zooV2Enabled() || this.zooV2?.version !== 2 || this.isNew || this.$session() ||
+      !this.isModified('balance') || !Number.isSafeInteger(this.$locals.loadedZooBalance)) return;
+  this.$locals.balanceGuardAdded = true;
+  this.$where = { ...this.$where, balance: this.$locals.loadedZooBalance };
+});
+
+userSchema.post('save', function rememberSavedBalance(doc) {
+  doc.$locals.loadedZooBalance = doc.balance;
+  if (doc.$locals.balanceGuardAdded) {
+    delete doc.$where.balance;
+    doc.$locals.balanceGuardAdded = false;
+  }
+});
+
 const User = mongoose.model(
   'User',
   userSchema
@@ -410,6 +434,7 @@ async function getUser(
       username,
       balance: 0,
       starterGrantPending: true,
+      ...(zooV2Enabled() ? { zooV2: newZooState(true), lang: 'en' } : {}),
     });
 
     try {
@@ -440,9 +465,9 @@ async function getUser(
 // ENSURE DAILY QUESTS
 // ======================================
 
-function ensureDailyQuests(user) {
+function ensureDailyQuests(user, at) {
   const todayStr =
-    getTodayMyanmarDate();
+    getTodayMyanmarDate(at);
 
   if (
     user.dailyQuestDate !== todayStr ||
@@ -477,9 +502,10 @@ function ensureDailyQuests(user) {
 function updateQuestProgress(
   user,
   questId,
-  amount = 1
+  amount = 1,
+  at
 ) {
-  ensureDailyQuests(user);
+  ensureDailyQuests(user, at);
 
   user.dailyQuests[questId] =
     (user.dailyQuests[questId] || 0) +
@@ -542,10 +568,11 @@ function getProfileLevelReward(level) {
 
 function addProfileExp(
   user,
-  amount
+  amount,
+  at
 ) {
   const todayStr =
-    getTodayMyanmarDate();
+    getTodayMyanmarDate(at);
 
   if (
     user.dailyProfileExpDate !== todayStr

@@ -1,0 +1,293 @@
+'use strict';
+
+const { test } = require('node:test');
+const assert = require('node:assert/strict');
+const { config, validateWeights } = require('../data/zoo/config');
+const catalog = require('../data/zoo/catalog');
+const original = require('../data/animals');
+const rules = require('../utils/zoo/rules');
+const { migrateUser, newState, auditUser, storeEquipment } = require('../utils/zoo/migration');
+const { equip } = require('../utils/zoo/hunting');
+const { simulate, levelBonus, stats, applyStatus } = require('../utils/zoo/battle');
+const { searchLimits, matchesRanked, elo, softReset } = require('../utils/zoo/battleService');
+const { myanmarDay, myanmarWeek } = require('../utils/zoo/unique');
+const { render } = require('../utils/zoo/render');
+const { generator } = require('../utils/zoo/random');
+
+const near = (actual, value) => assert.ok(Math.abs(actual - value) < 1e-8, `expected ${value}, got ${actual}`);
+
+test('catalog validates exact species and skill totals, original IDs, role counts and zones', () => {
+  assert.equal(catalog.species.length, 170);
+  assert.deepEqual(catalog.rankOrder.map(rank => catalog.byRank[rank].length), [30,25,20,18,15,12,10,8,7,5]);
+  const skills = catalog.species.flatMap(animal => [animal.active.name, animal.passive.name]);
+  assert.equal(skills.length, 340);
+  assert.equal(new Set(skills).size, 340);
+  assert.deepEqual(catalog.roles, { A:30,T:42,S:32,H:36,B:30 });
+  for (const animal of original) assert.ok(catalog.byId[animal.id]);
+  assert.equal(Object.keys(catalog.byZone).length, 10);
+  assert.equal(catalog.byId.goldunicorn.price, original.find(x => x.id === 'goldunicorn').price);
+});
+
+test('published economy checkpoints follow the approved tables', () => {
+  validateWeights(rules.baseWeights, 100);
+  const expected = config.ranks.reduce((value, rank) => value + rank.price * rank.weight / 100, 0);
+  near(expected, 86.85);
+  near(expected - config.hunt.cost, 76.85);
+  near((expected - 5 * 0.45 - 15 * 0.25) / 0.3 * 0.2, 53.9);
+  near((1000 + 4000) / 2 * 0.4, 1000);
+  near((80 + 200) / 2 * 0.3, 42);
+  const rewards = rules.collection(newState(true)).rewards;
+  assert.equal(rewards.length, 27);
+  assert.equal(rewards.reduce((sum, reward) => sum + reward.coins, 0), 4376000);
+  assert.equal(Array.from({ length: 49 }, (_, level) => (level + 1) * 100).reduce((a, b) => a + b), 122500);
+  assert.equal(Array.from({ length: 49 }, (_, level) => (level + 2) * 1000).reduce((a, b) => a + b), 1274000);
+  assert.equal(catalog.unique.reduce((sum, animal) => sum + animal.supply, 0), 50);
+  assert.equal(config.unique.capacity[2], 10);
+  const earliest = Array.from({ length: 50 }, (_, index) => index + 1)
+    .find(day => 20 * day + 50 * Math.floor(day / 7) >= config.unique.craftCost);
+  assert.equal(earliest, 38);
+});
+
+test('all equipment means, weight boundaries and maximum catch are correct', () => {
+  const means = [1];
+  for (let rank = 1; rank <= 7; rank++) {
+    const { bonus: net } = rules.equipment[`02${rank}`];
+    const crystal = rules.equipment[`03${rank}`];
+    means.push(crystal.bonus.reduce((value, chance, i) => value + Math.min(1 + net + i, 10) * chance / 100, 0));
+  }
+  means.forEach((value, index) => near(value, [1,2.5,2.9,4.3,4.7,6.2,6.72,8.5][index]));
+  assert.equal(rules.catchCount(rules.equipment['027'], rules.equipment['037'], () => 0.99999), 10);
+  assert.equal(rules.catchCount(rules.equipment['027'], rules.equipment['037'], () => 0), 7);
+  assert.throws(() => validateWeights([60, 41], 100));
+  assert.throws(() => rules.rankWeights({ clover: 100 }));
+  const weights = rules.rankWeights({ clover: 1, social: 0.1 });
+  near(weights[0] / weights[1], 45 / 25);
+  near(weights[8], 0.045);
+  near(weights[9], 0.005);
+});
+
+test('pity triggers on the exact roll, prioritizes DV and preserves higher natural catches', () => {
+  for (const [rank, [soft, hard]] of Object.entries(config.pity)) {
+    const pity = { L: 0, M: 0, DV: 0, [rank]: hard - 2 };
+    assert.equal(rules.rollRank(pity, {}, () => 0), 'C');
+    assert.equal(pity[rank], hard - 1);
+    assert.equal(rules.rollRank(pity, {}, () => 0), rank);
+    assert.equal(pity[rank], 0);
+    const index = catalog.rankOrder.indexOf(rank);
+    near(rules.rankWeights({ pity: { [rank]: soft - 1 } })[index], rules.baseWeights[index]);
+    near(rules.rankWeights({ pity: { [rank]: hard - 1 } })[index], 3 * rules.baseWeights[index]);
+  }
+  const all = { L: 499, M: 1999, DV: 9999 };
+  assert.equal(rules.rollRank(all, {}, () => 0), 'DV');
+  assert.deepEqual(all, { L: 0, M: 0, DV: 0 });
+  assert.equal(rules.rollRank({ L: 499 }, {}, () => 0.999999), 'CL');
+});
+
+test('species pools preserve approved conditional probabilities and crate exclusions', () => {
+  assert.equal(rules.speciesForRank('C', '09', null, () => 0).id, 'ant');
+  const divine = catalog.byRank.DV;
+  assert.equal(rules.speciesForRank('DV', '09', divine[0].id, () => 0.39), divine[0]);
+  assert.equal(rules.speciesForRank('DV', '09', divine[0].id, () => 0.41), divine[1]);
+  divine.forEach((animal, i) => near(rules.speciesProbability(animal, '09', divine[0].id), i ? 0.1 : 0.4));
+  catalog.byRank.CL.forEach((animal, i) => near(rules.speciesProbability(animal, '10', 'stardragon'), i ? 0.15 : 0.4));
+  const rng = generator('crate-distribution');
+  let animalCount = 0;
+  for (let i = 0; i < 10000; i++) {
+    const reward = rules.rollCrate(rng);
+    if (reward.animal) {
+      assert.equal(reward.animal.kind, 'active');
+      assert.ok(!['C','U'].includes(reward.animal.rank));
+      animalCount++;
+    }
+    if (reward.item) assert.ok(reward.item.rank >= 4);
+  }
+  assert.ok(animalCount > 1800 && animalCount < 2200);
+});
+
+test('migration preserves original data and maps Legacy ownership, history and remaining durability', () => {
+  const ant = original.find(animal => animal.id === 'ant');
+  const fairy = original.find(animal => animal.id === 'fairy');
+  const user = { balance: 12345, level: 8, exp: 301, battleLevel: 4, battleExp: 83,
+    zoo: { [ant.name]: 5, ant: 2, [fairy.name]: 3, unknown: 11 },
+    collectedAnimals: ['trex', 'lizard', 'unknown'], battleTeam: ['ant','fairy','ant'],
+    items: ['bow2','net'], itemUses: { bow2: 6, net: 18 }, storedItems: { luck2: 2, orb7: 1 }, huntCount: 42 };
+  const before = structuredClone(user);
+  const { state } = migrateUser(user);
+  assert.deepEqual(user, before);
+  assert.deepEqual(state.owned, { ant: 7, fairy: 3 });
+  assert.equal(state.discoveries.trex.at, null);
+  assert.equal(state.historicalHuntsKnown, false);
+  assert.equal(state.huntsSinceVerification, 42);
+  assert.deepEqual(state.team, ['ant','fairy']);
+  assert.equal(state.equipped.clover.durability, 6);
+  storeEquipment(state, '013', 5);
+  equip(state, rules.equipment['013']);
+  assert.equal(state.equipment['012'][6], 1);
+  equip(state, rules.equipment['012'], 6);
+  assert.equal(state.equipped.clover.durability, 6);
+  assert.equal(state.equipment['013'][5], 1);
+  assert.equal(auditUser(user, state).after.balance, user.balance);
+  assert.ok(state.quarantine.some(entry => entry.key === 'unknown' && entry.value === 11));
+  assert.equal(migrateUser({ ...user, zooV2: state }).changed, false);
+});
+
+test('collection requirements use discovery instead of current inventory and exclude Legacy and Unique', () => {
+  const zoo = newState(true);
+  for (const animal of catalog.species) zoo.discoveries[animal.id] = { source: 'test' };
+  const result = rules.collection(zoo);
+  assert.equal(result.count, 150);
+  assert.equal(result.title, 'Ultimate Collector');
+  assert.equal(result.rewards.filter(entry => entry.earned).length, 27);
+  assert.deepEqual(rules.unlockedZones(15, 59).map(zone => zone.id), ['01','02','03','04','05','06','07','08','09']);
+});
+
+test('strict integer parsing, cumulative market taxes and Myanmar day/week boundaries', () => {
+  for (const invalid of ['0','-1','1.1',' 1','1e3','1abc','9007199254740992']) assert.throws(() => rules.positiveInt(invalid));
+  assert.equal(rules.positiveInt('9007199254740991'), Number.MAX_SAFE_INTEGER);
+  assert.throws(() => rules.safeAdd(Number.MAX_SAFE_INTEGER, 1));
+  assert.throws(() => rules.safeProduct(Number.MAX_SAFE_INTEGER, 2));
+  let tax = 0;
+  for (let i = 0; i < 100; i++) tax += rules.cumulativeTax(i, 1, 5);
+  assert.equal(tax, 5);
+  assert.equal(myanmarDay(new Date('2026-12-13T17:29:59Z')), '2026-12-13');
+  assert.equal(myanmarWeek(new Date('2026-12-13T17:30:00Z')), '2026-12-14');
+});
+
+test('seeded battle is deterministic, uses only primary stat level bonuses, and handles malformed teams', () => {
+  const left = { ids: ['ant','tiger','moth'], level: 50 };
+  const right = { ids: ['abyss','mole','tiger'] };
+  const options = { seed: 'split-rng', trace: true };
+  assert.throws(() => simulate(left, right, options), /Invalid battle team/);
+  for (const ids of [['ant','ant','tiger'], ['voiddragon','eternalfox','mole'], ['ant'], ['__proto__','mole','tiger']]) {
+    assert.throws(() => simulate(left, { ids }, options), /Invalid battle team/);
+  }
+  right.ids[0] = 'eternalfox';
+  const result = simulate(left, right, options);
+  assert.deepEqual(result, simulate(left, right, options));
+  assert.ok(result.rounds <= 12);
+  assert.ok(result.events.every(event => event.energy >= 0 && event.energy <= 100));
+  near(levelBonus(50), 0.4);
+  near(levelBonus(50, true), 0.2);
+  const level50 = stats(catalog.byId.ant, 50);
+  assert.equal(level50.hp, Math.round(910 * 1.4));
+  assert.deepEqual([level50.spd,level50.crit,level50.acc,level50.eva], [63,5,95,2]);
+});
+
+test('status application refreshes, P8 blocks the first status, control protection is shared', () => {
+  const unit = { hp: 10, species: catalog.byId.unicorn, used: new Set(), effects: {}, control: null, protected: false };
+  assert.equal(applyStatus(unit, 'poison', 10, 1), false);
+  assert.equal(applyStatus(unit, 'poison', 10, 2), true);
+  unit.effects.poison.remaining = 1;
+  assert.equal(applyStatus(unit, 'poison', 10, 3), true);
+  assert.equal(unit.effects.poison.remaining, 2);
+  assert.equal(applyStatus(unit, 'freeze', 0, 3), true);
+  assert.equal(applyStatus(unit, 'stun', 0, 3), false);
+  unit.control = null;
+  unit.protected = true;
+  assert.equal(applyStatus(unit, 'stun', 0, 4), false);
+});
+
+test('seeded combat covers revive, ticks, energy and the final render', async () => {
+  const left = { ids: ['genesisphoenix','ant','snail'] };
+  const right = { ids: ['infinitedragon','hyena','tiger'] };
+  const samples = [];
+  for (let i = 0; i < 15; i++) samples.push(simulate(left, right, { seed: `statuses:${i}`, trace: true }));
+  const events = samples.flatMap(sample => sample.events);
+  assert.ok(events.some(event => event.type === 'revive'));
+  assert.ok(events.some(event => event.type === 'poison' || event.type === 'burn'));
+  assert.ok(events.some(event => event.type === 'active' && event.energy === 0));
+  assert.ok(events.every(event => event.energy <= 100));
+  const png = await render(samples[0]);
+  assert.deepEqual(png.subarray(0, 8), Buffer.from([137,80,78,71,13,10,26,10]));
+});
+
+test('ranked configuration and rating arithmetic preserve the approved checkpoints', () => {
+  assert.deepEqual(searchLimits(15000), [30000,150,0.05]);
+  assert.equal(searchLimits(90000), null);
+  assert.equal(matchesRanked({ elo: 1000, cpr: 100 }, { elo: 1100, cpr: 104 }, 1000, () => true), false);
+  assert.equal(matchesRanked({ elo: 1000, cpr: 100 }, { elo: 1100, cpr: 104 }, 20000, () => true), true);
+  assert.equal(elo(1000, 1000, 1), 1016);
+  assert.equal(softReset(2200), 1600);
+});
+
+test('draw threshold and timed-out winner use initial team HP', () => {
+  const draw = { ids: ['axolotl','camel','koala'], level: 1, strategy: 'Defensive' };
+  const a = simulate(draw, draw, { seed: 'zoo-v2:675' });
+  assert.equal(a.rounds, 12);
+  assert.equal(a.winner, null);
+  assert.ok(Math.abs(a.ratios[0] - a.ratios[1]) <= 0.005);
+  const mirror = { ids: ['dog','turkey','hedgehog'] };
+  const b = simulate(mirror, mirror, { seed: 'zoo-v2:3' });
+  assert.equal(b.timeout, true);
+  assert.equal(b.rounds, 12);
+  assert.equal(b.winner, b.ratios[0] > b.ratios[1] ? 0 : 1);
+});
+
+test('the staged command registry preserves V1 aliases, catches conflicts and adds all Zoo paths', () => {
+  const { readdirSync } = require('node:fs');
+  const { join } = require('node:path');
+  const { install, replacements } = require('../commands/zoo/v2');
+  const commandRoot = join(__dirname, '..', 'commands');
+  const registry = new Map();
+  for (const file of readdirSync(commandRoot, { recursive: true }).filter(name => name.endsWith('.js'))) {
+    const handlers = require(join(commandRoot, file));
+    if (!Array.isArray(handlers)) continue;
+    for (const handler of handlers) for (const name of handler.names) {
+      assert.ok(!registry.has(name), name);
+      registry.set(name, handler);
+    }
+  }
+  const original = new Map(registry);
+  install(registry);
+  for (const [name, handler] of original) {
+    assert.ok(registry.has(name));
+    if (!replacements.some(entry => entry.names.includes(name))) assert.equal(registry.get(name), handler);
+  }
+  for (const name of ['pity','map','zone','travel','target','claim','achievements','animal','lock','unlock',
+    'trade','market','auction','formation','strategy','training','ranked','tournament','boss','unique']) assert.ok(registry.has(name));
+  assert.throws(() => install(registry), /zoo-alias-collision/);
+});
+
+test('event architecture separates Myanmar boss periods and advances to a best-of-three final', () => {
+  const { bossPeriodId, pair, advance } = require('../utils/zoo/events');
+  const at = new Date('2026-12-13T17:30:00.000Z');
+  assert.equal(bossPeriodId('daily', at), 'daily:2026-12-14');
+  assert.equal(bossPeriodId('weekly', at), 'weekly:2026-12-14');
+  const event = { status: 'ready', rounds: [pair(['a','b','c','d','e','f','g','h'])] };
+  for (let round = 0; round < 2; round++) {
+    for (const match of event.rounds.at(-1)) advance(event, match.players, match.players[0], `round:${round}`);
+  }
+  const final = event.rounds.at(-1)[0];
+  advance(event, final.players, null, 'draw');
+  advance(event, final.players, 'a', 'final-1');
+  advance(event, final.players, 'e', 'final-2');
+  assert.equal(event.status, 'ready');
+  advance(event, final.players, 'a', 'final-3');
+  assert.equal(event.champion, 'a');
+  assert.equal(event.status, 'finished');
+});
+
+test('ranked requires explicit policy and checks individual strength and rank', () => {
+  const { approvedPolicy, protectsRanks, tier } = require('../utils/zoo/ranked');
+  assert.equal(approvedPolicy({}), null);
+  assert.throws(() => approvedPolicy({ ZOO_V2_RANKED: '1' }), /ranked-policy-required/);
+  const policy = approvedPolicy({ ZOO_V2_RANKED: '1',
+    ZOO_V2_RANKED_POLICY: JSON.stringify({ seasonStart: '2026-12-14', maxRankGap: 1, maxIndividualGap: 0.15 }) });
+  assert.equal(protectsRanks({ individuals: [{rank: 0, power: 100}] }, { individuals: [{rank: 2, power: 101}] }, policy), false);
+  assert.equal(protectsRanks({ individuals: [{rank: 0, power: 100}] }, { individuals: [{rank: 0, power: 116}] }, policy), false);
+  assert.equal(protectsRanks({ individuals: [{rank: 0, power: 100}] }, { individuals: [{rank: 1, power: 115}] }, policy), true);
+  assert.equal(tier(2200), 'Champion');
+});
+
+test('combat hit and direct damage arithmetic apply percentage points, caps, pressure and rounding', () => {
+  const { hitChance, damagePoints } = require('../utils/zoo/battle');
+  assert.equal(hitChance(95, 12), 83);
+  assert.equal(hitChance(68, 60), 70);
+  assert.equal(hitChance(116, 5), 100);
+  assert.equal(hitChance(99, 40), 74);
+  const base = { attack: 100, multiplier: 1, defense: 100, randomFactor: 1, criticalFactor: 1, round: 8 };
+  assert.equal(damagePoints(base), 95);
+  assert.equal(damagePoints({ ...base, criticalFactor: 1.5, round: 10 }), 171);
+  assert.equal(damagePoints({ ...base, reduction: 0.9 }), 38);
+  assert.equal(damagePoints({ ...base, multiplier: 0.005 }), 1);
+});

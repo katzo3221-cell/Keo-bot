@@ -1,0 +1,416 @@
+'use strict';
+
+const { test, before, after } = require('node:test');
+const assert = require('node:assert/strict');
+const { randomUUID } = require('node:crypto');
+const mongoose = require('mongoose');
+const { User } = require('../models/User');
+const { ZooError, Operation } = require('../utils/zoo/store');
+const { initZoo } = require('../utils/zoo/startup');
+const { config } = require('../data/zoo/config');
+const catalog = require('../data/zoo/catalog');
+const { newState } = require('../utils/zoo/migration');
+const hunting = require('../utils/zoo/hunting');
+const trading = require('../utils/zoo/trading');
+const unique = require('../utils/zoo/unique');
+const battle = require('../utils/zoo/battleService');
+const { UniqueInstance, UniqueSeason } = require('../models/ZooUnique');
+
+const uri = process.env.ZOO_TEST_MONGO_URI;
+const allowed = /^mongodb:\/\/(?:127\.0\.0\.1|localhost):27017\/zoo_v2_test\?replicaSet=rs0(?:&directConnection=true)?$/.test(uri ?? '');
+if (uri && !allowed) throw new Error('Zoo integration tests require an isolated local replica set');
+const database = `zoo_v2_test_${randomUUID().replaceAll('-', '')}`;
+const at = new Date('2026-12-14T02:00:00.000Z');
+const testing = (name, fn) => test(name, { skip: !allowed }, fn);
+
+before(async () => {
+  if (!allowed) return;
+  await mongoose.connect(uri, { dbName: database, serverSelectionTimeoutMS: 6000 });
+  const hello = await mongoose.connection.db.admin().command({ hello: 1 });
+  assert.equal(hello.setName, 'rs0');
+  await User.init();
+  await require('../models/LuckEvent').init();
+  await initZoo();
+});
+
+after(async () => {
+  if (!allowed || mongoose.connection.readyState !== 1) return;
+  try {
+    if (mongoose.connection.name === database) await mongoose.connection.dropDatabase();
+  } finally {
+    await mongoose.disconnect();
+  }
+});
+
+const action = (actor, entropy = 'zoo-test-action', timestamp = at) => ({ actor, id: randomUUID(), entropy, at: timestamp });
+const read = id => User.findOne({ userId: id }).lean();
+const successes = settled => settled.filter(result => result.status === 'fulfilled');
+function code(error) {
+  return candidate => candidate instanceof ZooError && candidate.code === error;
+}
+
+async function player(modifiers = {}, state = {}) {
+  const id = new mongoose.Types.ObjectId();
+  const earlier = new mongoose.Types.ObjectId('69200000' + id.toHexString().slice(8));
+  const zooV2 = Object.assign(newState(true), state);
+  const uuid = id.toHexString();
+  const record = await User.create({ _id: earlier, userId: uuid, rulesAcceptedVersion: 1, lang: 'en',
+    level: 15, balance: 50000, battleLevel: 1, zooV2, ...modifiers });
+  return record.userId;
+}
+
+testing('real concurrent hunting settles one cooldown, one coin charge, counters, gear and drop cap', async () => {
+  const state = newState(true);
+  state.huntsSinceVerification = 99;
+  state.equipped.clover = { code: '017', durability: 1 };
+  state.equipped.net = { code: '027', durability: 8 };
+  state.equipped.crystal = { code: '037', durability: 4 };
+  const id = await player({ dailyHuntItemCount: 5, dailyHuntItemDate: '2026-12-14' }, state);
+  const first = action(id);
+  const results = await Promise.allSettled([hunting.hunt(first), hunting.hunt(action(id))]);
+  assert.equal(successes(results).length, 1, results.filter(result => result.reason).map(result => result.reason).join(', '));
+  const winner = successes(results)[0].value;
+  assert.ok(winner.caught.length >= 7 && winner.caught.length <= 10);
+  assert.equal(winner.drop, null);
+  assert.equal(winner.verification, true);
+  assert.ok(winner.warnings.some(item => item.code === '017' && item.durability === 0));
+  let user = await read(id);
+  assert.equal(user.balance, 49990);
+  assert.equal(user.exp, 10);
+  assert.equal(user.zooV2.totalHunts, 1);
+  assert.equal(user.zooV2.totalAnimalRolls, winner.caught.length);
+  assert.equal(user.zooV2.equipped.net.durability, 7);
+  assert.equal(user.zooV2.equipped.crystal.durability, 3);
+  assert.equal(user.zooV2.equipped.clover, undefined);
+  assert.equal(user.dailyQuests.hunt, 1);
+  assert.equal(user.zooV2.shardTasks.hunts, 1);
+
+  await hunting.verify(action(id), 1);
+  user = await read(id);
+  assert.equal(user.zooV2.huntsSinceVerification, 0);
+  assert.equal(user.zooV2.totalHunts, 1);
+  assert.equal(user.amvLocked, false);
+  const successfulAction = results[0].status === 'fulfilled' ? first : null;
+  if (successfulAction) assert.deepEqual(await hunting.hunt(successfulAction), winner);
+  assert.equal((await read(id)).balance, 49990);
+});
+
+testing('real concurrent protected sales and duplicate claims settle once', async () => {
+  const discoveries = Object.fromEntries(catalog.active.slice(0, 12).map(animal => [animal.id, { source: 'test', at: null }]));
+  const id = await player({}, { owned: { ant: 3, lion: 2, fairy: 2 }, discoveries, team: ['ant'], locks: { ant: 1 } });
+  const sold = await Promise.allSettled([
+    hunting.sell(action(id), { id: 'ant', count: 2, confirmed: true }),
+    hunting.sell(action(id), { id: 'ant', count: 2, confirmed: true }),
+  ]);
+  assert.equal(successes(sold).length, 1);
+  await assert.rejects(hunting.sell(action(id), { id: 'ant', count: 1, confirmed: true }), code('protected-quantity'));
+  await assert.rejects(hunting.sell(action(id), { id: 'fairy', count: 1, confirmed: true }), code('legacy-confirmation'));
+  await assert.rejects(hunting.sell(action(id), { smart: true }), code('nothing-to-sell'));
+  const claims = await Promise.allSettled([
+    hunting.claimCollection(action(id), 'milestone-10'), hunting.claimCollection(action(id), 'milestone-10'),
+  ]);
+  assert.equal(successes(claims).length, 1);
+  let user = await read(id);
+  assert.deepEqual(user.zooV2.claimed, ['milestone-10']);
+  assert.equal(user.zooV2.owned.ant, 1);
+  assert.equal(user.balance, 51010);
+  const bought = action(id);
+  await hunting.buyEquipment(bought, '011', 2);
+  await hunting.equipItem(action(id), 'bow');
+  await hunting.buyEquipment(action(id), '022');
+  await hunting.equipItem(action(id), '022');
+  user = await read(id);
+  assert.equal(user.zooV2.equipped.clover.code, '011');
+  assert.equal(user.zooV2.equipment['011']['20'], 1);
+});
+
+testing('real market escrow prevents double sale and uses cumulative tax on partial fills', async () => {
+  const seller = await player({}, { owned: { ant: 2 }, totalHunts: 100 });
+  const buyer = await player({}, { totalHunts: 100 });
+  const other = await player({}, { totalHunts: 100 });
+  const first = action(seller);
+  const [listing] = await Promise.all([
+    trading.makeListing(first, 'market', { id: 'ant', quantity: 2 }, 1),
+    trading.makeListing(first, 'market', { id: 'ant', quantity: 2 }, 1),
+  ]);
+  await assert.rejects(hunting.sell(action(seller), { id: 'ant', count: 1, confirmed: true }), code('protected-quantity'));
+  await assert.rejects(trading.purchase(action(seller), listing.id, 1), code('invalid-purchase'));
+  const buy = action(buyer);
+  const fills = await Promise.all([
+    trading.purchase(buy, listing.id, 1), trading.purchase(action(other), listing.id, 1),
+  ]);
+  assert.equal(fills.reduce((total, fill) => total + fill.tax, 0), 1);
+  assert.equal((await trading.purchase(buy, listing.id, 1)).tax, fills[0].tax);
+  assert.equal((await read(seller)).balance, 50001);
+  assert.equal((await read(buyer)).zooV2.owned.ant, 1);
+  assert.equal((await read(other)).zooV2.discoveries.ant.source, 'trade');
+  assert.equal((await trading.Offer.findById(listing.id)).status, 'settled');
+});
+
+testing('real trades invalidate stale consent and settle offered assets only after both final confirmations', async () => {
+  const a = await player({}, { owned: { fairy: 2 }, totalHunts: 100 });
+  const b = await player({}, { owned: { tiger: 2 }, totalHunts: 100 });
+  const deal = await trading.createTrade(action(a), b, { animals: { fairy: 1 } });
+  await trading.tradeStep(action(a), deal.id, 'accept', 1);
+  await trading.tradeStep(action(b), deal.id, 'accept', 1);
+  await trading.tradeStep(action(b), deal.id, 'offer', 1, { animals: { tiger: 1 }, coins: 100 });
+  await assert.rejects(trading.tradeStep(action(a), deal.id, 'confirm', 1), code('stale-offer'));
+  await assert.rejects(trading.tradeStep(action(a), deal.id, 'confirm', 2), code('trade-not-accepted'));
+  await Promise.all([trading.tradeStep(action(a), deal.id, 'accept', 2), trading.tradeStep(action(b), deal.id, 'accept', 2)]);
+  await Promise.all([trading.tradeStep(action(a), deal.id, 'confirm', 2), trading.tradeStep(action(b), deal.id, 'confirm', 2)]);
+  assert.equal((await read(a)).balance, 50098);
+  assert.equal((await read(b)).balance, 49900);
+  assert.equal((await read(b)).zooV2.owned.fairy, 1);
+  assert.equal((await read(a)).zooV2.owned.tiger, 1);
+});
+
+testing('real auctions refund outbid coins, extend and recover expired escrow exactly once', async () => {
+  const seller = await player({}, { owned: { lion: 1 }, totalHunts: 100 });
+  const bidder = await player({}, { totalHunts: 100 });
+  const winner = await player({}, { totalHunts: 100 });
+  const listing = await trading.makeListing(action(seller), 'auction', { id: 'lion', quantity: 1 }, 100, 1);
+  await trading.bid(action(bidder), listing.id, 100);
+  await assert.rejects(trading.close(action(seller), 'auction', listing.id), code('auction-has-bid'));
+  await assert.rejects(trading.bid(action(winner), listing.id, 104), code('invalid-bid'));
+  const late = new Date(+at + 3590000);
+  const bid = await trading.bid(action(winner, 'bid', late), listing.id, 105);
+  assert.equal(+bid.expiresAt, +late + 120000);
+  assert.equal((await read(bidder)).balance, 50000);
+  await Promise.all([trading.recoverExpired(new Date(+bid.expiresAt + 1)), trading.recoverExpired(new Date(+bid.expiresAt + 1))]);
+  assert.equal((await trading.Offer.findById(listing.id)).status, 'settled');
+  assert.equal((await read(winner)).zooV2.owned.lion, 1);
+  assert.equal((await read(winner)).balance, 49895);
+  assert.equal((await read(seller)).balance, 50096);
+});
+
+testing('concurrent real crafting cannot exceed one account craft or Season 1 allocation', async () => {
+  await unique.initializeSeason(new Date(+at - 86400000), new Date(+at + 90 * 86400000));
+  const discoveries = Object.fromEntries(catalog.active.slice(0, 60).map(({ id }) => [id, { source: 'test' }]));
+  const players = [];
+  for (let n = 0; n < 11; n++) players.push(await player({}, { shards: 2000, discoveries, totalHunts: 100 }));
+  const attempts = await Promise.allSettled([...players, players[0]].map(id => unique.craft(action(id))));
+  assert.equal(successes(attempts).length, 10, attempts.filter(result => result.reason).map(result => result.reason).join(', '));
+  const instances = await UniqueInstance.find({ method: 'shard' }).lean();
+  assert.equal(new Set(instances.map(row => row._id)).size, 10);
+  assert.equal(new Set(instances.map(row => row.owner)).size, 10);
+  for (const id of players) assert.equal((await read(id)).zooV2.shards, instances.some(row => row.owner === id) ? 1000 : 2000);
+  const season = await UniqueSeason.findById(1).lean();
+  for (const animal of catalog.unique) assert.equal(season.counts[animal.id]?.shard ?? 0, config.allocations[animal.id][2]);
+
+  const serial = instances[0];
+  const recipient = players.find(id => id !== serial.owner);
+  const listing = await trading.makeListing(action(serial.owner), 'market', { serial: serial._id, quantity: 1 }, 1000);
+  await trading.purchase(action(recipient), listing.id, 1);
+  assert.equal((await UniqueInstance.findById(serial._id)).owner, recipient);
+  assert.equal((await UniqueSeason.findById(1).lean()).counts[serial.speciesId].shard, config.allocations[serial.speciesId][2]);
+});
+
+testing('crate opening and shard claims are bounded and idempotent on a real replica set', async () => {
+  const id = await player({ boxes: 20 }, { pity: { L: 110, M: 1000, DV: 900 },
+    shardTasks: { day: '2026-12-14', hunts: 50, pve: 5, claims: [], awarded: 0 } });
+  await assert.rejects(hunting.openCrates(action(id), 11), code('crate-limit'));
+  const opening = action(id);
+  const results = await Promise.all([hunting.openCrates(opening, 10), hunting.openCrates(opening, 10)]);
+  assert.deepEqual(results[0], results[1]);
+  assert.equal((await read(id)).boxes, 10 + (results[0].levelUpText ? 1 : 0));
+  assert.deepEqual((await read(id)).zooV2.pity, { L: 110, M: 1000, DV: 900 });
+  const claims = await Promise.allSettled([
+    unique.claimTask(action(id), 'hunts'), unique.claimTask(action(id), 'hunts'), unique.claimTask(action(id), 'pve'),
+  ]);
+  assert.equal(successes(claims).length, 2);
+  assert.equal((await read(id)).zooV2.shards, 20);
+});
+
+testing('real battle settlement survives rendering failure without reissuing rewards', async t => {
+  const id = await player({}, { owned: { ant: 1, tiger: 1, snail: 1 }, team: ['ant','tiger','snail'] });
+  const run = action(id);
+  const outcome = await battle.pve(run, 'easy');
+  const before = await read(id);
+  const canvas = require('@napi-rs/canvas');
+  t.mock.method(canvas, 'createCanvas', () => { throw new Error('render failed'); });
+  assert.equal(await require('../utils/zoo/render').render(outcome.outcome), null);
+  assert.deepEqual(await battle.pve(run, 'easy'), outcome);
+  assert.equal((await read(id)).balance, before.balance);
+  assert.equal(await battle.BattleRecord.countDocuments({ _id: run.id }), 1);
+  assert.equal(await battle.BattleReplay.countDocuments({ _id: run.id }), 1);
+  assert.equal(await Operation.countDocuments({ _id: run.id }), 1);
+});
+
+testing('real mint races cannot exceed the separate hunt allocation or reuse serials', async () => {
+  const { playerOperation } = require('../utils/zoo/store');
+  const discoveries = Object.fromEntries(catalog.active.slice(0, 60).map(({ id }) => [id, { source: 'test' }]));
+  const id = await player({}, { discoveries });
+  const attempts = await Promise.all(Array.from({ length: 22 }, (_, i) =>
+    playerOperation({ ...action(id, `mint:${i}`), kind: 'test-hunt-mint' }, async (user, zoo, ctx) => ({
+      result: { instance: await unique.mint(user, zoo, ctx, 'hunt', `test-mint:${i}`) },
+    }))));
+  assert.equal(attempts.filter(result => result.instance).length, 20);
+  const records = await UniqueInstance.find().lean();
+  assert.equal(records.length, 30);
+  assert.equal(new Set(records.map(row => row._id)).size, 30);
+  for (const animal of catalog.unique) {
+    assert.equal(records.filter(row => row.speciesId === animal.id && row.method === 'hunt').length,
+      config.allocations[animal.id][0]);
+  }
+});
+
+testing('real ranked settlement requires two actual queued test accounts and awards rating once', async () => {
+  const ranked = require('../utils/zoo/ranked');
+  const state = { owned: { ant: 1, tiger: 1, snail: 1 }, team: ['ant','tiger','snail'] };
+  const a = await player({}, state);
+  const b = await player({}, state);
+  const policy = { seasonStart: +at - 86400000, maxRankGap: 1, maxIndividualGap: 0.15 };
+  await ranked.participate(action(a), 'join', policy);
+  await ranked.participate(action(b), 'join', policy);
+  const settle = action(a);
+  const match = await ranked.search(settle, policy);
+  assert.equal(match.status, 'matched');
+  assert.equal(match.rating[0] + match.rating[1], 2000);
+  assert.ok(match.outcome.rounds <= 12);
+  const record = await battle.BattleRecord.findById(match.id).lean();
+  assert.deepEqual(record.players, [a,b]);
+  await assert.rejects(ranked.search(action(a), policy), code('ranked-queue-expired'));
+});
+
+testing('real write migration is opt-in, leaves original data intact, and reruns without writes', async () => {
+  const { promisify } = require('node:util');
+  const run = promisify(require('node:child_process').execFile);
+  const source = { userId: 'migration-test', balance: 54321, level: 8, exp: 300, battleLevel: 4, battleExp: 20,
+    zoo: { 'နတ်သမီးလေး (Mythical)': 2, unknown: 7 }, collectedAnimals: ['ant'], items: ['bow'],
+    itemUses: { bow: 6 }, battleTeam: ['fairy'], huntCount: 95 };
+  await mongoose.connection.db.collection('users').insertOne(source);
+  const environment = { ...process.env, ZOO_MIGRATION_URI: uri, ZOO_MIGRATION_DB: database };
+  // The CLI reports every projection. Check the seeded row and the applied database directly.
+  const script = ['scripts/zoo-migrate.js'];
+  const dry = await run(process.execPath, script, { env: environment, maxBuffer: 5 * 1024 * 1024 });
+  assert.match(dry.stderr, /written 0/);
+  assert.equal((await read(source.userId)).zooV2, undefined);
+  const applied = await run(process.execPath, [...script, '--apply'], { env: environment, maxBuffer: 5 * 1024 * 1024 });
+  assert.match(applied.stderr, /written 1/);
+  const after = await read(source.userId);
+  for (const [key, value] of Object.entries(source)) assert.deepEqual(after[key], value);
+  assert.equal(after.zooV2.owned.fairy, 2);
+  assert.equal(after.zooV2.equipped.clover.durability, 6);
+  assert.equal(after.zooV2.discoveries.ant.at, null);
+  assert.equal(after.zooV2.historicalHuntsKnown, false);
+  const rerun = await run(process.execPath, [...script, '--apply'], { env: environment, maxBuffer: 5 * 1024 * 1024 });
+  assert.match(rerun.stderr, /written 0/);
+});
+
+testing('Zoo metrics keep minted and burned coins, market volume and inventory valuation separate', async () => {
+  const { snapshot } = require('../utils/zoo/metrics');
+  const data = await snapshot(new Date(+at - 1));
+  const sale = data.ledger.find(entry => entry._id === 'npc-sale');
+  const market = data.ledger.find(entry => entry._id === 'market-purchase');
+  assert.equal(sale.mintedCoins, '10');
+  assert.equal(market.volume, '1002');
+  assert.equal(market.burnedCoins, '51');
+  assert.ok(Number(data.inventory.npcInventoryValue) > 0);
+  assert.ok(data.equipment.some(entry => entry._id === '011' && Number(entry.stored) >= 1));
+});
+
+testing('cross-command stale legacy balance saves cannot overwrite a Zoo settlement', async () => {
+  const previous = process.env.ZOO_V2_ENABLED;
+  process.env.ZOO_V2_ENABLED = '1';
+  try {
+    const id = await player();
+    const stale = await User.findOne({ userId: id });
+    await hunting.buyEquipment(action(id), '011');
+    stale.balance += 20;
+    await assert.rejects(stale.save(), error => error.name === 'DocumentNotFoundError');
+    assert.equal((await read(id)).balance, 49900);
+    const fresh = await User.findOne({ userId: id });
+    fresh.balance += 20;
+    await fresh.save();
+    assert.equal((await read(id)).balance, 49920);
+  } finally {
+    if (previous === undefined) delete process.env.ZOO_V2_ENABLED;
+    else process.env.ZOO_V2_ENABLED = previous;
+  }
+});
+
+testing('failed hunts do not charge or roll and equipment drops reset at Myanmar midnight', async () => {
+  const { generator } = require('../utils/zoo/random');
+  const { rollRank, speciesForRank } = require('../utils/zoo/rules');
+  const id = await player({ balance: 9 }, { pity: { L: 499, M: 30, DV: 30 } });
+  await assert.rejects(hunting.hunt(action(id)), code('insufficient-coins'));
+  const first = await read(id);
+  assert.equal(first.balance, 9);
+  assert.deepEqual(first.zooV2.pity, { L: 499, M: 30, DV: 30 });
+  assert.equal(first.zooV2.totalAnimalRolls, 0);
+
+  const boundary = new Date('2026-12-14T17:30:00.000Z');
+  const hunter = await player({ dailyHuntItemDate: '2026-12-14', dailyHuntItemCount: 5 });
+  const entropy = Array.from({ length: 100 }, (_, index) => `daily-drop-${index}`).find(seed => {
+    const rng = generator(seed);
+    const rank = rollRank({ L: 0, M: 0, DV: 0 }, {}, rng);
+    speciesForRank(rank, '01', undefined, rng);
+    return rng() < config.hunt.equipmentChance;
+  });
+  assert.ok(entropy);
+  const settled = await hunting.hunt(action(hunter, entropy, boundary));
+  assert.ok(settled.drop);
+  const account = await read(hunter);
+  assert.equal(account.dailyHuntItemDate, '2026-12-15');
+  assert.equal(account.dailyHuntItemCount, 1);
+  assert.equal(account.zooV2.equipment[settled.drop][require('../utils/zoo/rules').equipment[settled.drop].durability], 1);
+  assert.equal(Object.keys(account.zooV2.equipped ?? {}).length, 0);
+});
+
+testing('real training settles a battle record without experience, rating, shards or coins', async () => {
+  const id = await player({}, { owned: { ant: 1, tiger: 1, snail: 1 }, team: ['ant','tiger','snail'] });
+  const run = action(id);
+  const result = await battle.pve(run, 'nightmare', true);
+  assert.ok(result.outcome.rounds <= 12);
+  const user = await read(id);
+  assert.equal(user.balance, 50000);
+  assert.equal(user.exp, 0);
+  assert.equal(user.battleExp, 0);
+  assert.equal(user.zooV2.shards, 0);
+  assert.equal(user.zooV2.shardTasks, undefined);
+  assert.equal(await require('../models/ZooRanked').RankedProfile.exists({ _id: id }), null);
+  assert.equal((await battle.BattleRecord.findById(run.id)).mode, 'training');
+});
+
+testing('the collection Claim All button acknowledges owners and rejects other Discord accounts', async () => {
+  const { EventEmitter, once } = require('node:events');
+  const { MessageFlags } = require('discord.js');
+  const { replacements } = require('../commands/zoo/v2');
+  const discoveries = Object.fromEntries(catalog.active.slice(0, 10).map(animal => [animal.id, { source: 'test' }]));
+  const id = await player({}, { discoveries });
+  const collector = new EventEmitter();
+  collector.stop = () => { collector.ended = true; collector.emit('end'); };
+  const events = new EventEmitter();
+  const author = { id };
+  const message = {
+    author, content: 'kcollection reward', id: 'test-collection-menu',
+    mentions: { users: { first: () => undefined } },
+    async reply(payload) {
+      assert.ok(payload.components[1].toJSON().components.some(button => button.custom_id === 'zoo-collection:claim-all'));
+      return { createMessageComponentCollector: () => collector, async edit(payload) { events.emit('edit', payload); } };
+    },
+  };
+  const command = replacements.find(entry => entry.names.includes('collection'));
+  await command.execute(message, ['reward'], await User.findOne({ userId: id }));
+  const denied = once(events, 'denied');
+  collector.emit('collect', { user: { id: 'another-discord-user' }, async reply(payload) { events.emit('denied', payload); } });
+  assert.equal((await denied)[0].flags, MessageFlags.Ephemeral);
+  assert.equal((await read(id)).balance, 50000);
+
+  let deferred = false;
+  const edited = once(events, 'edit');
+  collector.emit('collect', {
+    id: 'test-collection-claim-click', user: author, customId: 'zoo-collection:claim-all',
+    isStringSelectMenu: () => false, isButton: () => true,
+    async deferUpdate() { deferred = true; },
+    async followUp(payload) {
+      assert.ok(deferred);
+      assert.equal(payload.flags, MessageFlags.Ephemeral);
+      assert.match(payload.content, /1,000/);
+    },
+  });
+  const [result] = await edited;
+  assert.match(result.embeds[0].data.description, /✅ milestone-10/);
+  assert.equal((await read(id)).balance, 51000);
+  collector.stop();
+});
