@@ -15,7 +15,7 @@ test('all local question IDs are unique and stable across both languages',()=>{
       assert.equal(shuffled.options[shuffled.answer],en.options[en.answer]);
     }
   }
-  assert.equal(ids.size,326);
+  assert.equal(ids.size,806);
   assert.equal(cats.size,25);
 });
 test('arithmetic bank keys match independent calculation',()=>{
@@ -35,7 +35,7 @@ test('arithmetic bank keys match independent calculation',()=>{
 });
 test('category selection never returns a known question and exhausts without repeat',async()=>{
   const seen=new Set();
-  for(let i=0;i<12;i++){
+  for(let i=0;i<32;i++){
     const q=await bank.pick({lang:'mm',category:'logic',rng:()=>0,unseen:async list=>list.find(x=>!seen.has(x.id))||null});
     assert.ok(q);assert.equal(q.category,'logic');assert.ok(!seen.has(q.id));seen.add(q.id);
   }
@@ -65,7 +65,7 @@ test('math answers are not predictably the smallest option',()=>{
   assert.ok(counts.filter(n=>n>0).length>=3);
 });
 
-test('math is exactly 50 local questions, ten per difficulty; non-math is 276',()=>{
+test('math is exactly 50 local questions, ten per difficulty; non-math is 756',()=>{
   const counts=Object.fromEntries(bank.LEVELS.map(l=>[l,0]));
   let nonMath=0;
   for(let i=0;i<bank.LOCAL_COUNT;i++){
@@ -73,7 +73,7 @@ test('math is exactly 50 local questions, ten per difficulty; non-math is 276',(
     if(q.category==='math')counts[q.level]++;else nonMath++;
   }
   assert.deepEqual(Object.values(counts),[10,10,10,10,10]);
-  assert.equal(nonMath,276);
+  assert.equal(nonMath,756);
 });
 test('math exhausts at 50 in either language, even with online questions',async()=>{
   const fake=async()=>({ok:true,json:async()=>({response_code:0,results:[
@@ -93,4 +93,24 @@ test('math exhausts at 50 in either language, even with online questions',async(
     }
     assert.equal(await bank.pick({lang,category:'math',rng:()=>0,fetcher:fake,unseen}),null);
   }
+});
+
+// Every non-math category receives exactly 20 additional local questions.
+test('local category counts retain the previous bank and add 20 per non-math category',()=>{
+  const counts={};
+  for(let i=0;i<bank.LOCAL_COUNT;i++){
+    const q=bank.localAt(i,'en');
+    counts[q.category]=(counts[q.category]||0)+1;
+  }
+  assert.deepEqual(counts,{"general":32,"math":50,"logic":32,"science":32,"physics":32,"chemistry":32,"biology":32,"geography":32,"history":31,"myanmar":32,"english":32,"technology":31,"computer":32,"astronomy":32,"animals":32,"nature":31,"sports":31,"gaming":31,"anime":31,"movies":31,"music":31,"literature":31,"food":31,"flags":31,"keo":31});
+  const extras=[...require('../data/quizExtraA'),...require('../data/quizExtraB'),...require('../data/quizExtraC'),...require('../data/quizExtraD'),...require('../data/quizExtraE'),...require('../data/quizExtraF')];
+  const added={};
+  for(const row of extras){
+    assert.notEqual(row[0],'math');
+    const k=row[0]+':'+row[1];
+    added[k]=(added[k]||0)+1;
+  }
+  assert.equal(extras.length,480);
+  assert.equal(Object.keys(added).length,120);
+  assert.ok(Object.values(added).every(n=>n===4));
 });
