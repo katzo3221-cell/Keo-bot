@@ -1,6 +1,15 @@
 'use strict';
 const { createHash, randomInt } = require('node:crypto');
-const rows = [...require('../data/quizStarter'), ...require('../data/quizExpansion')];
+const rows = [
+  ...require('../data/quizStarter'),
+  ...require('../data/quizExpansion'),
+  ...require('../data/quizExtraA'),
+  ...require('../data/quizExtraB'),
+  ...require('../data/quizExtraC'),
+  ...require('../data/quizExtraD'),
+  ...require('../data/quizExtraE'),
+  ...require('../data/quizExtraF')
+];
 // Keep the existing curated easy math item plus 49 original generated IDs.
 // Retain a spaced subset from each old 200-item difficulty pool.
 const MATH_PER_DIFFICULTY=10;

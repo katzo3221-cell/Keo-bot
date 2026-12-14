@@ -1,13 +1,14 @@
 name: Quiz verification
 on:
   push:
-    branches: [feature/quiz-v1, feature/quiz-bank-326]
+    branches: [feature/quiz-v1, feature/quiz-bank-326, feature/quiz-bank-806]
   pull_request:
     paths:
       - 'commands/quiz/**'
       - 'utils/quiz*.js'
       - 'data/quizStarter.js'
       - 'data/quizExpansion.js'
+      - 'data/quizExtra*.js'
       - 'test/quiz*.js'
       - '.github/workflows/quiz-check.yml'
 permissions:
