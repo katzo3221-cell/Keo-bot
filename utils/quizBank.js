@@ -1,6 +1,18 @@
 'use strict';
 const { createHash, randomInt } = require('node:crypto');
-const rows = require('../data/quizStarter');
+const rows = [...require('../data/quizStarter'), ...require('../data/quizExpansion')];
+// Keep the existing curated easy math item plus 49 original generated IDs.
+// Retain a spaced subset from each old 200-item difficulty pool.
+const MATH_PER_DIFFICULTY=10;
+const GENERATED_MATH_INDICES=Object.freeze(selectMathIndices());
+function selectMathIndices() {
+  const selected=[];
+  for(let tier=0;tier<5;tier++){
+    const count=MATH_PER_DIFFICULTY-(tier===0?1:0);
+    for(let k=0;k<count;k++) selected.push(tier*200+k*19);
+  }
+  return selected;
+}
 const CATEGORIES = Object.freeze(['general','math','logic','science','physics','chemistry','biology','geography','history','myanmar','english','technology','computer','astronomy','animals','nature','sports','gaming','anime','movies','music','literature','food','flags','keo']);
 const LEVELS = Object.freeze(['easy','medium','hard','expert','legendary']);
 const REWARDS = Object.freeze([500,1000,2000,3000,5000]);
@@ -21,8 +33,8 @@ function localAt(i,lang) {
     const [category,level,en,mm,options,mmOptions]=rows[i];
     return {id:idFor(en),category,level,text:lang==='mm'?mm:en,options:lang==='mm'?(mmOptions||options):options,answer:0,source:'local'};
   }
-  // 1,000 deterministic, lazily generated arithmetic exercises, stable across languages.
-  const n=i-rows.length, tier=Math.floor(n/200), k=n%200, a=21+Math.floor(k/10), b=2+k%10;
+  // Retained deterministic arithmetic exercises; keep original question IDs.
+  const n=GENERATED_MATH_INDICES[i-rows.length], tier=Math.floor(n/200), k=n%200, a=21+Math.floor(k/10), b=2+k%10;
   let expr, result;
   if(tier===0){expr=a+' + '+b;result=a+b;}
   else if(tier===1){expr=a+' × '+b;result=a*b;}
@@ -42,7 +54,7 @@ function localAt(i,lang) {
   for(let d=1;alternatives.size<4;d++) alternatives.add(tier===4?(result+d)%13:result+d);
   return {id:idFor(en),category:'math',level:LEVELS[tier],text:lang==='mm'?expr+' ၏ အဖြေမှာ ဘာလဲ။':en,options:[...alternatives].map(String),answer:0,source:'local'};
 }
-const LOCAL_COUNT=rows.length+1000;
+const LOCAL_COUNT=rows.length+GENERATED_MATH_INDICES.length;
 let cache=[],pending=null,lastFetch=0;
 async function refresh(fetcher=globalThis.fetch,now=Date.now()) {
   if(pending) return pending;
@@ -62,7 +74,7 @@ async function refresh(fetcher=globalThis.fetch,now=Date.now()) {
         try {
           const text=decode(x.question), category=map[decode(x.category)];
           const q={id:idFor(text),category,level:x.difficulty,text,options:[decode(x.correct_answer),...x.incorrect_answers.map(decode)],answer:0,source:'opentdb'};
-          if(valid(q)) fresh.push(q);
+          if(category!=='math' && valid(q)) fresh.push(q);
         } catch {}
       }
       cache=[...new Map([...cache,...fresh].map(q=>[q.id,q])).values()].slice(-100);
@@ -73,7 +85,7 @@ async function refresh(fetcher=globalThis.fetch,now=Date.now()) {
 async function pick({lang='mm',category='random',level=null,unseen,rng=randomInt,fetcher=globalThis.fetch}) {
   const matches=q=>valid(q)&&(category==='random'||q.category===category)&&(!level||q.level===level);
   // One shared online cache, no question bank copied per player.
-  if(lang==='en') {
+  if(lang==='en' && category!=='math') {
     if(cache.length<20) await refresh(fetcher);
     const api=shuffle(cache.filter(matches),rng);
     if(api.length && rng(2)===0) {
@@ -94,7 +106,7 @@ async function pick({lang='mm',category='random',level=null,unseen,rng=randomInt
   for(let step=0;step<LOCAL_COUNT;step++) {
     const i=(start+step)%LOCAL_COUNT;
     const cat=i<rows.length?rows[i][0]:'math';
-    const tier=i<rows.length?rows[i][1]:LEVELS[Math.floor((i-rows.length)/200)];
+    const tier=i<rows.length?rows[i][1]:LEVELS[Math.floor(GENERATED_MATH_INDICES[i-rows.length]/200)];
     if((category==='random'||category===cat)&&(!level||level===tier)) {
       const q=localAt(i,lang);
       if(matches(q))batch.push(q);
@@ -104,7 +116,7 @@ async function pick({lang='mm',category='random',level=null,unseen,rng=randomInt
       batch=[];
     }
   }
-  if(lang==='en') {
+  if(lang==='en' && category!=='math') {
     await refresh(fetcher);
     const got=await unseen(shuffle(cache.filter(matches),rng));
     if(got)return present(got,rng);
