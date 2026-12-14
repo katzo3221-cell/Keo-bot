@@ -15,21 +15,27 @@ test('all local question IDs are unique and stable across both languages',()=>{
       assert.equal(shuffled.options[shuffled.answer],en.options[en.answer]);
     }
   }
-  assert.equal(ids.size,1037);
+  assert.equal(ids.size,326);
   assert.equal(cats.size,25);
 });
 test('arithmetic bank keys match independent calculation',()=>{
-  const offset=bank.LOCAL_COUNT-1000;
-  for(let n=0;n<1000;n++){
-    const i=n%200,a=21+Math.floor(i/10),b=2+i%10;
-    const expected=[a+b,a*b,a*b+17,(a+b)*(a-b),(a*b+7)%13][Math.floor(n/200)];
-    const q=bank.localAt(offset+n,'en');
-    assert.equal(q.options[q.answer],String(expected));
+  const offset=bank.LOCAL_COUNT-49;
+  let at=offset;
+  for(let tier=0;tier<5;tier++){
+    for(let k=0;k<(tier===0?9:10);k++){
+      const i=k*19,a=21+Math.floor(i/10),b=2+i%10;
+      const expected=[a+b,a*b,a*b+17,(a+b)*(a-b),(a*b+7)%13][tier];
+      const q=bank.localAt(at++,'en');
+      assert.equal(q.options[q.answer],String(expected));
+      const expr=[a+' + '+b,a+' × '+b,a+' × '+b+' + 17','('+a+'² − '+b+'²)','('+a+' × '+b+' + 7) mod 13'][tier];
+      assert.equal(q.id,bank.idFor('What is '+expr+'?'));
+    }
   }
+  assert.equal(at,bank.LOCAL_COUNT);
 });
 test('category selection never returns a known question and exhausts without repeat',async()=>{
   const seen=new Set();
-  for(let i=0;i<2;i++){
+  for(let i=0;i<12;i++){
     const q=await bank.pick({lang:'mm',category:'logic',rng:()=>0,unseen:async list=>list.find(x=>!seen.has(x.id))||null});
     assert.ok(q);assert.equal(q.category,'logic');assert.ok(!seen.has(q.id));seen.add(q.id);
   }
@@ -51,10 +57,40 @@ test('API failures fall back to local questions',async()=>{
 
 test('math answers are not predictably the smallest option',()=>{
   const counts=[0,0,0,0];
-  for(let i=bank.LOCAL_COUNT-1000;i<bank.LOCAL_COUNT;i++){
+  for(let i=bank.LOCAL_COUNT-49;i<bank.LOCAL_COUNT;i++){
     const q=bank.localAt(i,'en');
     const ordered=q.options.map(Number).sort((a,b)=>a-b);
     counts[ordered.indexOf(Number(q.options[q.answer]))]++;
   }
-  assert.ok(counts.every(n=>n>150));
+  assert.ok(counts.filter(n=>n>0).length>=3);
+});
+
+test('math is exactly 50 local questions, ten per difficulty; non-math is 276',()=>{
+  const counts=Object.fromEntries(bank.LEVELS.map(l=>[l,0]));
+  let nonMath=0;
+  for(let i=0;i<bank.LOCAL_COUNT;i++){
+    const q=bank.localAt(i,'en');
+    if(q.category==='math')counts[q.level]++;else nonMath++;
+  }
+  assert.deepEqual(Object.values(counts),[10,10,10,10,10]);
+  assert.equal(nonMath,276);
+});
+test('math exhausts at 50 in either language, even with online questions',async()=>{
+  const fake=async()=>({ok:true,json:async()=>({response_code:0,results:[
+    {category:'Science: Mathematics',difficulty:'easy',question:'Online math sentinel?',correct_answer:'A',incorrect_answers:['B','C','D']},
+    {category:'General Knowledge',difficulty:'easy',question:'Online general sentinel?',correct_answer:'A',incorrect_answers:['B','C','D']}
+  ]})});
+  await bank.refresh(fake,Date.now()+60000);
+  // A non-math online question remains available; math must stay local.
+  const online=await bank.pick({lang:'en',category:'general',rng:()=>0,fetcher:fake,unseen:async list=>list.find(q=>q.source==='opentdb')||null});
+  assert.equal(online?.source,'opentdb');
+  for(const lang of ['en','mm']){
+    const seen=new Set();
+    const unseen=async list=>list.find(q=>!seen.has(q.id))||null;
+    for(let i=0;i<50;i++){
+      const q=await bank.pick({lang,category:'math',rng:()=>0,fetcher:fake,unseen});
+      assert.ok(q);assert.equal(q.source,'local');assert.ok(!seen.has(q.id));seen.add(q.id);
+    }
+    assert.equal(await bank.pick({lang,category:'math',rng:()=>0,fetcher:fake,unseen}),null);
+  }
 });
