@@ -244,7 +244,7 @@ test('the staged command registry preserves V1 aliases, catches conflicts and ad
     if (!replacements.some(entry => entry.names.includes(name))) assert.equal(registry.get(name), handler);
   }
   for (const name of ['pity','map','zone','travel','target','claim','achievements','animal','lock','unlock',
-    'trade','market','auction','formation','strategy','training','ranked','tournament','boss','unique']) assert.ok(registry.has(name));
+    'trade','market','auction','formation','strategy','training','ranked','tournament','boss','unique','zoostats']) assert.ok(registry.has(name));
   assert.throws(() => install(registry), /zoo-alias-collision/);
 });
 
@@ -258,7 +258,12 @@ test('event architecture separates Myanmar boss periods and advances to a best-o
     for (const match of event.rounds.at(-1)) advance(event, match.players, match.players[0], `round:${round}`);
   }
   const final = event.rounds.at(-1)[0];
-  advance(event, final.players, null, 'draw');
+  const tied = structuredClone(event);
+  advance(tied, final.players, null, 'draw');
+  advance(tied, final.players, 'a', 'final-1');
+  advance(tied, final.players, 'e', 'final-2');
+  assert.equal(tied.rounds.at(-1)[0].tieBreakPending, true);
+  assert.throws(() => advance(tied, final.players, 'a', 'extra'), /match-unavailable/);
   advance(event, final.players, 'a', 'final-1');
   advance(event, final.players, 'e', 'final-2');
   assert.equal(event.status, 'ready');
@@ -290,4 +295,61 @@ test('combat hit and direct damage arithmetic apply percentage points, caps, pre
   assert.equal(damagePoints({ ...base, criticalFactor: 1.5, round: 10 }), 171);
   assert.equal(damagePoints({ ...base, reduction: 0.9 }), 38);
   assert.equal(damagePoints({ ...base, multiplier: 0.005 }), 1);
+});
+
+test('rank aliases preserve multiword V1 filters and the battle engine keeps replay versions', () => {
+  const { parseRank } = require('../utils/zoo/rules');
+  assert.equal(parseRank(['Super', 'Rare']), 'SR');
+  assert.equal(parseRank(['rank', 'Ultra-Epic']), 'UE');
+  assert.equal(parseRank(['ant']), null);
+  const side = { ids: ['dog','turkey','hedgehog'] };
+  const first = simulate(side, side, { seed: 'v1-replay', version: 1 });
+  assert.equal(first.version, 1);
+  assert.deepEqual(first, simulate(side, side, { seed: 'v1-replay', version: 1 }));
+  assert.equal(simulate(side, side, { seed: 'v1-replay' }).version, 2);
+  assert.throws(() => simulate(side, side, { seed: 'v1-replay', version: 999 }), /Unsupported battle engine version/);
+});
+
+test('distinct attack buffs stack, refresh independently, expire in round order and respect the cap', () => {
+  const { grantAttackBuff, attackPower } = require('../utils/zoo/battle');
+  const unit = { effects: {}, used: new Set(), atk: 100 };
+  grantAttackBuff(unit, 0, 3);
+  grantAttackBuff(unit, 1, 3);
+  near(attackPower(unit, 3), 130);
+  near(attackPower(unit, 4), 130);
+  unit.used.add('P9');
+  near(attackPower(unit, 4), 140);
+  grantAttackBuff(unit, 1, 4);
+  near(attackPower(unit, 4), 140);
+  near(attackPower(unit, 5), 125);
+  near(attackPower(unit, 6), 110);
+});
+
+test('all twelve catalog active effects resolve in seeded combat and overlapping DOT ticks poison before burn', () => {
+  const front = { ids: ['infinitedragon','snail','cricket'] };
+  for (let index = 1; index <= 12; index++) {
+    const code = `A${index}`;
+    const bearer = catalog.active.find(animal => animal.active.code === code && !['elephant','butterfly'].includes(animal.id));
+    const team = { ids: ['elephant','butterfly',bearer.id] };
+    const casts = Array.from({ length: 8 }, (_, seed) =>
+      simulate(team, front, { seed: `a7-remediation-${code}-${seed}`, trace: true }).events.filter(event =>
+        event.type === 'active' && event.value === code && event.unit[0] === 0 && event.unit[1] === 2)).flat();
+    assert.ok(casts.length > 0, `No cast for ${code}`);
+    assert.ok(casts.every(event => event.energy === 0), `Energy must be spent before ${code}`);
+  }
+
+  const poisonAndBurn = { ids: ['elephant','bee','lavadragon'] };
+  let sharedTarget = false;
+  for (let seed = 0; seed < 16; seed++) {
+    const { events } = simulate(poisonAndBurn, front, { seed: `dot-order-${seed}`, trace: true });
+    for (const [index, event] of events.entries()) {
+      if (event.type !== 'poison') continue;
+      const burn = events.findIndex(candidate => candidate.type === 'burn' && candidate.round === event.round &&
+        candidate.unit[0] === event.unit[0] && candidate.unit[1] === event.unit[1]);
+      if (burn === -1) continue;
+      sharedTarget = true;
+      assert.ok(index < burn);
+    }
+  }
+  assert.ok(sharedTarget, 'Fixture must observe both statuses on one unit in the same round');
 });

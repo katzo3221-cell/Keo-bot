@@ -2,7 +2,15 @@
 
 const mongoose = require('mongoose');
 const { once } = require('node:events');
-const { migrateUser, auditUser } = require('../utils/zoo/migration');
+const { migrateUser, auditUser, summarizeState } = require('../utils/zoo/migration');
+const { control, fenceWrite, sessionTransaction, CutoverError } = require('../utils/zoo/cutover');
+
+function project(user) {
+  const { state, changed } = migrateUser(user);
+  const totals = summarizeState(state);
+  const refresh = Object.entries(totals).some(([key, value]) => user[key] !== value);
+  return { state, changed, refresh, totals };
+}
 
 async function main() {
   const args = process.argv.slice(2);
@@ -13,19 +21,32 @@ async function main() {
   if (!uri || !database) throw new Error('Set ZOO_MIGRATION_URI and ZOO_MIGRATION_DB for the isolated migration target');
   await mongoose.connect(uri, { dbName: database, autoIndex: false, autoCreate: false, serverSelectionTimeoutMS: 5000 });
   try {
-    const users = mongoose.connection.db.collection('users');
+    const db = mongoose.connection.db;
+    const users = db.collection('users');
+    if (apply && (await control(db))?.phase !== 'paused') throw new CutoverError('zoo-pause-required');
     let checked = 0;
     let written = 0;
-    for await (const user of users.find({})) {
+    for await (const original of users.find({})) {
       checked++;
-      const { state, changed } = migrateUser(user);
-      // V1 stays intact. Application writes must be quiesced before a write migration.
-      if (apply && changed) {
-        const write = await users.updateOne({ _id: user._id, zooV2: { $exists: false } }, { $set: { zooV2: state } });
-        if (write.modifiedCount !== 1) throw new Error('User changed during migration; stop writers before retrying');
-        written++;
+      let user = original;
+      let result = project(user);
+      if (apply && (result.changed || result.refresh)) {
+        const committed = await sessionTransaction(db, async session => {
+          const current = await users.findOne({ _id: original._id }, { session });
+          if (!current) throw new CutoverError('zoo-migration-source-changed');
+          const planned = project(current);
+          if (planned.changed || planned.refresh) {
+            await fenceWrite(db, current.userId, session, 'paused');
+            await users.updateOne({ _id: current._id }, {
+              $set: { ...(planned.changed ? { zooV2: planned.state } : {}), ...planned.totals },
+            }, { session });
+          }
+          return { current, planned };
+        });
+        ({ current: user, planned: result } = committed);
+        if (result.changed || result.refresh) written++;
       }
-      const report = JSON.stringify({ changed, ...auditUser(user, state) });
+      const report = JSON.stringify({ changed: result.changed || result.refresh, ...auditUser(user, result.state) });
       if (!process.stdout.write(report + '\n')) await once(process.stdout, 'drain');
     }
     process.stderr.write(`Zoo migration: ${apply ? 'apply' : 'dry run'} | checked ${checked} | written ${written}\n`);
@@ -35,8 +56,7 @@ async function main() {
 }
 
 main().catch(error => {
-  const safe = error.message?.startsWith('Usage:') || error.message?.startsWith('Set ZOO_') ||
-    error.message?.startsWith('User changed');
-  process.stderr.write(`Zoo migration stopped: ${safe ? error.message : error.name}\n`);
+  const safe = error.message?.startsWith('Usage:') || error.message?.startsWith('Set ZOO_');
+  process.stderr.write(`Zoo migration stopped: ${safe ? error.message : error instanceof CutoverError ? error.code : error.name}\n`);
   process.exitCode = 1;
 });

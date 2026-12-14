@@ -6,6 +6,7 @@ const { UniqueSeason, UniqueInstance, UniqueHistory } = require('../../models/Zo
 const { BattleRecord, BattleReplay, BattleChallenge } = require('../../models/ZooBattle');
 const { RankedProfile, RankedQueue } = require('../../models/ZooRanked');
 const { BossEvent, BossContribution, ZooTournament } = require('../../models/ZooEvents');
+const ranked = require('./ranked');
 const { recoverExpired } = require('./trading');
 
 function initZoo() {
@@ -20,7 +21,11 @@ function startRecovery() {
     if (running) return;
     running = true;
     try {
-      await recoverExpired();
+      const report = await recoverExpired();
+      if (report.failed && Date.now() - lastError >= 60000) {
+        lastError = Date.now();
+        console.warn('[Zoo] Escrows awaiting recovery', { failed: report.failed });
+      }
     } catch (error) {
       if (Date.now() - lastError >= 60000) {
         lastError = Date.now();
@@ -34,4 +39,22 @@ function startRecovery() {
   return setInterval(recover, 15000).unref();
 }
 
-module.exports = { initZoo, startRecovery };
+function startRankedWorker() {
+  const policy = ranked.approvedPolicy();
+  if (!policy) return null;
+  let running = false;
+  let lastError = 0;
+  return setInterval(async () => {
+    if (running || Date.now() < policy.seasonStart) return;
+    running = true;
+    try { await ranked.processQueue(policy); }
+    catch (error) {
+      if (Date.now() - lastError >= 60000) {
+        lastError = Date.now();
+        console.error('[Zoo] Ranked queue processing failed', { error: error.name });
+      }
+    } finally { running = false; }
+  }, 3000).unref();
+}
+
+module.exports = { initZoo, startRecovery, startRankedWorker };

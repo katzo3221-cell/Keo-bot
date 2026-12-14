@@ -6,6 +6,7 @@ const { byId } = require('../../data/zoo/catalog');
 const { config } = require('../../data/zoo/config');
 const { requireZoo, stateOf, loadPlayer, savePlayer, transact, receive, remove } = require('./store');
 const { positiveInt, safeAdd, safeProduct, cumulativeTax } = require('./rules');
+const { fenceWrite, sessionTransaction } = require('./cutover');
 const { takeSerial, releaseSerial } = require('./unique');
 
 const limits = config.trade;
@@ -37,8 +38,8 @@ function requireUnlocked(user, at) {
 async function hold(user, assets, offer, context) {
   requireZoo(user.balance >= assets.coins, 'insufficient-coins');
   user.balance = safeAdd(user.balance, -assets.coins);
-  for (const [id, qty] of Object.entries(assets.animals)) remove(user.zooV2, id, qty, 0, context.at);
-  for (const id of assets.serials) await takeSerial(user, user.zooV2, id, offer, context.session, context.at);
+  for (const [id, qty] of Object.entries(assets.animals)) remove(user.zooV2, id, qty, 0, context.now());
+  for (const id of assets.serials) await takeSerial(user, user.zooV2, id, offer, context.session, context.now());
 }
 
 async function release(from, to, assets, offer, operation, context, tax = 0) {
@@ -60,7 +61,8 @@ async function saveOffer(offer, context) {
 
 async function requireOffer(id, kind, context, allowExpired = false) {
   const offer = await Offer.findOne({ _id: id, kind, status: 'open' }).session(context.session);
-  requireZoo(offer && (allowExpired || +offer.expiresAt > +context.at), 'offer-unavailable');
+  requireZoo(offer, 'offer-unavailable');
+  if (!allowExpired) context.expectBefore(offer.expiresAt, 'offer-unavailable');
   return offer;
 }
 
@@ -75,7 +77,7 @@ async function createTrade(action, buyer, bundle) {
     await hold(actor, assets, action.id, context);
     const offer = new Offer({
       _id: action.id, kind: 'trade', seller: action.actor, buyer, status: 'open',
-      expiresAt: new Date(+context.at + limits.listingMs),
+      expiresAt: new Date(+context.now() + limits.listingMs),
       terms: { seller: assets, buyer: empty(), version: 1, accepted: [], confirmed: [] },
     });
     await savePlayer(actor, context.session);
@@ -93,6 +95,8 @@ async function tradeStep(action, id, step, revision, bundle) {
     requireZoo(positiveInt(revision) === terms.version, 'stale-offer');
     const actor = await loadPlayer(action.actor, context.session);
     requireUnlocked(actor, context.at);
+    const other = await loadPlayer(seller ? offer.buyer : offer.seller, context.session);
+    requireUnlocked(other, context.at);
     if (step === 'offer') {
       const side = seller ? 'seller' : 'buyer';
       await release(action.actor, actor, terms[side], id, action.id, context);
@@ -112,8 +116,6 @@ async function tradeStep(action, id, step, revision, bundle) {
     let burnedCoins = 0;
     let volume = 0;
     if (terms.confirmed.length === 2) {
-      const other = await loadPlayer(seller ? offer.buyer : offer.seller, context.session);
-      requireUnlocked(other, context.at);
       const [a, b] = seller ? [actor, other] : [other, actor];
       for (const [from, to, assets] of [[a, b, terms.seller], [b, a, terms.buyer]]) {
         const tax = assets.coins ? cumulativeTax(0, assets.coins, limits.tax.direct) : 0;
@@ -150,7 +152,7 @@ async function makeListing(action, kind, asset, unitPrice, hours) {
     const assets = transferAsset(serial ? { serials: [serial] } : { animals: { [asset.id]: quantity } });
     await hold(actor, assets, action.id, context);
     const offer = new Offer({ _id: action.id, kind, seller: action.actor, status: 'open',
-      expiresAt: new Date(+context.at + (isMarket ? limits.listingMs : hours * 3600000)),
+      expiresAt: new Date(+context.now() + (isMarket ? limits.listingMs : hours * 3600000)),
       terms: { asset: serial ? { serial } : { id: asset.id }, remaining: quantity, unit, gross: 0, extension: 0 } });
     await savePlayer(actor, context.session);
     await saveOffer(offer, context);
@@ -170,7 +172,7 @@ async function purchase(action, id, count) {
     requireZoo(offer.seller !== action.actor && quantity <= offer.terms.remaining, 'invalid-purchase');
     const buyer = await loadPlayer(action.actor, context.session);
     requireUnlocked(buyer, context.at);
-    const seller = await refundPlayer(offer.seller, context.session);
+    const seller = await loadPlayer(offer.seller, context.session);
     const { terms } = offer;
     const gross = safeProduct(quantity, terms.unit);
     const tax = cumulativeTax(terms.gross, gross, limits.tax.market);
@@ -199,6 +201,7 @@ async function bid(action, id, amount) {
       : BigInt(terms.unit);
     requireZoo(offer.seller !== action.actor && BigInt(coins) >= minimum, 'invalid-bid');
     const bidder = await loadPlayer(action.actor, context.session);
+    await loadPlayer(offer.seller, context.session);
     requireUnlocked(bidder, context.at);
     if (previous) {
       const old = previous.bidder === bidder.userId ? bidder : await refundPlayer(previous.bidder, context.session);
@@ -208,7 +211,7 @@ async function bid(action, id, amount) {
     requireZoo(bidder.balance >= coins, 'insufficient-coins');
     bidder.balance = safeAdd(bidder.balance, -coins);
     terms.bid = { bidder: bidder.userId, coins };
-    const extension = Math.max(0, Math.min(limits.snipingMs - (+offer.expiresAt - +context.at),
+    const extension = Math.max(0, Math.min(limits.snipingMs - (+offer.expiresAt - +context.now()),
       limits.extensionMs - terms.extension));
     offer.expiresAt = new Date(+offer.expiresAt + extension);
     terms.extension += extension;
@@ -221,7 +224,7 @@ async function bid(action, id, amount) {
 async function close(action, kind, id, expiry = false) {
   return transact({ ...action, kind: `${kind}-${expiry ? 'expiry' : 'cancel'}` }, async context => {
     const offer = await requireOffer(id, kind, context, expiry);
-    const expired = +context.at >= +offer.expiresAt;
+    const expired = +context.now() >= +offer.expiresAt;
     const { terms } = offer;
     requireZoo(expiry ? expired : !expired && (offer.seller === action.actor || offer.buyer === action.actor),
       'offer-unavailable');
@@ -235,6 +238,8 @@ async function close(action, kind, id, expiry = false) {
       await release(buyer.userId, buyer, terms.buyer, id, action.id, context);
       await savePlayer(buyer, context.session);
     } else if (kind === 'auction' && terms.bid) {
+      // A bid accepted while both parties were eligible is binding. Moderation
+      // blocks new commitments but does not confiscate already-held assets.
       const buyer = await refundPlayer(terms.bid.bidder, context.session);
       volume = terms.bid.coins;
       burnedCoins = cumulativeTax(0, volume, limits.tax.auction);
@@ -245,19 +250,45 @@ async function close(action, kind, id, expiry = false) {
       await release(seller.userId, seller, listedAssets(offer, terms.remaining), id, action.id, context);
     }
     offer.status = volume ? 'settled' : expired ? 'expired' : 'cancelled';
+    offer.recovery = undefined;
     await savePlayer(seller, context.session);
     await saveOffer(offer, context);
     return { result: { id, status: offer.status, volume, tax: burnedCoins }, burnedCoins, volume };
   });
 }
 
-async function recoverExpired(at = new Date(), limit = 25) {
-  const expired = await Offer.find({ status: 'open', expiresAt: { $lte: at } }).sort({ expiresAt: 1 }).limit(limit).lean();
+async function recordRecoveryFailure(offer, at, error) {
+  const attempts = (offer.recovery?.attempts ?? 0) + 1;
+  const delay = Math.min(3600000, 15000 * 2 ** Math.min(attempts, 8));
+  const code = error instanceof RangeError ? 'unsafe-settlement-amount'
+    : /^[a-z-]{1,48}$/.test(String(error.code)) ? error.code : 'settlement-error';
+  await sessionTransaction(User.db.db, async session => {
+    await fenceWrite(User.db.db, offer.seller, session);
+    await Offer.updateOne({
+      _id: offer._id, status: 'open', expiresAt: offer.expiresAt,
+      'recovery.attempts': offer.recovery?.attempts ?? { $exists: false },
+    }, { $set: { recovery: { attempts, code, failedAt: at, nextAt: new Date(+at + delay) } } }, { session });
+  });
+}
+
+async function recoverExpired(at = new Date(), limit = 25, { clock = Date.now } = {}) {
+  const expired = await Offer.find({
+    status: 'open', expiresAt: { $lte: at },
+    $or: [{ 'recovery.nextAt': { $exists: false } }, { 'recovery.nextAt': { $lte: at } }],
+  }).sort({ expiresAt: 1, _id: 1 }).limit(limit).lean();
+  const report = { examined: expired.length, settled: 0, failed: 0 };
   for (const offer of expired) {
-    try { await close({ id: `zoo-expiry:${offer._id}`, actor: offer.seller, at }, offer.kind, offer._id, true); }
-    catch (error) { if (error.code !== 'offer-unavailable') throw error; }
+    try {
+      await close({ id: `zoo-expiry:${offer._id}`, actor: offer.seller, at, clock }, offer.kind, offer._id, true);
+      report.settled++;
+    } catch (error) {
+      if (error.code === 'offer-unavailable') continue;
+      if (error.code === 'zoo-writes-paused') break;
+      await recordRecoveryFailure(offer, at, error);
+      report.failed++;
+    }
   }
-  return expired.length;
+  return report;
 }
 
 module.exports = { Offer, createTrade, tradeStep, makeListing, purchase, bid, close, recoverExpired };

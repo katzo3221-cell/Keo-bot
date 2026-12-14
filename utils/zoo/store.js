@@ -4,10 +4,22 @@ const { User } = require('../../models/User');
 const Operation = require('../../models/ZooOperation');
 const { isAuthorized } = require('../authorization');
 const { isOwner } = require('../helpers');
-const { VERSION } = require('./migration');
+const { VERSION, summarizeState } = require('./migration');
+const { fenceWrite } = require('./cutover');
 const { seed, generator } = require('./random');
-const { safeAdd, safeProduct } = require('./rules');
+const { safeAdd } = require('./rules');
 const { byId } = require('../../data/zoo/catalog');
+
+const reportableRejections = new Set(['invalid-counterparty', 'serial-unavailable', 'stale-offer', 'operation-conflict']);
+const lastRejection = new Map();
+
+function recordRejection(code) {
+  if (!reportableRejections.has(code)) return;
+  const now = Date.now();
+  if (now - (lastRejection.get(code) ?? 0) < 60000) return;
+  lastRejection.set(code, now);
+  console.warn('[Zoo] Settlement rejected', { code });
+}
 
 class ZooError extends Error {
   constructor(code) {
@@ -38,10 +50,7 @@ async function loadPlayer(userId, session) {
 
 function syncPlayer(user) {
   const zoo = stateOf(user);
-  user.zooCount = Object.values(zoo.owned).reduce(safeAdd, 0);
-  user.zooValue = Object.entries(zoo.owned).reduce((sum, [id, quantity]) =>
-    safeAdd(sum, safeProduct(quantity, byId[id].price)), 0);
-  user.collectedCount = Object.keys(zoo.discoveries).filter(id => byId[id]?.kind === 'active').length;
+  Object.assign(user, summarizeState(zoo));
   user.markModified('zooV2');
 }
 
@@ -58,19 +67,34 @@ function recordMatches(row, actor, kind) {
 }
 
 // Random inputs and the command timestamp are fixed across driver transaction retries.
-async function transact({ id, actor, kind, at = new Date(), entropy = seed() }, execute) {
+async function readReceipt(id, actor, kind) {
+  const prior = await Operation.findById(id).lean();
+  return prior ? recordMatches(prior, actor, kind) : null;
+}
+
+async function transact({ id, actor, kind, at, clock = Date.now, entropy = seed() }, execute) {
+  at ??= new Date(clock());
+  const now = () => new Date(Math.max(+at, clock()));
   requireZoo(typeof id === 'string' && id.length > 0 && id.length <= 160, 'invalid-operation');
   try {
     return await User.db.transaction(async session => {
       const prior = await Operation.findById(id).session(session).lean();
       if (prior) return recordMatches(prior, actor, kind);
-      const outcome = await execute({ session, at, rng: generator(entropy), entropy });
+      await fenceWrite(User.db.db, actor, session);
+      const deadlines = [];
+      const expectBefore = (until, code) => {
+        requireZoo(+now() < +until, code);
+        deadlines.push([until, code]);
+      };
+      const outcome = await execute({ session, at, now, expectBefore, rng: generator(entropy), entropy });
       const { result, mintedCoins = 0, burnedCoins = 0, volume = 0 } = outcome;
       for (const amount of [mintedCoins, burnedCoins, volume]) safeAdd(amount, 0);
       await Operation.create([{ _id: id, actor, kind, at, result, mintedCoins, burnedCoins, volume }], { session });
+      for (const [until, code] of deadlines) requireZoo(+now() < +until, code);
       return result;
     });
   } catch (error) {
+    recordRejection(error?.code);
     if (error?.code !== 11000) throw error;
     const prior = await Operation.findById(id).lean();
     if (!prior) throw error;
@@ -112,5 +136,5 @@ function remove(zoo, id, quantity, keep = 0, at) {
   else zoo.owned[id] = total - quantity;
 }
 
-module.exports = { Operation, ZooError, requireZoo, stateOf, loadPlayer, savePlayer, transact,
+module.exports = { Operation, ZooError, requireZoo, stateOf, loadPlayer, savePlayer, transact, readReceipt,
   playerOperation, discover, receive, remove, teamReserved };

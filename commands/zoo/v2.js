@@ -16,11 +16,14 @@ const battle = require('../../utils/zoo/battleService');
 const ranked = require('../../utils/zoo/ranked');
 const events = require('../../utils/zoo/events');
 const { stats, teamPower } = require('../../utils/zoo/battle');
+const { CutoverError } = require('../../utils/zoo/cutover');
 const { Operation, stateOf, requireZoo, ZooError } = require('../../utils/zoo/store');
 const { generator, seed } = require('../../utils/zoo/random');
 const { render } = require('../../utils/zoo/render');
 const { getLuck } = require('../../utils/luck');
 const { L } = require('../../utils/i18n');
+const { isOwner } = require('../../utils/helpers');
+const { snapshot } = require('../../utils/zoo/metrics');
 const { openMenu, select } = require('../../utils/ui');
 const oldShop = require('../economy/shop');
 
@@ -31,6 +34,8 @@ const pageSize = 12;
 let lastUnexpectedLog = 0;
 
 const errors = {
+  'zoo-writes-paused': ['Zoo ပြုပြင်ထိန်းသိမ်းနေပါသည်။', 'Zoo maintenance is in progress.'],
+  'protected-bulk-rank': ['ဤအဆင့်ကို အစုလိုက် မရောင်းနိုင်ပါ။', 'Legendary and higher ranks cannot be bulk sold.'],
   'migration-required': ['Zoo အကောင့်ဒေတာ ပြောင်းရွှေ့နေဆဲဖြစ်သည်။', 'Your Zoo data is awaiting migration.'],
   'account-unavailable': ['အကောင့် အသုံးပြု၍ မရပါ။', 'This account is unavailable.'],
   'insufficient-coins': ['ငွေ မလုံလောက်ပါ။', 'Insufficient coins.'],
@@ -47,6 +52,11 @@ const errors = {
   'stale-offer': ['ကမ်းလှမ်းချက် ပြောင်းသွားပါပြီ။', 'The offer changed. Check its current revision.'],
   'crate-limit': ['တစ်ကြိမ်လျှင် သေတ္တာ ၁၀ လုံးအထိ ဖွင့်ပါ။', 'Open up to ten crates per command.'],
   'missing-equipment': ['ဤပစ္စည်း အိတ်ထဲတွင် မရှိပါ။', 'You do not have that equipment and durability in storage.'],
+  'auction-has-bid': ['လေလံတင်ထားပြီးဖြစ်သဖြင့် ပယ်ဖျက်၍မရပါ။', 'An auction with a valid bid cannot be cancelled.'],
+  'listing-limit': ['ဆိုင် သို့မဟုတ် လေလံစာရင်း ကန့်သတ်ချက် ပြည့်နေပါသည်။', 'You reached the active listing limit.'],
+  'insufficient-shards': ['Unique အပိုင်းအစ ၁,၀၀၀ လိုအပ်ပါသည်။', 'Crafting requires 1,000 Unique shards.'],
+  'already-crafted': ['ဤရာသီတွင် Unique တစ်ကောင် ပြုလုပ်ပြီးပါပြီ။', 'You already crafted a Unique animal this season.'],
+  'mint-unavailable': ['ဤရာသီတွင် ပြုလုပ်နိုင်သော Unique မရှိပါ။', 'This season has no available allocation for this acquisition method.'],
   'invalid-operation': ['လုပ်ဆောင်ချက် မမှန်ပါ။', 'Invalid operation.'],
   'disabled': ['ဤစနစ်ကို ဖွင့်မထားသေးပါ။', 'This mode is pending release approval.'],
 };
@@ -61,7 +71,7 @@ function command(names, execute, cooldown = 3000) {
       try {
         return await execute({ message, args, user, alias, action, tell, t });
       } catch (error) {
-        if (error instanceof ZooError) {
+        if (error instanceof ZooError || error instanceof CutoverError) {
           const label = errors[error.code] ?? ['လုပ်ဆောင်၍ မရပါ။', `Cannot complete this action (${error.code}).`];
           return tell(t(...label));
         }
@@ -217,8 +227,9 @@ const replacements = [
     const target = message.mentions.users.first();
     const account = target ? await User.findOne({ userId: target.id }).lean() : user;
     const zoo = stateOf(account);
-    const option = args.find(arg => !arg.startsWith('<@') && arg !== 'id')?.toUpperCase();
-    const filter = option === 'UNQ' ? 'UNIQUE' : option ?? 'ALL';
+    const filters = args.filter(arg => !arg.startsWith('<@') && arg.toLowerCase() !== 'id');
+    const option = filters.join(' ').toUpperCase();
+    const filter = option === 'UNQ' ? 'UNIQUE' : rules.parseRank(filters) ?? (option || 'ALL');
     const options = [['ALL', t('အားလုံး', 'All ranks')], ['LEGACY','Legacy'], ['UNIQUE','Unique'],
       ...catalog.rankOrder.map(rank => [rank, rank])];
     requireZoo(options.some(([id]) => id === filter), 'invalid-species');
@@ -243,7 +254,8 @@ const replacements = [
     const target = message.mentions.users.first();
     let zoo = stateOf(target ? await User.findOne({ userId: target.id }).lean() : user);
     let data = rules.collection(zoo);
-    const filter = args.find(arg => !arg.startsWith('<@'))?.toUpperCase() ?? 'ALL';
+    const filters = args.filter(arg => !arg.startsWith('<@'));
+    const filter = rules.parseRank(filters) ?? (filters.join(' ').toUpperCase() || 'ALL');
     const options = [
       ['ALL',t('မျိုးစိတ်များ', 'Species')], ['MILESTONE',t('မှတ်တိုင်', 'Milestones')], ['RANK',t('အဆင့်', 'Ranks')],
       ['ZONE',t('ဇုန်', 'Zones')], ['LEGACY','Legacy'], ['UNIQUE','Unique'], ['REWARD',t('ဆုများ', 'Rewards')],
@@ -288,9 +300,10 @@ const replacements = [
       await hunting.sellSettings(action, qty === 'on');
       return tell(t('ဆက်တင် သိမ်းဆည်းလိုက်ပါပြီ။', 'Sale setting saved.'));
     }
-    const smart = mode === 'smart' || alias === 'sellall';
+    const rank = rules.parseRank(args);
+    const smart = ['smart', 'all'].includes(mode?.toLowerCase()) || alias === 'sellall' || Boolean(rank);
     if (!smart && !mode) return tell('`ksell <id> <quantity> [confirm] [legacy]` · `ksell smart`');
-    const result = await hunting.sell(action, { id: mode, count: qty ?? 1, smart, confirmed: flags.includes('confirm'),
+    const result = await hunting.sell(action, { id: mode?.toLowerCase(), count: qty ?? 1, rank, smart, confirmed: flags.includes('confirm'),
       legacyConfirmed: flags.includes('confirm') && flags.includes('legacy') });
     return tell(t(`ရောင်းချပြီး · +${format(result.coins)} coins`, `Sold · +${format(result.coins)} coins`));
   }),
@@ -451,6 +464,20 @@ function showOffer(result) {
 }
 
 const commands = [
+  command(['zoostats'], async ({ user, message, tell, t }) => {
+    if (!isOwner(user.userId)) return tell(t('Bot Owner သာ အသုံးပြုနိုင်ပါသည်။', 'This command is for bot owners.'));
+    const at = new Date();
+    const since = new Date(`${unique.myanmarDay(at)}T00:00:00+06:30`);
+    const result = await snapshot(since, at);
+    const count = value => BigInt(value).toLocaleString('en-US');
+    return paginate(message, user, t('Zoo နေ့စဉ် စာရင်း', 'Zoo daily metrics'), [
+      `${t('အိတ် / သိမ်းဆည်း', 'Available / escrowed')} · ${count(result.inventory.animals)} / ${count(result.inventory.inEscrow.animals)}`,
+      `${t('တန်ဖိုး', 'NPC inventory value')} · ${count(result.inventory.npcInventoryValue)} / ${count(result.inventory.inEscrow.npcInventoryValue)}`,
+      `${t('ဆိုင်းငံ့ထားသော ကမ်းလှမ်းချက်', 'Overdue escrow')} · ${result.recovery.overdue} · ${result.recovery.retrying} retrying`,
+      ...result.ledger.map(row => `${row._id} · +${count(row.mintedCoins)} · −${count(row.burnedCoins)} · ${t('ပမာဏ', 'volume')} ${count(row.volume)}`),
+      ...result.equipment.map(item => `${item._id} · ${count(item.stored)} ${t('အိတ်ထဲ', 'stored')} · ${count(item.equipped)} ${t('တပ်ဆင်', 'equipped')}`),
+    ]);
+  }),
   command(['pity'], ({ user, tell }) => {
     const zoo = stateOf(user);
     return tell(Object.entries(config.pity).map(([rank, [soft, hard]]) =>
@@ -489,6 +516,8 @@ const commands = [
     const data = await globalStats(animal);
     const owned = animal.kind === 'unique' ? await UniqueInstance.countDocuments({ speciesId: animal.id, owner: user.userId }) : zoo.owned[animal.id] ?? 0;
     const index = catalog.rankOrder.indexOf(animal.rank);
+    const effectiveZone = rules.unlockedZones(user.level, rules.discoveredActive(zoo).length)
+      .some(zone => zone.id === zoo.zone) ? zoo.zone : '01';
     const social = (await getLuck(user.userId, null, { expiring: true })).effect;
     const adjusted = rules.rankWeights({ clover: (rules.equipment[zoo.equipped.clover?.code]?.bonus ?? 0) / 100, social, pity: zoo.pity });
     for (const rank of ['DV','M','L']) {
@@ -497,7 +526,20 @@ const commands = [
       adjusted[minimum] += adjusted.splice(0, minimum, ...Array(minimum).fill(0)).reduce((a, b) => a + b, 0);
       break;
     }
-    const rate = animal.kind === 'active' ? `\n${t('ရနိုင်ခြေ မူလ / ကိုယ်ပိုင်', 'Drop base / personal')} · ${(rules.baseWeights[index] / catalog.byRank[animal.rank].length).toFixed(5)}% / ${(adjusted[index] * rules.speciesProbability(animal, zoo.zone, zoo.targets[zoo.zone])).toFixed(5)}%` : '';
+    let rate = animal.kind === 'active' ? `\n${t('ရနိုင်ခြေ မူလ / ကိုယ်ပိုင်', 'Drop base / personal')} · ${(rules.baseWeights[index] / catalog.byRank[animal.rank].length).toFixed(5)}% / ${(adjusted[index] * rules.speciesProbability(animal, effectiveZone, zoo.targets[effectiveZone])).toFixed(5)}%` : '';
+    if (animal.kind === 'legacy') rate = '\n' + t('Legacy ကို အမဲလိုက်ခြင်းနှင့် သေတ္တာမှ မရနိုင်ပါ။', 'Legacy animals are unavailable from hunts and crates.');
+    if (animal.kind === 'unique') {
+      const now = new Date();
+      const season = await UniqueSeason.findOne({ _id: config.unique.season, startsAt: { $lte: now }, endsAt: { $gt: now } }).lean();
+      const remaining = animal => config.allocations[animal.id][0] - (season?.counts?.[animal.id]?.hunt ?? 0);
+      const pool = catalog.unique.reduce((sum, entry) => sum + remaining(entry), 0);
+      const personal = season && unique.eligible(user, zoo) && pool
+        ? config.hunt.uniqueChance * 100 * remaining(animal) / pool : 0;
+      rate = '\n' + t(
+        `အမဲလိုက်မှုတစ်ကြိမ် Unique တွေ့နိုင်ခြေ 0.001% · ဤမျိုးစိတ် ${personal.toFixed(7)}%`,
+        `Unique encounter: 0.001% per eligible hunt · This species now: ${personal.toFixed(7)}%`
+      );
+    }
     return tell([
       `${animal.emoji} **${title(animal, user)}** · \`${animal.id}\` · ${animal.rank}`,
       `HP ${animal.hp}→${effective.hp} · ATK ${animal.atk}→${effective.atk} · DEF ${animal.def}→${effective.def} · SPD ${animal.spd} · CRIT/ACC/EVA ${effective.crit}/${effective.acc}/${effective.eva}`,
@@ -553,6 +595,15 @@ const commands = [
     const policy = ranked.approvedPolicy();
     if (!policy) return tell(t('အဆင့်သတ်မှတ်တိုက်ပွဲများကို ဖွင့်မထားသေးပါ။', 'Ranked matching is gated pending approval of rank-gap and individual-power thresholds.'));
     if (args[0] === 'join' || args[0] === 'cancel') return tell(showOffer(await ranked.participate(action, args[0], policy)));
+    if (args[0] === 'status') {
+      const result = await ranked.queueStatus(action.actor);
+      return tell([
+        result.searching ? t('ပြိုင်ဘက်ရှာနေသည်။', 'Searching for an opponent.')
+          : t('တန်းစီ စောင့်ဆိုင်းနေခြင်း မရှိပါ။', 'No active queue ticket.'),
+        result.rating === undefined ? null : `${ranked.tier(result.rating)} · ${result.rating}`,
+        '`kbattle history`',
+      ].filter(Boolean).join(' · '));
+    }
     if (args[0] === 'match') {
       const result = await ranked.search(action, policy);
       if (result.outcome) {
@@ -561,7 +612,7 @@ const commands = [
       }
       return tell(showOffer(result));
     }
-    return tell('`kranked join` · `kranked match` · `kranked cancel`');
+    return tell('`kranked join` · `kranked status` · `kranked cancel`');
   }),
   command(['boss'], async ctx => {
     const { args, action, tell, t } = ctx;

@@ -24,9 +24,10 @@ async function fightBoss(action, period) {
     const { session, at, entropy } = context;
     const actor = await loadPlayer(action.actor, session);
     const event = await BossEvent.findOne({
-      _id: bossPeriodId(period, at), rulesApproved: true, startsAt: { $lte: at }, endsAt: { $gt: at }, remainingHp: { $gt: 0 },
+      _id: bossPeriodId(period, at), rulesApproved: true, startsAt: { $lte: context.now() }, endsAt: { $gt: context.now() }, remainingHp: { $gt: 0 },
     }).session(session);
     requireZoo(event, 'boss-unavailable');
+    context.expectBefore(event.endsAt, 'boss-unavailable');
     const input = [{ ids: await teamIds(actor, actor.zooV2.team, session), level: actor.battleLevel, strategy: actor.zooV2.strategy },
       { ids: event.team, level: event.level }];
     requireZoo(+at >= (actor.zooV2.nextPveAt ?? 0), 'battle-cooldown');
@@ -56,12 +57,18 @@ function pair(registrations) {
 function advance(tournament, players, winner, recordId) {
   const round = tournament.rounds.at(-1);
   const match = round.find(entry => entry.players.every((id, index) => id === players[index]));
-  requireZoo(match && !match.winner, 'match-unavailable');
-  if (winner === null) return;
-  requireZoo(match.players.includes(winner), 'invalid-match-winner');
+  requireZoo(match && !match.winner && !match.tieBreakPending, 'match-unavailable');
+  requireZoo(winner === null || match.players.includes(winner), 'invalid-match-winner');
   match.results.push({ recordId, winner });
-  const required = round.length === 1 ? 2 : 1;
-  if (match.results.filter(game => game.winner === winner).length >= required) match.winner = winner;
+  const final = round.length === 1;
+  const required = final ? 2 : 1;
+  if (winner !== null && match.results.filter(game => game.winner === winner).length >= required) {
+    match.winner = winner;
+  } else if (match.results.length >= (final ? config.battle.tournament.finalBestOf : 1)) {
+    // There is no approved tie-break policy. Keep the played record and stop
+    // further games rather than running an unlimited series or minting rewards.
+    match.tieBreakPending = true;
+  }
   if (round.every(entry => entry.winner)) {
     if (round.length === 1) {
       tournament.champion = winner;
@@ -72,11 +79,12 @@ function advance(tournament, players, winner, recordId) {
 
 async function tournamentJoin(action, id) {
   requireZoo(process.env.ZOO_V2_TOURNAMENT === '1', 'disabled');
-  return transact({ ...action, kind: 'tournament-join' }, async ({ session, at }) => {
+  return transact({ ...action, kind: 'tournament-join' }, async ({ session, at, expectBefore, now }) => {
     const user = await loadPlayer(action.actor, session);
-    const event = await ZooTournament.findOne({ _id: id, status: 'registration', startsAt: { $gt: at } }).session(session);
+    const event = await ZooTournament.findOne({ _id: id, status: 'registration', startsAt: { $gt: now() } }).session(session);
     requireZoo(event && config.battle.tournament.sizes.includes(event.capacity) &&
       event.registrations.length < event.capacity && user.battleLevel >= config.battle.tournament.level, 'tournament-unavailable');
+    expectBefore(event.startsAt, 'tournament-unavailable');
     requireZoo(!event.registrations.some(entry => entry.id === user.userId), 'tournament-already-entered');
     const entries = user.zooV2.team.slice();
     const ids = await teamIds(user, entries, session);
@@ -101,9 +109,10 @@ async function tournamentMatch(action, id) {
   return transact({ ...action, kind: 'tournament-match' }, async context => {
     const { session, at, entropy } = context;
     const event = await ZooTournament.findOne({ _id: id, status: 'ready',
-      startsAt: { $lte: at }, endsAt: { $gt: at } }).session(session);
-    const fixture = event?.rounds.at(-1).find(match => !match.winner && match.players.includes(action.actor));
+      startsAt: { $lte: context.now() }, endsAt: { $gt: context.now() } }).session(session);
+    const fixture = event?.rounds.at(-1)?.find(match => !match.winner && !match.tieBreakPending && match.players.includes(action.actor));
     requireZoo(fixture, 'match-unavailable');
+    context.expectBefore(event.endsAt, 'match-unavailable');
     const entries = fixture.players.map(id => event.registrations.find(entry => entry.id === id));
     const inputs = entries.map(entry => entry.input);
     // A registered lineup is immutable; an invalid or surrendered lineup cannot enter combat.

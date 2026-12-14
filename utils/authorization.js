@@ -25,6 +25,17 @@ const {
 // CONFIGURATION
 // ======================================
 
+const { enabled: zooV2Enabled } = require('./zoo/migration');
+const { fenceWrite } = require('./zoo/cutover');
+
+function authorizationWrite(userId, write) {
+  if (!zooV2Enabled()) return write(null);
+  return User.db.transaction(async session => {
+    await fenceWrite(User.db.db, userId, session);
+    return write(session);
+  });
+}
+
 const RULES_VERSION = 1;
 const STARTER_COINS = 50000;
 
@@ -318,11 +329,14 @@ function sendRules(message) {
 // ATOMIC STARTER REWARD
 // ======================================
 
-async function acceptRules(userId) {
+function acceptRules(userId) {
+  const at = new Date();
+  return authorizationWrite(userId, session => settleRules(userId, at, session));
+}
+
+async function settleRules(userId, now, session) {
   const eligible =
     pendingFilter(userId);
-
-  const now = new Date();
 
   const setAccepted = {
     rulesAcceptedVersion: RULES_VERSION,
@@ -355,7 +369,8 @@ async function acceptRules(userId) {
         starterGrantPending: false,
         starterGrantClaimedAt: now,
       },
-    }
+    },
+    { session }
   );
 
   if (granted.matchedCount === 1) {
@@ -372,7 +387,8 @@ async function acceptRules(userId) {
     },
     {
       $set: setAccepted,
-    }
+    },
+    { session }
   );
 
   if (accepted.matchedCount === 1) {
@@ -385,6 +401,7 @@ async function acceptRules(userId) {
     .select(
       'rulesAcceptedVersion isBanned'
     )
+    .session(session)
     .lean();
 
   if (
@@ -434,11 +451,11 @@ function acceptanceMessage(result, lang) {
 async function showPlayerRules(user, lang) {
   let current = await getUser(user.id, user.username);
   if (lang && (!current.isBanned || isOwner(user.id))) {
-    current = await User.findOneAndUpdate(
+    current = await authorizationWrite(user.id, session => User.findOneAndUpdate(
       playerFilter(user.id),
       { $set: { lang } },
-      { returnDocument: 'after' }
-    ).lean();
+      { returnDocument: 'after', session }
+    ).lean());
   }
 
   if (!current || (current.isBanned && !isOwner(user.id))) {
@@ -455,7 +472,7 @@ async function showPlayerRules(user, lang) {
     : languagePayload(current, user.id);
 }
 
-async function handleRulesInteraction(i) {
+async function handleRulesInteraction(i, { available = async () => true } = {}) {
   if (!i.isButton() || !i.customId.startsWith(PREFIX) || i.deferred || i.replied) return;
 
   const [version, scope, action, extra] = i.customId.slice(PREFIX.length).split(':');
@@ -494,7 +511,9 @@ async function handleRulesInteraction(i) {
   const accepting = privatePrompt && choice === 'accept';
   let payload;
   try {
-    if (accepting) {
+    if (!await available()) {
+      payload = statusPayload(L(userId, 'Zoo ပြုပြင်ထိန်းသိမ်းနေပါသည်။', 'Zoo maintenance is in progress.'));
+    } else if (accepting) {
       const result = await acceptRules(userId);
       payload = statusPayload(acceptanceMessage(result, lang));
     } else if (privatePrompt && choice === 'decline') {

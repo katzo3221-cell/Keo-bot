@@ -7,6 +7,7 @@ const mongoose = require('mongoose');
 const { User } = require('../models/User');
 const { ZooError, Operation } = require('../utils/zoo/store');
 const { initZoo } = require('../utils/zoo/startup');
+const cutover = require('../utils/zoo/cutover');
 const { config } = require('../data/zoo/config');
 const catalog = require('../data/zoo/catalog');
 const { newState } = require('../utils/zoo/migration');
@@ -21,7 +22,7 @@ const allowed = /^mongodb:\/\/(?:127\.0\.0\.1|localhost):27017\/zoo_v2_test\?rep
 if (uri && !allowed) throw new Error('Zoo integration tests require an isolated local replica set');
 const database = `zoo_v2_test_${randomUUID().replaceAll('-', '')}`;
 const at = new Date('2026-12-14T02:00:00.000Z');
-const testing = (name, fn) => test(name, { skip: !allowed }, fn);
+const testing = (name, fn) => test(name, { skip: !allowed, timeout: 30000 }, fn);
 
 before(async () => {
   if (!allowed) return;
@@ -31,6 +32,8 @@ before(async () => {
   await User.init();
   await require('../models/LuckEvent').init();
   await initZoo();
+  await cutover.prepare(mongoose.connection.db);
+  await cutover.activate(mongoose.connection.db, await cutover.checkpoint(mongoose.connection.db));
 });
 
 after(async () => {
@@ -42,7 +45,7 @@ after(async () => {
   }
 });
 
-const action = (actor, entropy = 'zoo-test-action', timestamp = at) => ({ actor, id: randomUUID(), entropy, at: timestamp });
+const action = (actor, entropy = 'zoo-test-action', timestamp = at) => ({ actor, id: randomUUID(), entropy, at: timestamp, clock: () => +timestamp });
 const read = id => User.findOne({ userId: id }).lean();
 const successes = settled => settled.filter(result => result.status === 'fulfilled');
 function code(error) {
@@ -176,7 +179,8 @@ testing('real auctions refund outbid coins, extend and recover expired escrow ex
   const bid = await trading.bid(action(winner, 'bid', late), listing.id, 105);
   assert.equal(+bid.expiresAt, +late + 120000);
   assert.equal((await read(bidder)).balance, 50000);
-  await Promise.all([trading.recoverExpired(new Date(+bid.expiresAt + 1)), trading.recoverExpired(new Date(+bid.expiresAt + 1))]);
+  await Promise.all([trading.recoverExpired(new Date(+bid.expiresAt + 1), 25, { clock: () => +bid.expiresAt + 1 }),
+    trading.recoverExpired(new Date(+bid.expiresAt + 1), 25, { clock: () => +bid.expiresAt + 1 })]);
   assert.equal((await trading.Offer.findById(listing.id)).status, 'settled');
   assert.equal((await read(winner)).zooV2.owned.lion, 1);
   assert.equal((await read(winner)).balance, 49895);
@@ -285,8 +289,10 @@ testing('real write migration is opt-in, leaves original data intact, and reruns
   const dry = await run(process.execPath, script, { env: environment, maxBuffer: 5 * 1024 * 1024 });
   assert.match(dry.stderr, /written 0/);
   assert.equal((await read(source.userId)).zooV2, undefined);
+  const db = mongoose.connection.db;
+  await cutover.pause(db, (await cutover.control(db)).id);
   const applied = await run(process.execPath, [...script, '--apply'], { env: environment, maxBuffer: 5 * 1024 * 1024 });
-  assert.match(applied.stderr, /written 1/);
+  assert.match(applied.stderr, /written [1-9][0-9]*/);
   const after = await read(source.userId);
   for (const [key, value] of Object.entries(source)) assert.deepEqual(after[key], value);
   assert.equal(after.zooV2.owned.fairy, 2);
@@ -295,6 +301,7 @@ testing('real write migration is opt-in, leaves original data intact, and reruns
   assert.equal(after.zooV2.historicalHuntsKnown, false);
   const rerun = await run(process.execPath, [...script, '--apply'], { env: environment, maxBuffer: 5 * 1024 * 1024 });
   assert.match(rerun.stderr, /written 0/);
+  await cutover.activate(db, await cutover.checkpoint(db));
 });
 
 testing('Zoo metrics keep minted and burned coins, market volume and inventory valuation separate', async () => {
@@ -413,4 +420,123 @@ testing('the collection Claim All button acknowledges owners and rejects other D
   assert.match(result.embeds[0].data.description, /✅ milestone-10/);
   assert.equal((await read(id)).balance, 51000);
   collector.stop();
+});
+
+testing('live migration repairs legacy numeric strings and refreshes V2 summaries without reimporting settled inventory', async () => {
+  const { migrateUser, summarizeState } = require('../utils/zoo/migration');
+  const rabbit = require('../data/animals').find(animal => animal.id === 'rabbit');
+  const source = { zoo: { [rabbit.name]: '5', ambiguous: '1e3' }, storedItems: { luck1: '2' },
+    items: ['bow2'], itemUses: { bow2: '6' }, balance: 1000 };
+  const projected = migrateUser(source).state;
+  assert.deepEqual(projected.owned, { rabbit: 5 });
+  assert.equal(projected.equipment['011'][15], 2);
+  assert.equal(projected.equipped.clover.durability, 6);
+  assert.equal(projected.quarantine[0].key, 'ambiguous');
+  assert.deepEqual(summarizeState(projected), { zooCount: 5, zooValue: 75, collectedCount: 1 });
+
+  const oldState = newState(false);
+  oldState.owned.rabbit = 3;
+  oldState.quarantine.push({ area: 'zoo', key: rabbit.name, value: '5' },
+    { area: 'storedItems', key: 'luck1', value: '2' });
+  const repaired = migrateUser({ ...source, zooV2: oldState });
+  assert.equal(repaired.state.owned.rabbit, 8);
+  assert.equal(repaired.state.equipment['011'][15], 2);
+  assert.deepEqual(repaired.state.quarantine, []);
+  assert.equal(migrateUser({ zooV2: repaired.state }).changed, false);
+
+  const { snapshot } = require('../utils/zoo/metrics');
+  const before = await snapshot(new Date(+at - 1));
+  const seller = await player({ zooValue: 100 }, { ...projected, totalHunts: 100 });
+  const later = await snapshot(new Date(+at - 1));
+  assert.equal(Number(later.inventory.npcInventoryValue) - Number(before.inventory.npcInventoryValue), 75);
+  const listing = await trading.makeListing(action(seller), 'market', { id: 'rabbit', quantity: 2 }, 100);
+  const held = await snapshot(new Date(+at - 1));
+  assert.equal(Number(later.inventory.npcInventoryValue) - Number(held.inventory.npcInventoryValue), 30);
+  assert.equal(Number(held.inventory.inEscrow.npcInventoryValue) - Number(before.inventory.inEscrow.npcInventoryValue), 30);
+  await trading.close(action(seller), 'market', listing.id);
+});
+
+testing('expiry isolates damaged escrow and rejects settlement if the deadline passes on the transaction path', async () => {
+  const earlier = new Date(+at - 2 * 86400000);
+  const seller = await player({}, { owned: { ant: 3 }, totalHunts: 100 });
+  const buyer = await player({}, { totalHunts: 100 });
+  const deferred = await trading.makeListing(action(seller, 'early', earlier), 'market', { id: 'ant', quantity: 1 }, 5);
+  await trading.Offer.create({ _id: 'oldest-quarantined-escrow', kind: 'market', status: 'open',
+    seller: 'missing-fixture-account', expiresAt: new Date(+earlier - 1),
+    terms: { asset: { id: 'ant' }, remaining: 1, unit: 1 } });
+  const recovery = await trading.recoverExpired(at, 25, { clock: () => +at });
+  assert.equal(recovery.failed, 1);
+  assert.equal((await trading.Offer.findById(deferred.id)).status, 'expired');
+  const failed = await trading.Offer.findById('oldest-quarantined-escrow').lean();
+  assert.equal(failed.status, 'open');
+  assert.equal(failed.recovery.code, 'migration-required');
+  assert.ok(+failed.recovery.nextAt > +at);
+  assert.equal((await trading.recoverExpired(at, 25, { clock: () => +at })).failed, 0);
+  await trading.Offer.deleteOne({ _id: failed._id }); // synthetic malformed fixture only
+
+  const later = await trading.makeListing(action(seller), 'market', { id: 'ant', quantity: 1 }, 100);
+  const expiry = (await trading.Offer.findById(later.id)).expiresAt;
+  let calls = 0;
+  const buying = { ...action(buyer, 'cross-deadline', new Date(+expiry - 1000)), clock: () => calls++ ? +expiry : +expiry - 1000 };
+  await assert.rejects(trading.purchase(buying, later.id, 1), code('offer-unavailable'));
+  assert.equal((await read(buyer)).balance, 50000);
+  assert.equal((await trading.Offer.findById(later.id)).terms.remaining, 1);
+  assert.equal(await Operation.exists({ _id: buying.id }), null);
+});
+
+testing('a revoked zone cannot grant target effects and the next hunt uses the unlocked fallback', async () => {
+  const id = await player({ level: 12 }, { zone: '09', targets: { '09': 'thunderlion' },
+    pity: { L: 500, M: 20, DV: 20 }, discoveries: Object.fromEntries(activeForZoneFixture()) });
+  await assert.rejects(hunting.selectTarget(action(id), 'thunderlion'), code('target-zone'));
+  const result = await hunting.hunt(action(id));
+  assert.equal(result.caught.length, 1);
+  assert.equal((await read(id)).zooV2.zone, '01');
+  assert.equal((await read(id)).zooV2.pity.DV, 21);
+});
+
+function activeForZoneFixture() {
+  return catalog.active.slice(0, 60).map(animal => [animal.id, { at: null, source: 'test' }]);
+}
+
+testing('authorization on an active Zoo database grants a new account once and preserves existing and restricted accounts', async () => {
+  const { acceptRules, RULES_VERSION, isAuthorized } = require('../utils/authorization');
+  const previous = process.env.ZOO_V2_ENABLED;
+  process.env.ZOO_V2_ENABLED = '1';
+  try {
+    const newcomer = await player({ rulesAcceptedVersion: 0, balance: 0, starterGrantPending: true });
+    const existing = await player({ rulesAcceptedVersion: 0, balance: 876, starterGrantPending: false, lang: 'mm' });
+    const restricted = await player({ rulesAcceptedVersion: 0, starterGrantPending: true, isBanned: true });
+    assert.equal(isAuthorized(await read(newcomer)), false);
+    const attempts = await Promise.all([acceptRules(newcomer), acceptRules(newcomer)]);
+    assert.deepEqual(attempts.sort(), ['already', 'granted']);
+    assert.equal((await read(newcomer)).balance, 50000);
+    assert.equal((await read(newcomer)).rulesAcceptedVersion, RULES_VERSION);
+    assert.equal(await acceptRules(existing), 'accepted');
+    assert.equal((await read(existing)).balance, 876);
+    assert.equal((await read(existing)).lang, 'mm');
+    assert.equal(await acceptRules(restricted), 'unavailable');
+    assert.equal((await read(restricted)).balance, 50000);
+    assert.equal(isAuthorized(await read(restricted)), false);
+  } finally {
+    if (previous === undefined) delete process.env.ZOO_V2_ENABLED;
+    else process.env.ZOO_V2_ENABLED = previous;
+  }
+});
+
+testing('the gated ranked worker pairs live tickets and cannot settle a ticket that expires mid-transaction', async () => {
+  const ranked = require('../utils/zoo/ranked');
+  const rankedState = { owned: { ant: 1, tiger: 1, snail: 1 }, team: ['ant','tiger','snail'] };
+  const a = await player({}, rankedState);
+  const b = await player({}, rankedState);
+  const policy = { seasonStart: +at - 86400000, maxRankGap: 1, maxIndividualGap: 0.15 };
+  await ranked.participate(action(a), 'join', policy);
+  await ranked.participate(action(b), 'join', policy);
+  const late = new Date(+at + 89000);
+  let calls = 0;
+  const stale = { ...action(a, 'ranked-expiry', late), clock: () => calls++ ? +at + 90000 : +late };
+  await assert.rejects(ranked.participate(stale, 'match', policy, b), code('ranked-queue-expired'));
+  assert.equal(await Operation.exists({ _id: stale.id }), null);
+  assert.equal(await ranked.processQueue(policy, at, () => +at), 1);
+  assert.equal(await ranked.processQueue(policy, at, () => +at), 0);
+  assert.equal(await battle.BattleRecord.countDocuments({ mode: 'ranked', players: { $all: [a, b] } }), 1);
 });

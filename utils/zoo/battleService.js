@@ -117,7 +117,7 @@ async function challenge(action, opponentId) {
     await teamIds(actor, actor.zooV2.team, context.session);
     await teamIds(other, other.zooV2.team, context.session);
     await BattleChallenge.create([{ _id: action.id, from: action.actor, to: opponentId,
-      expiresAt: new Date(+context.at + 60000) }], { session: context.session });
+      expiresAt: new Date(+context.now() + 60000) }], { session: context.session });
     return { result: { id: action.id } };
   });
 }
@@ -126,9 +126,10 @@ async function acceptChallenge(action, id) {
   return transact({ ...action, kind: 'battle-casual' }, async context => {
     const { session, entropy, at } = context;
     const invite = await BattleChallenge.findOneAndUpdate({
-      _id: id, to: action.actor, expiresAt: { $gt: at }, acceptedAt: { $exists: false },
+      _id: id, to: action.actor, expiresAt: { $gt: context.now() }, acceptedAt: { $exists: false },
     }, { $set: { acceptedAt: at } }, { session });
     requireZoo(invite, 'offer-unavailable');
+    context.expectBefore(invite.expiresAt, 'offer-unavailable');
     const others = [await loadPlayer(invite.from, session), await loadPlayer(invite.to, session)];
     const inputs = [];
     for (const user of others) {

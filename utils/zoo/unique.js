@@ -31,13 +31,17 @@ async function mint(user, zoo, context, method, operation) {
   // Reward sources with unfinished eligibility are intentionally unavailable.
   requireZoo(['hunt', 'shard'].includes(method), 'mint-method-disabled');
   requireZoo(eligible(user, zoo), 'unique-locked');
-  const { session, at, rng } = context;
-  const season = await UniqueSeason.findOne({ _id: seasonId, startsAt: { $lte: at }, endsAt: { $gt: at } }).session(session);
+  const { session, at, rng, now } = context;
+  const settlement = now();
+  const season = await UniqueSeason.findOne({
+    _id: seasonId, startsAt: { $lte: settlement }, endsAt: { $gt: settlement },
+  }).session(session);
   if (!season) return null;
   const counts = season.counts ??= {};
   const pool = config.unique.methods.indexOf(method);
   const remaining = unique.map(({ id }) => config.allocations[id][pool] - (counts[id]?.[method] ?? 0));
   if (remaining.every(quantity => quantity === 0)) return null;
+  context.expectBefore(season.endsAt, 'mint-unavailable');
   const { id } = unique[weighted(remaining, rng)];
   const history = counts[id] ??= {};
   const serial = Object.values(history).reduce(safeAdd, 0) + 1;

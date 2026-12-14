@@ -10,6 +10,7 @@ const {
   GatewayIntentBits,
 } = require('discord.js');
 
+const zooCutover = require('./utils/zoo/cutover');
 const { enabled: zooV2Enabled } = require('./utils/zoo/migration');
 const { User, getUser } = require('./models/User');
 const { AUTH_COMMANDS, isAuthorized, sendRules, handleRulesInteraction } = require('./utils/authorization');
@@ -24,6 +25,24 @@ const {
   activeGambling,
   processingUsers,
 } = require('./utils/gamblingState');
+
+function logMetadata(error) {
+  const { code } = error ?? {};
+  return {
+    name: error instanceof Error ? error.constructor.name : typeof error,
+    code: typeof code === 'number' || /^[a-z][a-z0-9-]{1,47}$/.test(String(code)) ? code : undefined,
+  };
+}
+
+async function zooAllowsCommands() {
+  const db = mongoose.connection.db;
+  if (zooV2Enabled()) {
+    await zooCutover.assertStartup(db, true, process.env.ZOO_CUTOVER_ID);
+    return true;
+  }
+  // A process started before preparation must stop taking new commands too.
+  return !await zooCutover.control(db);
+}
 
 // ==========================================
 // DISCORD CLIENT
@@ -204,6 +223,10 @@ client.on('messageCreate', async message => {
     );
   }
 
+  if (!await zooAllowsCommands().catch(() => false)) {
+    return reply(L(uid, 'Zoo ပြုပြင်ထိန်းသိမ်းနေပါသည်။', 'Zoo maintenance is in progress.'));
+  }
+
   // ========================================
   // ACTIVE GAME PROTECTION
   // ========================================
@@ -363,7 +386,7 @@ client.on('messageCreate', async message => {
   } catch (err) {
     console.error(
       `Command Error (${commandName}):`,
-      err
+      logMetadata(err)
     );
 
     await reply(
@@ -384,18 +407,16 @@ client.on('messageCreate', async message => {
 // ==========================================
 
 client.on('interactionCreate', interaction => {
-  handleRulesInteraction(interaction).catch(err => {
-    // Discord errors can contain webhook URLs with interaction tokens.
-    console.error('[Authorization] Discord response failed', {
-      code: typeof err?.code === 'number' ? err.code : undefined,
-    });
+  handleRulesInteraction(interaction, { available: () => zooAllowsCommands().catch(() => false) }).catch(error => {
+    // Raw Discord errors can contain webhook URLs with interaction tokens.
+    console.error('[Authorization] Discord response failed', logMetadata(error));
   });
 });
 
 client.on('error', err => {
   console.error(
     'Discord Client Error:',
-    err
+    logMetadata(err)
   );
 });
 
@@ -404,7 +425,7 @@ process.on(
   err => {
     console.error(
       'Unhandled Rejection:',
-      err
+      logMetadata(err)
     );
   }
 );
@@ -456,6 +477,7 @@ async function start() {
     }
   );
 
+  await zooCutover.assertStartup(mongoose.connection.db, zooV2Enabled(), process.env.ZOO_CUTOVER_ID);
   await User.init();
   const LuckEvent = require('./models/LuckEvent');
   await LuckEvent.init();
@@ -463,9 +485,10 @@ async function start() {
   console.log('✅ MongoDB connected');
 
   if (zooV2Enabled()) {
-    const { initZoo, startRecovery } = require('./utils/zoo/startup');
+    const { initZoo, startRecovery, startRankedWorker } = require('./utils/zoo/startup');
     await initZoo();
     startRecovery();
+    startRankedWorker();
   }
 
   await client.login(
@@ -476,7 +499,7 @@ async function start() {
 start().catch(err => {
   console.error(
     'Bot Startup Failed:',
-    err
+    logMetadata(err)
   );
 
   process.exit(1);

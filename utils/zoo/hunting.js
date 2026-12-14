@@ -57,6 +57,7 @@ async function hunt(action) {
     requireZoo(+at >= zoo.nextHuntAt, 'hunt-cooldown');
     requireZoo(user.balance >= config.hunt.cost, 'insufficient-coins');
 
+    if (!zoneUnlocked(user, zoo, zoo.zone)) zoo.zone = '01';
     const encounterEligible = eligible(user, zoo);
     const used = Object.entries(zoo.equipped);
     const clover = equipment[zoo.equipped.clover?.code]?.bonus ?? 0;
@@ -136,9 +137,13 @@ async function travel(action, destination) {
   });
 }
 
+function zoneUnlocked(user, zoo, id) {
+  return unlockedZones(user.level, discoveredActive(zoo).length).some(zone => zone.id === id);
+}
+
 async function selectTarget(action, id) {
-  return playerOperation({ ...action, kind: 'target' }, (_user, zoo) => {
-    requireZoo(['09', '10'].includes(zoo.zone), 'target-zone');
+  return playerOperation({ ...action, kind: 'target' }, (user, zoo) => {
+    requireZoo(['09', '10'].includes(zoo.zone) && zoneUnlocked(user, zoo, zoo.zone), 'target-zone');
     if (id === 'off') delete zoo.targets[zoo.zone];
     else {
       const animal = Object.hasOwn(byId, id) && byId[id];
@@ -210,11 +215,12 @@ async function sellSettings(action, keepOne) {
   });
 }
 
-async function sell(action, { id, count, smart = false, confirmed = false, legacyConfirmed = false }) {
+async function sell(action, { id, count, rank, smart = false, confirmed = false, legacyConfirmed = false }) {
   return playerOperation({ ...action, kind: 'npc-sale' }, (user, zoo, { at }) => {
     const sales = [];
     let coins = 0;
-    const ids = smart ? Object.keys(zoo.owned) : [id];
+    if (rank) requireZoo(smart && ['C', 'U', 'R', 'SR', 'E', 'UE'].includes(rank), 'protected-bulk-rank');
+    const ids = smart ? Object.keys(zoo.owned).filter(id => !rank || byId[id]?.rank === rank) : [id];
     for (const animalId of ids) {
       const animal = Object.hasOwn(byId, animalId) && byId[animalId];
       requireZoo(animal && animal.kind !== 'unique', 'invalid-species');

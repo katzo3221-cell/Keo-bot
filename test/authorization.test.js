@@ -447,3 +447,17 @@ test('authorization does not confer access to an owner-only command', async t =>
   const reply = await banCommand.execute({ author: { id: PLAYER }, reply: content => content }, [], user);
   assert.match(reply, /Bot Owners only/);
 });
+
+test('authorization acknowledges before checking cutover maintenance and leaves the account untouched', async t => {
+  mockCollection(t, [{ userId: PLAYER, lang: 'en', balance: 40 }]);
+  const select = click('keo_rules:1:public:lang-en');
+  let order;
+  await handleRulesInteraction(select, { available: async () => {
+    order = [...select.calls];
+    return false;
+  } });
+  assert.deepEqual(order, ['deferReply']);
+  assert.deepEqual(select.calls, ['deferReply', 'editReply']);
+  assert.match(select.payload.content, /maintenance|ထိန်းသိမ်း/);
+  assert.equal(User.collection.findOne.mock.callCount(), 0);
+});

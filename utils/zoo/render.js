@@ -1,6 +1,6 @@
 'use strict';
 
-const { readFile } = require('node:fs/promises');
+const { readFile, stat } = require('node:fs/promises');
 const { join } = require('node:path');
 const { byId } = require('../../data/zoo/catalog');
 
@@ -12,7 +12,15 @@ const sprites = new Map();
 function sprite(id, loadImage) {
   if (!sprites.has(id)) {
     const path = join(__dirname, '..', '..', 'assets', 'zoo', 'battle', `${id}.png`);
-    sprites.set(id, readFile(path).then(buffer => buffer.length <= 1024 * 1024 ? loadImage(buffer) : null).catch(() => null));
+    sprites.set(id, (async () => {
+      if ((await stat(path)).size > 1024 * 1024) return null;
+      const buffer = await readFile(path);
+      if (buffer.length < 24 || buffer.length > 1024 * 1024 ||
+          buffer.readBigUInt64BE(0) !== 0x89504e470d0a1a0an ||
+          buffer.toString('ascii', 12, 16) !== 'IHDR' ||
+          buffer.readUInt32BE(16) > 128 || buffer.readUInt32BE(20) > 128) return null;
+      return loadImage(buffer);
+    })().catch(() => null));
   }
   return sprites.get(id);
 }

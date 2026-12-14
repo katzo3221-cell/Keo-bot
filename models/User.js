@@ -390,24 +390,41 @@ userSchema.index({
   collectedCount: -1,
 });
 
-// Zoo operations use transactions. A legacy single-document save on another bot
-// process must not overwrite currency changed after that command loaded the player.
-userSchema.post('init', function rememberBalance(doc) {
-  doc.$locals.loadedZooBalance = doc.balance;
+// Existing commands that save a hydrated player outside a session must not
+// overwrite economic fields changed by another bot process.
+const guardedZooPaths = [
+  'balance', 'boxes', 'level', 'exp', 'dailyProfileExpDate', 'dailyProfileExpCount',
+  'dailyQuestDate', 'dailyQuests', 'battleLevel', 'battleExp', 'lastDaily', 'dailyStreak',
+];
+
+function rememberEconomy(doc) {
+  doc.$locals.zooEconomy = guardedZooPaths.map(path => ({
+    path, value: structuredClone(doc.get(path)), defaulted: doc.$isDefault(path),
+  }));
+}
+
+userSchema.post('init', rememberEconomy);
+
+userSchema.pre('save', function protectZooEconomy() {
+  if (!zooV2Enabled() || this.zooV2?.version !== 2 || this.isNew || this.$session()) return;
+  const paths = this.$locals.zooEconomy?.filter(({ path }) => this.isModified(path)) ?? [];
+  if (!paths.length) return;
+
+  const prior = this.$locals.zooOriginalWhere ?? this.$where ?? {};
+  this.$locals.zooOriginalWhere = prior;
+  const conditions = paths.map(({ path, value, defaulted }) => {
+    if (value === undefined) return { [path]: { $exists: false } };
+    const same = { [path]: value };
+    return defaulted ? { $or: [same, { [path]: { $exists: false } }] } : same;
+  });
+  this.$where = { ...prior, $and: [...(prior.$and ?? []), ...conditions] };
 });
 
-userSchema.pre('save', function protectZooBalance() {
-  if (!zooV2Enabled() || this.zooV2?.version !== 2 || this.isNew || this.$session() ||
-      !this.isModified('balance') || !Number.isSafeInteger(this.$locals.loadedZooBalance)) return;
-  this.$locals.balanceGuardAdded = true;
-  this.$where = { ...this.$where, balance: this.$locals.loadedZooBalance };
-});
-
-userSchema.post('save', function rememberSavedBalance(doc) {
-  doc.$locals.loadedZooBalance = doc.balance;
-  if (doc.$locals.balanceGuardAdded) {
-    delete doc.$where.balance;
-    doc.$locals.balanceGuardAdded = false;
+userSchema.post('save', function rememberSavedEconomy(doc) {
+  rememberEconomy(doc);
+  if (doc.$locals.zooOriginalWhere) {
+    doc.$where = doc.$locals.zooOriginalWhere;
+    delete doc.$locals.zooOriginalWhere;
   }
 });
 

@@ -4,7 +4,7 @@ const { config } = require('../../data/zoo/config');
 const { byId } = require('../../data/zoo/catalog');
 const { generator } = require('./random');
 
-const VERSION = 1;
+const VERSION = 2;
 const STRATEGIES = ['Balanced', 'Aggressive', 'Defensive', 'Assassin', 'Counter'];
 const actives = Object.freeze({
   A1: [1.65], A2: [0.75, 0.75], A3: [0.85], A4: [1.25], A5: [1.10], A6: [0.85],
@@ -122,8 +122,15 @@ function speed(unit, round) {
   return unit.spd * (1 + boost);
 }
 
-function attackPower(unit) {
-  return unit.atk * (1 + clamp((unit.attackBuff ?? 0) + (used(unit, 'P9') ? 0.10 : 0), 0, 0.4));
+function grantAttackBuff(unit, sourcePosition, round) {
+  const buffs = unit.effects.attack ??= {};
+  buffs[sourcePosition] = { value: 0.15, until: round + 1 };
+}
+
+function attackPower(unit, round) {
+  const temporary = Object.values(unit.effects.attack ?? {}).reduce((sum, effect) =>
+    sum + (effect.until >= round ? effect.value : 0), 0);
+  return unit.atk * (1 + clamp(temporary + (used(unit, 'P9') ? 0.10 : 0), 0, 0.4));
 }
 
 function hitChance(accuracy, evasion) {
@@ -145,7 +152,7 @@ function strike(actor, target, multiplier, context, enemies) {
   }
 
   const crit = rng() * 100 < Math.min(35, actor.crit) ? 1.5 : 1;
-  let attack = attackPower(actor);
+  let attack = attackPower(actor, round);
   if (passive(actor, 'U4') && !used(actor, 'U4')) {
     actor.used.add('U4');
     attack *= 1.08;
@@ -198,7 +205,6 @@ function turn(actor, allies, enemies, context) {
     return;
   }
   actor.protected = false;
-  actor.attackBuff = buff(actor, 'attack', round);
   const active = actor.species.active.code;
   const partners = living(allies).filter(unit => unit !== actor);
   const weakest = partners.reduce((best, candidate) =>
@@ -214,7 +220,10 @@ function turn(actor, allies, enemies, context) {
   if (code === 'A6' && weakest) heal(weakest, weakest.maxHp * 0.15, actor);
   if (code === 'A7') {
     const ally = partners.reduce((best, unit) => !best || unit.atk > best.atk ? unit : best, null);
-    if (ally) ally.effects.attack = { value: 0.15, until: round + 1 };
+    if (ally) {
+      if (context.version === 1) ally.effects.attack = {};
+      grantAttackBuff(ally, actor.position, round);
+    }
   }
   for (const target of targets(actor, enemies, code)) {
     for (const multiplier of actives[code] ?? [1]) {
@@ -225,7 +234,7 @@ function turn(actor, allies, enemies, context) {
       if (code === 'A5') applyStatus(target, 'poison', target.maxHp * 0.02, round);
       if (code === 'A8') applyStatus(target, 'accuracy', 10, round);
       if (code === 'A11' && rng() < 0.35) applyStatus(target, 'stun', 0, round);
-      if (code === 'A12') applyStatus(target, 'burn', attackPower(actor) * 0.15, round);
+      if (code === 'A12') applyStatus(target, 'burn', attackPower(actor, round) * 0.15, round);
     }
   }
   if (!code) actor.energy = Math.min(100, actor.energy + 25);
@@ -242,7 +251,8 @@ function tick(unit, allies, context) {
   }
 }
 
-function simulate(left, right, { seed, ranked = false, trace = false } = {}) {
+function simulate(left, right, { seed, ranked = false, trace = false, version = VERSION } = {}) {
+  if (![1, VERSION].includes(version)) throw new RangeError('Unsupported battle engine version');
   if (typeof seed !== 'string' || !seed.length) throw new RangeError('A battle seed is required');
   const teams = [team(left, 0, ranked), team(right, 1, ranked)];
   const rng = generator(seed);
@@ -255,7 +265,7 @@ function simulate(left, right, { seed, ranked = false, trace = false } = {}) {
 
   while (rounds < 12 && teams.every(group => group.some(unit => unit.hp > 0))) {
     rounds++;
-    const context = { round: rounds, rng, log };
+    const context = { round: rounds, rng, log, version };
     for (const group of teams) for (const unit of group) tick(unit, group, context);
     if (!teams.every(group => group.some(unit => unit.hp > 0))) break;
 
@@ -273,10 +283,10 @@ function simulate(left, right, { seed, ranked = false, trace = false } = {}) {
   const difference = ratios[0] - ratios[1];
   const winner = Math.abs(difference) <= (bothLiving ? 0.005 : 0) ? null : difference > 0 ? 0 : 1;
   return {
-    version: VERSION, rounds, winner, ratios, timeout: rounds === 12 && bothLiving,
+    version, rounds, winner, ratios, timeout: rounds === 12 && bothLiving,
     teams: teams.map(group => group.map(unit => ({ id: unit.species.id, hp: unit.hp, maxHp: unit.maxHp }))),
     ...(trace ? { events } : {}),
   };
 }
 
-module.exports = { VERSION, STRATEGIES, levelBonus, stats, teamPower, simulate, applyStatus, hitChance, damagePoints };
+module.exports = { VERSION, STRATEGIES, levelBonus, stats, teamPower, simulate, applyStatus, hitChance, damagePoints, grantAttackBuff, attackPower };

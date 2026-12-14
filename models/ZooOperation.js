@@ -14,4 +14,5 @@ const schema = new mongoose.Schema({
 }, { versionKey: false, minimize: false, collection: 'animal_transactions' });
 
 schema.index({ actor: 1, kind: 1, at: -1 });
+schema.index({ at: 1 });
 module.exports = mongoose.model('ZooOperation', schema);

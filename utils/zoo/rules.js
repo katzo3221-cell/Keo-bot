@@ -112,6 +112,19 @@ function collection(state) {
     rewards: rewards.map(entry => ({ ...entry, claimed: state.claimed.includes(entry.id) })) };
 }
 
+const rankAliases = [
+  ['c','com','common'], ['u','uc','uncom','uncommon'], ['r','rare'], ['sr','srare','superrare'],
+  ['e','epic'], ['ue','uepic','ultraepic'], ['l','leg','legend','legendary'],
+  ['m','myth','mythic','mythical'], ['d','dv','div','divine'], ['cl','cel','celestial'],
+];
+
+function parseRank(input) {
+  const normalized = input.map(token => token.toLowerCase()).filter(token => token !== 'rank' && token !== 'all').join('')
+    .replace(/[\s._-]+/g, '');
+  const index = rankAliases.findIndex(aliases => aliases.includes(normalized));
+  return catalog.rankOrder[index] ?? null;
+}
+
 function positiveInt(value) {
   if (!/^[1-9][0-9]*$/.test(String(value)) || !Number.isSafeInteger(Number(value))) {
     throw new RangeError('Expected a positive safe integer');
@@ -139,5 +152,5 @@ function cumulativeTax(previous, amount, rate) {
 }
 
 module.exports = { baseWeights, equipment, rankWeights, rollRank, speciesForRank, speciesProbability,
-  catchCount, rollEquipment, rollCrate, discoveredActive, unlockedZones, collection, positiveInt, safeAdd,
+  catchCount, rollEquipment, rollCrate, parseRank, discoveredActive, unlockedZones, collection, positiveInt, safeAdd,
   safeProduct, cumulativeTax };

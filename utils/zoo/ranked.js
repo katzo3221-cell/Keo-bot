@@ -4,7 +4,7 @@ const { config } = require('../../data/zoo/config');
 const { byId, rankOrder } = require('../../data/zoo/catalog');
 const { RankedProfile, RankedQueue } = require('../../models/ZooRanked');
 const { addProfileExp } = require('../../models/User');
-const { transact, loadPlayer, savePlayer, requireZoo } = require('./store');
+const { transact, readReceipt, loadPlayer, savePlayer, requireZoo } = require('./store');
 const { safeAdd } = require('./rules');
 const { simulate, teamPower } = require('./battle');
 const { teamIds, persist, daily, matchesRanked, softReset, elo } = require('./battleService');
@@ -58,7 +58,8 @@ function protectsRanks(left, right, policy) {
 
 async function participate(action, step, policy, rivalId) {
   return transact({ ...action, kind: `ranked-${step}` }, async context => {
-    const { session, at, entropy } = context;
+    const { session, now, entropy } = context;
+    const at = now();
     const season = seasonAt(policy, at);
     const actor = await loadPlayer(action.actor, session);
     const stats = await ladder(actor.userId, season, session);
@@ -82,10 +83,12 @@ async function participate(action, step, policy, rivalId) {
     const ticket = await RankedQueue.findOne({ _id: actor.userId, season, expiresAt: { $gt: at } }).session(session);
     const rivalTicket = await RankedQueue.findOne({ _id: rivalId, season, expiresAt: { $gt: at } }).session(session);
     requireZoo(ticket && rivalTicket, 'ranked-queue-expired');
+    context.expectBefore(ticket.expiresAt, 'ranked-queue-expired');
+    context.expectBefore(rivalTicket.expiresAt, 'ranked-queue-expired');
     const rival = await loadPlayer(rivalId, session);
     const opponent = await ladder(rivalId, season, session);
     const otherTeam = teamRating(await teamIds(rival, rival.zooV2.team, session), rival, opponent);
-    const wait = +at - Math.max(+ticket.joinedAt, +rivalTicket.joinedAt);
+    const wait = +now() - Math.max(+ticket.joinedAt, +rivalTicket.joinedAt);
     requireZoo(matchesRanked(team, otherTeam, wait, (left, right) => protectsRanks(left, right, policy)), 'ranked-match-unavailable');
     const users = [actor, rival];
     const inputs = [team, otherTeam];
@@ -121,7 +124,9 @@ async function participate(action, step, policy, rivalId) {
 }
 
 async function search(action, policy) {
-  const at = action.at ?? new Date();
+  const receipt = await readReceipt(action.id, action.actor, 'ranked-match');
+  if (receipt) return receipt;
+  const at = new Date(Math.max(+(action.at ?? 0), (action.clock ?? Date.now)()));
   const season = seasonAt(policy, at);
   const ticket = await RankedQueue.findOne({ _id: action.actor, season, expiresAt: { $gt: at } }).lean();
   requireZoo(ticket, 'ranked-queue-expired');
@@ -138,6 +143,31 @@ async function search(action, policy) {
   return { status: 'searching', expiresAt: ticket.expiresAt };
 }
 
+async function processQueue(policy, at = new Date(), clock = Date.now) {
+  const season = seasonAt(policy, at);
+  const candidates = await RankedQueue.find({ season, expiresAt: { $gt: at } })
+    .sort({ joinedAt: 1, _id: 1 }).limit(25).lean();
+  let matched = 0;
+  for (const candidate of candidates) {
+    try {
+      const result = await search({
+        actor: candidate._id, id: `zoo-ranked-queue:${candidate._id}:${+candidate.joinedAt}`, at, clock,
+      }, policy);
+      if (result.status === 'matched') matched++;
+    } catch (error) {
+      if (error.code === 'zoo-writes-paused') break;
+      if (!['ranked-queue-expired', 'account-unavailable', 'invalid-team'].includes(error.code)) throw error;
+    }
+  }
+  return matched;
+}
+
+async function queueStatus(userId) {
+  const ticket = await RankedQueue.findById(userId).lean();
+  const profile = await RankedProfile.findById(userId).lean();
+  return { searching: +ticket?.expiresAt > Date.now(), expiresAt: ticket?.expiresAt, rating: profile?.rating };
+}
+
 const tier = rating => config.battle.tiers.findLast(([, minimum]) => rating >= minimum)?.[0] ?? 'Bronze';
 
-module.exports = { approvedPolicy, participate, search, protectsRanks, tier };
+module.exports = { approvedPolicy, participate, search, protectsRanks, processQueue, queueStatus, tier };
