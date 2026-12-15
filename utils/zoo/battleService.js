@@ -10,6 +10,7 @@ const { progress, myanmarDay } = require('./unique');
 const { simulate, STRATEGIES } = require('./battle');
 const { integer } = require('./random');
 const { safeAdd } = require('./rules');
+const { rules, finalEnabled, qualifyingPve } = require('./finalRules');
 
 const battle = config.battle;
 
@@ -50,8 +51,18 @@ async function setStrategy(action, strategy) {
 
 function daily(user, at) {
   const day = myanmarDay(at);
-  if (user.zooV2.battleDay?.date !== day) user.zooV2.battleDay = { date: day, coins: 0, exp: 0, opponents: {} };
+  if (user.zooV2.battleDay?.date !== day) user.zooV2.battleDay = { date: day, coins: 0, exp: 0, crates: 0, opponents: {} };
   return user.zooV2.battleDay;
+}
+
+function battleCrate(user, at, mode, rng) {
+  if (!finalEnabled()) return 0;
+  const day = daily(user, at);
+  if ((day.crates ?? 0) >= battle.crateCap) return 0;
+  if (mode !== 'dailyBoss' && !(rng() < rules.crateRates[mode])) return 0;
+  day.crates = (day.crates ?? 0) + 1;
+  user.boxes = safeAdd(user.boxes, 1);
+  return 1;
 }
 
 async function persist(id, mode, players, inputs, simulation, context) {
@@ -85,6 +96,7 @@ async function pve(action, mode, training = false) {
     const ids = await teamIds(user, zoo.team, session);
     const player = { ids, level: user.battleLevel, strategy: zoo.strategy };
     const inputs = [player, opponent(ids, scale, rng)];
+    const canQualify = require('./unique').eligible(user, zoo);
     const simulation = simulate(...inputs, { seed: entropy, trace: true });
     zoo.nextPveAt = +at + battle.pveCooldown;
     const before = user.balance;
@@ -101,7 +113,14 @@ async function pve(action, mode, training = false) {
         user.balance = safeAdd(user.balance, result.coins);
         if (result.battleExp) result.levelUpText = addBattleExpReward(user, result.battleExp).levelUpText;
         updateQuestProgress(user, 'battleWin', 1, at);
-        progress(zoo, at, 'pve');
+        if (qualifyingPve(mode, player.level)) {
+          zoo.qualifyingPveWins = safeAdd(zoo.qualifyingPveWins ?? 0, 1);
+          if (canQualify) {
+            progress(zoo, at, 'pve');
+            await require('./uniqueActivities').eventActivity(user, context, 'pve');
+          }
+        }
+        result.crates = battleCrate(user, at, mode, rng);
       }
     }
     result.outcome = await persist(action.id, training ? 'training' : mode, [user.userId], inputs, simulation, context);
@@ -139,19 +158,22 @@ async function acceptChallenge(action, id) {
     }
     const simulation = simulate(...inputs, { seed: entropy, trace: true });
     let mintedCoins = 0;
+    const crates = [0, 0];
     for (const [index, user] of others.entries()) {
       const rival = others[1 - index].userId;
       const cap = daily(user, at);
+      cap.opponents ??= {};
       if (simulation.winner !== null && (cap.opponents[rival] ?? 0) < battle.sameOpponentCap) {
         cap.opponents[rival] = (cap.opponents[rival] ?? 0) + 1;
         const before = user.balance;
         addProfileExp(user, simulation.winner === index ? 20 : 5, at);
+        if (simulation.winner === index) crates[index] = battleCrate(user, at, 'casual', context.rng);
         mintedCoins = safeAdd(mintedCoins, user.balance - before);
       }
       await savePlayer(user, session);
     }
     const outcome = await persist(action.id, 'casual', others.map(user => user.userId), inputs, simulation, context);
-    return { result: { id: action.id, outcome }, mintedCoins };
+    return { result: { id: action.id, outcome, crates }, mintedCoins };
   });
 }
 
@@ -171,4 +193,4 @@ function elo(own, rival, outcome) {
 }
 
 module.exports = { BattleRecord, BattleReplay, setTeam, setStrategy, pve, challenge, acceptChallenge,
-  searchLimits, matchesRanked, softReset, elo, teamIds, persist, daily };
+  searchLimits, matchesRanked, softReset, elo, teamIds, persist, daily, battleCrate };

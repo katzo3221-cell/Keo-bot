@@ -40,7 +40,7 @@ async function draw(outcome) {
     const x = 28 + side * 350;
     for (const [position, unit] of team.entries()) {
       const y = 140 + 105 * position;
-      const animal = byId[unit.id];
+      const animal = byId[unit.id] ?? { id: 'zoo-boss', emoji: '🐲', name: 'Zoo Boss' };
       ctx.fillStyle = side === 0 ? '#80e2c3' : '#e8b1ff';
       ctx.font = 'bold 20px sans-serif';
       const image = await sprite(animal.id, loadImage);

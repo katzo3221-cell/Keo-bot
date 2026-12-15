@@ -5,6 +5,8 @@ const { unique } = require('../../data/zoo/catalog');
 const { UniqueSeason, UniqueInstance, UniqueHistory } = require('../../models/ZooUnique');
 const { requireZoo, discover, playerOperation, teamReserved } = require('./store');
 const { weighted } = require('./random');
+const { isAuthorized } = require('../authorization');
+const { finalEnabled } = require('./finalRules');
 const { discoveredActive, unlockedZones, safeAdd } = require('./rules');
 
 const seasonId = config.unique.season;
@@ -18,7 +20,7 @@ function myanmarWeek(date) {
 }
 
 function eligible(user, zoo) {
-  return unlockedZones(user.level, discoveredActive(zoo).length).some(zone => zone.id === '10');
+  return isAuthorized(user) && !user.isBanned && unlockedZones(user.level, discoveredActive(zoo).length).some(zone => zone.id === '10');
 }
 
 async function initializeSeason(startsAt, endsAt) {
@@ -27,30 +29,39 @@ async function initializeSeason(startsAt, endsAt) {
   await UniqueSeason.updateOne({ _id: seasonId }, { $setOnInsert: { startsAt, endsAt, counts: {} } }, { upsert: true });
 }
 
-async function mint(user, zoo, context, method, operation) {
-  // Reward sources with unfinished eligibility are intentionally unavailable.
-  requireZoo(['hunt', 'shard'].includes(method), 'mint-method-disabled');
+async function mint(user, zoo, context, method, operation, { speciesId, earnedAt, seasonId: requestedSeason } = {}) {
+  requireZoo(config.unique.methods.includes(method) &&
+    (['hunt', 'shard'].includes(method) || finalEnabled()), 'mint-method-disabled');
   requireZoo(eligible(user, zoo), 'unique-locked');
   const { session, at, rng, now } = context;
-  const settlement = now();
+  const qualification = earnedAt ?? now();
   const season = await UniqueSeason.findOne({
-    _id: seasonId, startsAt: { $lte: settlement }, endsAt: { $gt: settlement },
+    _id: requestedSeason ?? seasonId, startsAt: { $lte: qualification }, endsAt: { $gt: qualification },
   }).session(session);
   if (!season) return null;
+  if (method !== 'hunt' && await UniqueInstance.exists({ season: season.id, originalOwner: user.userId, method }).session(session)) {
+    return null;
+  }
   const counts = season.counts ??= {};
   const pool = config.unique.methods.indexOf(method);
-  const remaining = unique.map(({ id }) => config.allocations[id][pool] - (counts[id]?.[method] ?? 0));
+  for (const [id, history] of Object.entries(counts)) {
+    requireZoo(Object.hasOwn(config.allocations, id) && history && Object.entries(history).every(([source, quantity]) =>
+      Number.isSafeInteger(quantity) && quantity >= 0 && quantity <= config.allocations[id][config.unique.methods.indexOf(source)]),
+    'unique-allocation-invalid');
+  }
+  const remaining = unique.map(({ id }) =>
+    speciesId && speciesId !== id ? 0 : config.allocations[id][pool] - (counts[id]?.[method] ?? 0));
   if (remaining.every(quantity => quantity === 0)) return null;
-  context.expectBefore(season.endsAt, 'mint-unavailable');
+  if (!earnedAt) context.expectBefore(season.endsAt, 'mint-unavailable');
   const { id } = unique[weighted(remaining, rng)];
   const history = counts[id] ??= {};
   const serial = Object.values(history).reduce(safeAdd, 0) + 1;
   history[method] = safeAdd(history[method] ?? 0, 1);
   season.markModified('counts');
   await season.save({ session });
-  const instanceId = `${seasonId}:${id}:${String(serial).padStart(3, '0')}`;
+  const instanceId = `${season.id}:${id}:${String(serial).padStart(3, '0')}`;
   await UniqueInstance.create([{
-    _id: instanceId, speciesId: id, season: seasonId, serial, owner: user.userId,
+    _id: instanceId, speciesId: id, season: season.id, serial, owner: user.userId,
     originalOwner: user.userId, method, mintedAt: at,
   }], { session });
   await UniqueHistory.create([{ instanceId, from: null, to: user.userId, at, operation }], { session });
@@ -72,18 +83,25 @@ async function craft(action) {
 
 function dailyTasks(zoo, at) {
   const day = myanmarDay(at);
-  if (zoo.shardTasks?.day !== day) zoo.shardTasks = { day, hunts: 0, pve: 0, claims: [], awarded: 0 };
+  if (zoo.shardTasks?.day !== day) zoo.shardTasks = { day, hunts: 0, pve: 0, boss: 0, claims: [], awarded: 0 };
+  if (finalEnabled() && zoo.shardTasks.rules !== 2) {
+    Object.assign(zoo.shardTasks, { rules: 2, hunts: 0, pve: 0, boss: 0 });
+  }
   return zoo.shardTasks;
 }
 
 function progress(zoo, at, key) {
   const tasks = dailyTasks(zoo, at);
-  tasks[key] = safeAdd(tasks[key], 1);
+  tasks[key] = safeAdd(tasks[key] ?? 0, 1);
 }
 
 async function claimTask(action, key) {
-  const thresholds = { hunts: 50, pve: 5 };
-  return playerOperation({ ...action, kind: 'shard-task' }, (_user, zoo, { at }) => {
+  const thresholds = { hunts: 50, pve: 5, ...(finalEnabled() ? { boss: 1 } : {}) };
+  return playerOperation({ ...action, kind: 'shard-task' }, (user, zoo, context) => {
+    const at = context.now();
+    requireZoo(eligible(user, zoo), 'unique-locked');
+    const dayEnd = new Date(+new Date(`${myanmarDay(at)}T00:00:00+06:30`) + dayMs);
+    context.expectBefore(dayEnd, 'task-unavailable');
     const tasks = dailyTasks(zoo, at);
     requireZoo(Object.hasOwn(thresholds, key) && tasks[key] >= thresholds[key] &&
       !tasks.claims.includes(key) && tasks.awarded + 10 <= config.unique.dayCap, 'task-unavailable');

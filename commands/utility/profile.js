@@ -202,6 +202,7 @@ function buildProfileEmbed({ targetUser, targetDbUser: u, profileDoc: p, partner
     embed.addFields(field('🏆 Level Rank', formatKtopRankDisplay(ktopRankNumber, viewer)), field('⭐ Level', `**${level}**`), field('✨ XP Progress', `${bar(exp, neededExp)} **${Math.floor(Math.min(1, exp / neededExp) * 100)}%**\n\`${fmt(exp)} / ${fmt(neededExp)} XP\``, false));
     embed.addFields(field('🍀 Luck', signed(luck.net)));
     if (collection?.title) embed.addFields(field('🏅 Collector', collection.title));
+    if (zoo?.titles?.length) embed.addFields(field('🏆 Tournament', zoo.titles.join(' · ')));
     if (p.bannerUrl && /^https?:\/\//i.test(p.bannerUrl)) { try { embed.setImage(p.bannerUrl); } catch (_) {} }
   } else if (view === 'collection') {
     if (zoo) {

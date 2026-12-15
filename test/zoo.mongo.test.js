@@ -210,7 +210,7 @@ testing('concurrent real crafting cannot exceed one account craft or Season 1 al
 });
 
 testing('crate opening and shard claims are bounded and idempotent on a real replica set', async () => {
-  const id = await player({ boxes: 20 }, { pity: { L: 110, M: 1000, DV: 900 },
+  const id = await player({ boxes: 20, level: 15 }, { discoveries: Object.fromEntries(catalog.active.slice(0, 60).map(({ id }) => [id, { source: 'test' }])), pity: { L: 110, M: 1000, DV: 900 },
     shardTasks: { day: '2026-12-14', hunts: 50, pve: 5, claims: [], awarded: 0 } });
   await assert.rejects(hunting.openCrates(action(id), 11), code('crate-limit'));
   const opening = action(id);

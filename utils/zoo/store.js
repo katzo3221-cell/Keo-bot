@@ -54,9 +54,12 @@ function syncPlayer(user) {
   user.markModified('zooV2');
 }
 
-async function savePlayer(user, session) {
+async function savePlayer(user, session, context) {
   safeAdd(user.balance, 0);
   safeAdd(user.boxes, 0);
+  if (context && require('./finalRules').finalEnabled()) {
+    await require('./uniqueActivities').achievements(user, context);
+  }
   syncPlayer(user);
   await user.save({ session });
 }
@@ -86,7 +89,7 @@ async function transact({ id, actor, kind, at, clock = Date.now, entropy = seed(
         requireZoo(+now() < +until, code);
         deadlines.push([until, code]);
       };
-      const outcome = await execute({ session, at, now, expectBefore, rng: generator(entropy), entropy });
+      const outcome = await execute({ session, at, now, expectBefore, rng: generator(entropy), entropy, operation: id });
       const { result, mintedCoins = 0, burnedCoins = 0, volume = 0 } = outcome;
       for (const amount of [mintedCoins, burnedCoins, volume]) safeAdd(amount, 0);
       await Operation.create([{ _id: id, actor, kind, at, result, mintedCoins, burnedCoins, volume }], { session });
@@ -106,7 +109,7 @@ async function playerOperation(action, execute) {
   return transact(action, async context => {
     const user = await loadPlayer(action.actor, context.session);
     const outcome = await execute(user, stateOf(user), context);
-    await savePlayer(user, context.session);
+    await savePlayer(user, context.session, context);
     return outcome;
   });
 }

@@ -17,7 +17,8 @@ Base is GitHub main at `45fbc3b`. The Zoo feature branch includes the two review
 - Hit is attack accuracy minus target evasion, clamped to 70–100%. Accuracy loss subtracts ten percentage points. Roll critical only after a hit. Critical chance is capped at 35%, evasion at 25%. Roll damage once per successful hit. Round to the nearest integer and clamp to at least one before shields. Heal and shield values round to nearest integer. HP is clamped to the unit's initial maximum.
 - Start with 30 energy. Successful or missed normal attacks add 25 energy after resolution. A direct hit that removes HP gives the defender ten energy once per round. Status ticks and absorbed hits grant no energy. Spend 100 before resolving an active. No manual actions can bypass the cap of 100.
 - Two-round buffs apply immediately and expire after the following round. Distinct A7 sources stack under the 40% attack cap in engine v2. Engine v1 remains available for earlier seeded replays. Damage-over-time effects tick on the next two round starts. Reapplying a status refreshes it. Stun and freeze share one slot and cannot be reapplied until the target takes an action after the skipped turn. The catalog has stun but no freeze source.
-- Rank-protection thresholds and battle crate drop rates remain pending approval. Keep rated and boss/tournament reward-bearing paths disabled. Any further balancing relies on measured results and explicit approval.
+- Ranked and tournaments use half-level scaling. Ranked CPR pairing sorts by effective individual CPR, breaking equal values by species ID. UNQ uses CL for protection, and Legacy uses the original rank. The limits are one rank for the strongest rank, two ranks per pair, and 15%, 25%, and 10% for strongest, paired individual, and team CPR respectively.
+- Bosses are a separate combat input in the same engine, with a fixed snapshot per player and period. The boss uses front-first single hits and a half-ATK sweep in rounds four, eight, and twelve. Poison, actual HP damage and weekly normalization use personal HP. Bosses have 100 base accuracy, zero base critical chance and zero evasion. Screens and poison follow the existing engine rules.
 
 ## Migration and rollback
 
@@ -30,6 +31,10 @@ Configure explicit `ZOO_ADMIN_URI` and `ZOO_ADMIN_DB` for the restored staging d
 Take and verify a replica-set backup while writers are drained. Use `node scripts/zoo-cutover.js checkpoint /protected/location/zoo.json` to write a manifest covering every collection, index and BSON record in the paused database. The manifest is a verification artifact and does not contain the data itself. Keep it next to the database backup with restricted access. After verifying the restored copy and getting rollout approval, activate a prepared database with `node scripts/zoo-cutover.js activate /protected/location/zoo.json`. Set `ZOO_V2_ENABLED=1` and `ZOO_CUTOVER_ID` to the recorded ID when starting the compatible runtime. Startup refuses V1 mode once cutover or a Zoo transaction ledger exists, and refuses V2 mode for a missing, paused or retired marker.
 
 Historical discovery timestamps stay null. For an existing player, `totalHunts` and `totalAnimalRolls` represent activity observed after migration, with unknown earlier activity. Trading uses a proven lower bound of 100.
+
+### Upgrade from the remediation build
+
+The final features add collections and indexes for boss players, tournament registrations and Unique event entries. Keep earlier operation receipts, Unique allocations and ownership history. There is no destructive migration or rewriting of existing Zoo players. The new qualifying PvE counter starts from zero where absent. Active collection discoveries remain eligible for an achievement backfill after the final feature gate and the Unique season are active. The current shard task day initializes the new qualification counters once, retaining claims already credited that day and the balance of all earned shards.
 
 ### Preserve post-cutover state during rollback
 
@@ -51,12 +56,17 @@ A restricted player cannot enter or extend an economic commitment. Expired listi
 | Setting | Default | Use |
 | --- | --- | --- |
 | `ZOO_V2_ENABLED` | Off | Enables the staged registry after migration. Existing language choices are retained. New Zoo V2 accounts default to English. |
-| `ZOO_V2_RANKED`, `ZOO_V2_RANKED_POLICY` | Off | Ranked queue and settlement require an explicit season start and approved rank and individual CPR gap thresholds. Players join, check status and cancel through the command. The gated worker automatically matches compatible live tickets. |
-| `ZOO_V2_BOSS` | Off | Enables combat only for explicitly approved, scheduled boss records. Contributions persist. Qualification, reward tables and boss shard payouts require finalized rules. |
-| `ZOO_V2_TOURNAMENT` | Off | Enables registration and bracket play for scheduled records. Entry snapshots reserve selected animals until the event ends. A tied fixture waits for an approved tie-break after its scheduled games. Payout budgets and award rules are pending. |
-| Unique Season 1 | Unscheduled | Create a tested season record via `initializeSeason(startsAt, endsAt)` only after approval. No automatic season creation or restart. Event, achievement and tournament mint routes have no enabled reward source. |
+| `ZOO_V2_FINAL` | Off | Additional master gate for the final scheduler, match crates and final Unique sources. Requires `ZOO_V2_ENABLED=1` and the active cutover. |
+| `ZOO_V2_RANKED`, `ZOO_V2_RANKED_POLICY` | Off | Enable under the final gate. Set JSON with a single `seasonStart` at a configured Myanmar midnight, supplied as a calendar date or an explicit-offset timestamp. The worker expires tickets at 90 seconds and records cosmetic season history when a player next enters. |
+| `ZOO_V2_BOSS` | Off | Enables daily attempts and the weekly boss scheduler under the final gate. Weekly HP is frozen at event creation. For the first event, eligible activity is a successful Zoo hunt or a completed non-training, non-tournament battle during the prior 14 days. Rewards settle after the event closes using participant receipts. |
+| `ZOO_V2_TOURNAMENT` | Off | Enables weekly scheduling under the final gate. Registrants can revise their reserved lineup before registration closes. Selection searches in registration order, largest bracket first, in bounded resumable steps. |
+| Unique Season 1 | Unscheduled | After explicit release approval, create its record with `initializeSeason(startsAt, endsAt)`. Four 14-day event windows are derived from its start. No season dates are created implicitly. |
 
-Hunt and shard allocations are independent. Crafting has an atomic one-craft-per-player-per-season limit. Daily hunt and qualifying PvE task claims are idempotent. The daily boss task and weekly 50-shard reward require qualification thresholds. Battle crate payouts and unspecified casual match currency and Battle EXP are also gated. Existing profile level rewards and battle level-up rewards are issued from their existing schedules.
+Ranked payout changes are cosmetic season titles and history. Boss attempts use database reservations and immutable snapshots. Daily first-clear coins, Battle EXP and crates share match caps. Eligible players claim daily boss, hunt and qualifying PvE shards through `kunique tasks`. Weekly boss and tournament grants use separate caps and receipts. Daily qualification uses Myanmar calendar days and PvE difficulty is compared to the battle-start level.
+
+Tournament matches process one automatic series game at a time. A drawn game gets one rematch, followed by remaining HP ratio, normalized HP damage and a seeded tie-break. The scheduler records match seeds and outcomes. The final transaction validates that all four prize recipients are distinct. A championship result allows one atomic final image claim. Tournament prizes total at most 40,000 coins and seven crates. The champion's Unique reward uses the tournament pool and honors the per-season limit.
+
+Unique event progress counts eligible hunts and qualifying PvE wins. The settlement seed ranks one entry per eligible account, with unused slots carried within the same season. Achievement allocations are tied to their species and atomic season counters. Actual Zoo V2 hunt and difficulty-qualified PvE counters establish those achievements. Existing collection history is checked in a gated backfill. Use `kunique event` for qualification and the settled draw seed.
 
 Unspecified operating details used in this branch include a three-use durability warning, a ten-crate command limit (including `all`), a 24-hour direct offer timeout, and cumulative ceiling tax rounding. The rarity label marks a global supply of up to five as scarce. These details affect display or bounds and leave the approved probability and reward tables intact. Zoo writes use document transactions and a persistent cutover fence. A compare-and-set guard rejects stale, guarded legacy economy/progression saves on migrated accounts while V2 is enabled. Independent-process tests cover representative wallet, quest and Zoo writes. Full legacy-game multi-process and live Discord rehearsals remain pending.
 
@@ -81,10 +91,14 @@ Observed crate means were 998.4804 direct coins, 52.8443 animal NPC inventory va
 
 ## Release status
 
-The branch remains staged. Keep rollout gates closed pending a rehearsal on an approved representative restored data copy, live Discord and legacy-game load tests, final assets, and the unresolved reward and ranked policies. Production deployment, release publication and merging require separate approval.
+The branch remains staged. Keep rollout gates closed pending a rehearsal on an approved representative restored data copy, live Discord and legacy-game load tests, final assets, and explicit approval of the actual ranked and Unique season start dates. Production deployment, release publication and merging require separate approval.
 
 ### Remediation verification
 
 The suite tests the imported authorization flow, exact interrupted-operation receipts, post-cutover restore and atomic handoff, and `SIGKILL` before and after commit. Independent bot processes simultaneously run a hunt, NPC sale, final trade confirmation, auction bid and shard craft for one account and check exact settled and held assets. If `ZOO_TEST_ROLLBACK_CONTAINER=keo-zoo-remediation-mongo` names the disposable test container, the rollback test additionally runs `mongodump` and `mongorestore` before verifying the restored data through the cutover CLI. The test harness uses an isolated loopback MongoDB replica set. Owner-only `kzoostats` reports today's Myanmar-time ledger, available and escrowed inventory value, equipment stock, and overdue recovery counts.
 
 The security upgrade resolves the OIDC environment/allowed-hosts advisory for the locked MongoDB Node driver and its transitive Mongoose entry. Mongoose is locked at 9.13.4 and the MongoDB driver at 7.9.1. A clean registry audit does not cover deployment configuration or application security.
+
+### Final feature verification
+
+Run the isolated integration suite as above and use `node scripts/zoo-benchmark-final.js` for reproducible boss, tournament and Canvas measurements. That script exercises 25,000 seeded boss attempts, 100 full 32-player tournament computations and 40 PNG renders. The integration suite separately times a persisted eight-player bracket, including prize settlement. These fixture measurements exclude Discord traffic and production MongoDB load.

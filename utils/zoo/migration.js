@@ -14,7 +14,7 @@ function newState(historyKnown) {
     version: VERSION, owned: {}, discoveries: {}, equipment: {}, equipped: {}, quarantine: [], claimed: [],
     locks: {}, team: [], keepOne: true, zone: '01', targets: {}, pity: { L: 0, M: 0, DV: 0 },
     totalHunts: 0, totalAnimalRolls: 0, historicalHuntsKnown: historyKnown, huntsSinceVerification: 0,
-    nextHuntAt: 0, shards: 0, strategy: 'Balanced',
+    nextHuntAt: 0, shards: 0, qualifyingPveWins: 0, strategy: 'Balanced',
   };
 }
 

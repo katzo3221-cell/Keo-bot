@@ -124,8 +124,8 @@ async function tradeStep(action, id, step, revision, bundle) {
         volume = safeAdd(volume, assets.coins);
       }
       offer.status = 'settled';
-      await savePlayer(a, context.session);
-      await savePlayer(b, context.session);
+      await savePlayer(a, context.session, context);
+      await savePlayer(b, context.session, context);
     }
     await saveOffer(offer, context);
     return { result: { id, revision: terms.version, status: offer.status, accepted: terms.accepted.length,
@@ -183,8 +183,8 @@ async function purchase(action, id, count) {
     terms.gross = safeAdd(terms.gross, gross);
     terms.remaining -= quantity;
     if (!terms.remaining) offer.status = 'settled';
-    await savePlayer(buyer, context.session);
-    await savePlayer(seller, context.session);
+    await savePlayer(buyer, context.session, context);
+    await savePlayer(seller, context.session, context);
     await saveOffer(offer, context);
     return { result: { id, quantity, gross, tax, remaining: terms.remaining }, burnedCoins: tax, volume: gross };
   });
@@ -236,7 +236,7 @@ async function close(action, kind, id, expiry = false) {
       const buyer = await refundPlayer(offer.buyer, context.session);
       await release(seller.userId, seller, terms.seller, id, action.id, context);
       await release(buyer.userId, buyer, terms.buyer, id, action.id, context);
-      await savePlayer(buyer, context.session);
+      await savePlayer(buyer, context.session, context);
     } else if (kind === 'auction' && terms.bid) {
       // A bid accepted while both parties were eligible is binding. Moderation
       // blocks new commitments but does not confiscate already-held assets.
@@ -245,13 +245,13 @@ async function close(action, kind, id, expiry = false) {
       burnedCoins = cumulativeTax(0, volume, limits.tax.auction);
       seller.balance = safeAdd(seller.balance, volume - burnedCoins);
       await release(seller.userId, buyer, listedAssets(offer, terms.remaining), id, action.id, context);
-      await savePlayer(buyer, context.session);
+      await savePlayer(buyer, context.session, context);
     } else {
       await release(seller.userId, seller, listedAssets(offer, terms.remaining), id, action.id, context);
     }
     offer.status = volume ? 'settled' : expired ? 'expired' : 'cancelled';
     offer.recovery = undefined;
-    await savePlayer(seller, context.session);
+    await savePlayer(seller, context.session, context);
     await saveOffer(offer, context);
     return { result: { id, status: offer.status, volume, tax: burnedCoins }, burnedCoins, volume };
   });

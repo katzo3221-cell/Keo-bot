@@ -248,39 +248,28 @@ test('the staged command registry preserves V1 aliases, catches conflicts and ad
   assert.throws(() => install(registry), /zoo-alias-collision/);
 });
 
-test('event architecture separates Myanmar boss periods and advances to a best-of-three final', () => {
-  const { bossPeriodId, pair, advance } = require('../utils/zoo/events');
+test('Myanmar event periods and ranked constraints use the final rules', () => {
+  const { bossPeriodId, schedule, selectBracket, resolveGame } = require('../utils/zoo/events');
+  const { approvedPolicy, protectsRanks, tier, teamRating } = require('../utils/zoo/ranked');
   const at = new Date('2026-12-13T17:30:00.000Z');
   assert.equal(bossPeriodId('daily', at), 'daily:2026-12-14');
   assert.equal(bossPeriodId('weekly', at), 'weekly:2026-12-14');
-  const event = { status: 'ready', rounds: [pair(['a','b','c','d','e','f','g','h'])] };
-  for (let round = 0; round < 2; round++) {
-    for (const match of event.rounds.at(-1)) advance(event, match.players, match.players[0], `round:${round}`);
-  }
-  const final = event.rounds.at(-1)[0];
-  const tied = structuredClone(event);
-  advance(tied, final.players, null, 'draw');
-  advance(tied, final.players, 'a', 'final-1');
-  advance(tied, final.players, 'e', 'final-2');
-  assert.equal(tied.rounds.at(-1)[0].tieBreakPending, true);
-  assert.throws(() => advance(tied, final.players, 'a', 'extra'), /match-unavailable/);
-  advance(event, final.players, 'a', 'final-1');
-  advance(event, final.players, 'e', 'final-2');
-  assert.equal(event.status, 'ready');
-  advance(event, final.players, 'a', 'final-3');
-  assert.equal(event.champion, 'a');
-  assert.equal(event.status, 'finished');
-});
-
-test('ranked requires explicit policy and checks individual strength and rank', () => {
-  const { approvedPolicy, protectsRanks, tier } = require('../utils/zoo/ranked');
-  assert.equal(approvedPolicy({}), null);
-  assert.throws(() => approvedPolicy({ ZOO_V2_RANKED: '1' }), /ranked-policy-required/);
-  const policy = approvedPolicy({ ZOO_V2_RANKED: '1',
-    ZOO_V2_RANKED_POLICY: JSON.stringify({ seasonStart: '2026-12-14', maxRankGap: 1, maxIndividualGap: 0.15 }) });
-  assert.equal(protectsRanks({ individuals: [{rank: 0, power: 100}] }, { individuals: [{rank: 2, power: 101}] }, policy), false);
-  assert.equal(protectsRanks({ individuals: [{rank: 0, power: 100}] }, { individuals: [{rank: 0, power: 116}] }, policy), false);
-  assert.equal(protectsRanks({ individuals: [{rank: 0, power: 100}] }, { individuals: [{rank: 1, power: 115}] }, policy), true);
+  assert.equal(schedule(at).closesAt.toISOString(), '2026-12-19T12:15:00.000Z');
+  assert.equal(approvedPolicy({ ZOO_V2_RANKED: '1' }), null);
+  const flags = { ZOO_V2_ENABLED: '1', ZOO_V2_FINAL: '1', ZOO_V2_RANKED: '1' };
+  assert.throws(() => approvedPolicy(flags), /ranked-season-midnight-required/);
+  assert.throws(() => approvedPolicy({ ...flags, ZOO_V2_RANKED_POLICY: '{"seasonStart":"2026-12-14T00:00:00Z"}' }),
+    /ranked-season-midnight-required/);
+  assert.equal(approvedPolicy({ ...flags, ZOO_V2_RANKED_POLICY: '{"seasonStart":"2026-12-14"}' }).seasonStart, +at);
+  const team = teamRating(['lion', 'tiger', 'elephant'], 15, 'Balanced', 1000);
+  const weak = teamRating(['ant', 'beetle', 'snail'], 15, 'Balanced', 1000);
+  assert.ok(protectsRanks(team, team));
+  assert.equal(protectsRanks(team, weak), false);
+  const roster = Array.from({ length: 17 }, (_, i) => ({ id: i, team: i === 0 ? weak : team }));
+  let result = selectBracket(roster, null, 2);
+  while (result.search) result = selectBracket(roster, result.search, 2);
+  assert.deepEqual(result.selected.map(entry => entry.id), roster.slice(1).map(entry => entry.id));
+  assert.deepEqual(resolveGame([team, team], 'tournament-test', '1'), resolveGame([team, team], 'tournament-test', '1'));
   assert.equal(tier(2200), 'Champion');
 });
 

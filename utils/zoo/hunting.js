@@ -104,7 +104,8 @@ async function hunt(action) {
     updateQuestProgress(user, 'hunt', 1, at);
     const huntQuest = DAILY_QUESTS_LIST.find(quest => quest.id === 'hunt');
     const questComplete = questBefore < huntQuest.target && user.dailyQuests.hunt >= huntQuest.target;
-    progress(zoo, at, 'hunts');
+    if (encounterEligible || !require('./finalRules').finalEnabled()) progress(zoo, at, 'hunts');
+    if (encounterEligible) await require('./uniqueActivities').eventActivity(user, context, 'hunts');
     const balance = user.balance;
     const { levelUpText } = addProfileExp(user, config.hunt.exp, at);
     return {

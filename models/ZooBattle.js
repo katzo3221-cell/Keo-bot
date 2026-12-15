@@ -7,6 +7,7 @@ const battleSchema = new Schema({
   at: Date, version: Number, seed: String, inputs: Schema.Types.Mixed, outcome: Schema.Types.Mixed,
 }, { collection: 'battle_records', versionKey: false });
 battleSchema.index({ players: 1, at: -1 });
+battleSchema.index({ at: 1, mode: 1 });
 
 const replaySchema = new Schema({
   _id: String, events: [Schema.Types.Mixed], expiresAt: { type: Date, expires: 0 },

@@ -14,6 +14,8 @@ const trade = require('../../utils/zoo/trading');
 const unique = require('../../utils/zoo/unique');
 const battle = require('../../utils/zoo/battleService');
 const ranked = require('../../utils/zoo/ranked');
+const { featureEnabled, finalEnabled } = require('../../utils/zoo/finalRules');
+const { ZooTournament } = require('../../models/ZooEvents');
 const events = require('../../utils/zoo/events');
 const { stats, teamPower } = require('../../utils/zoo/battle');
 const { CutoverError } = require('../../utils/zoo/cutover');
@@ -360,10 +362,10 @@ async function showBattle(ctx, result) {
   const winner = outcome.winner === null ? t('သရေ', 'Draw') : t(`အသင်း ${outcome.winner + 1} အနိုင်`, `Team ${outcome.winner + 1} wins`);
   const status = `${winner} · ${outcome.rounds} ${t('အလှည့်', 'rounds')}`;
   const summary = outcome.teams.map(team => team.map(unit =>
-    `${catalog.byId[unit.id].emoji} ${unit.hp}/${unit.maxHp}`).join(' · ')).join('\n');
-  const reward = result.coins || result.battleExp || result.profileExp
-    ? `\n+${result.coins ?? 0} coins · +${result.battleExp ?? 0} Battle EXP · +${result.profileExp ?? 0} Profile EXP` : '';
-  const content = `${status}\n${summary}${reward}${result.levelUpText ?? ''}`;
+    `${catalog.byId[unit.id]?.emoji ?? '🐲'} ${unit.hp}/${unit.maxHp}`).join(' · ')).join('\n');
+  const reward = result.coins || result.battleExp || result.profileExp || Number.isInteger(result.crates) && result.crates
+    ? `\n+${result.coins ?? 0} coins · +${result.battleExp ?? 0} Battle EXP · +${result.profileExp ?? 0} Profile EXP${result.crates ? ` · +${result.crates} crate` : ''}` : '';
+  const content = `${result.label ? result.label + '\n' : ''}${status}\n${summary}${reward}${result.levelUpText ?? ''}`;
   const png = await render(outcome);
   if (png) {
     try {
@@ -592,9 +594,16 @@ const commands = [
   command(['training'], async ctx => showBattle(ctx, await battle.pve(ctx.action, ctx.args[0] ?? 'easy', true))),
   command(['ranked'], async ctx => {
     const { args, action, tell, t } = ctx;
-    const policy = ranked.approvedPolicy();
-    if (!policy) return tell(t('အဆင့်သတ်မှတ်တိုက်ပွဲများကို ဖွင့်မထားသေးပါ။', 'Ranked matching is gated pending approval of rank-gap and individual-power thresholds.'));
+    let policy;
+    try { policy = ranked.approvedPolicy(); }
+    catch (error) { return tell(error.code ?? 'Ranked configuration is unavailable.'); }
+    if (!policy) return tell(t('အဆင့်သတ်မှတ်တိုက်ပွဲများကို ဖွင့်မထားသေးပါ။', 'Ranked matching is disabled pending release.'));
     if (args[0] === 'join' || args[0] === 'cancel') return tell(showOffer(await ranked.participate(action, args[0], policy)));
+    if (args[0] === 'history') {
+      const result = await ranked.queueStatus(action.actor);
+      return tell(result.history.slice(-10).map(entry => `Season ${entry.season} · ${entry.title} · ${entry.rating}`).join('\n') ||
+        t('ရာသီ မှတ်တမ်း မရှိသေးပါ။', 'No completed ranked seasons.'));
+    }
     if (args[0] === 'status') {
       const result = await ranked.queueStatus(action.actor);
       return tell([
@@ -616,18 +625,30 @@ const commands = [
   }),
   command(['boss'], async ctx => {
     const { args, action, tell, t } = ctx;
-    if (process.env.ZOO_V2_BOSS !== '1') return tell(t('Boss ဆုစနစ်ကို ဖွင့်မထားသေးပါ။', 'Daily and weekly boss combat and rewards are gated pending approval.'));
+    if (!featureEnabled('BOSS')) return tell(t('Boss ဆုစနစ်ကို ဖွင့်မထားသေးပါ။', 'Boss battles are disabled pending release.'));
     const period = args[0] ?? 'daily';
     if (args[1] === 'fight') return showBattle(ctx, await events.fightBoss(action, period));
-    const event = await events.bossStatus(period);
-    return tell(event ? `${event._id} · ${event.remainingHp}/${event.initialHp} HP` : 'No boss is scheduled.');
+    const event = await events.bossStatus(period, new Date(), action.actor);
+    if (!event) return tell(t('Boss မရှိသေးပါ။', 'No boss is scheduled.'));
+    const attempts = t(`ကျန်ရှိသော ကြိုးစားမှု ${event.remaining}/3`, `${event.remaining}/3 attempts remaining`);
+    if (period === 'daily') return tell(`${attempts} · \`kboss daily fight\``);
+    const leaderboard = event.leaders.map((entry, index) => `${index + 1}. <@${entry.owner}> · ${entry.contribution}`).join('\n');
+    return tell(`${event.remainingHp}/${event.initialHp} HP · ${event.contribution} points · ${attempts} · \`kboss weekly fight\`${leaderboard ? '\n' + leaderboard : ''}`);
   }),
   command(['tournament'], async ctx => {
     const { args, action, tell, t } = ctx;
-    if (process.env.ZOO_V2_TOURNAMENT !== '1') return tell(t('ပြိုင်ပွဲဆုစနစ်ကို ဖွင့်မထားသေးပါ။', 'Tournament entry and rewards are gated pending verification.'));
+    if (!featureEnabled('TOURNAMENT')) return tell(t('ပြိုင်ပွဲဆုစနစ်ကို ဖွင့်မထားသေးပါ။', 'Tournaments are disabled pending release.'));
     if (args[0] === 'join') return tell(showOffer(await events.tournamentJoin(action, args[1])));
-    if (args[0] === 'match') return showBattle(ctx, await events.tournamentMatch(action, args[1]));
-    return tell('Free entry · Battle Level 10 · `ktournament join <event>` · `ktournament match <event>`');
+    const upcoming = events.schedule(new Date());
+    const id = args[1] ?? upcoming._id;
+    const event = await ZooTournament.findById(id).lean();
+    if (args[0] === 'final' && event?.champion) {
+      const game = await events.finalImage(id);
+      if (game) return showBattle(ctx, { outcome: game.outcome, label: `Champion <@${event.champion}>` });
+    }
+    return tell(event?.champion ? `Champion <@${event.champion}> · \`ktournament final ${id}\`` :
+      `${event?.status ?? 'Scheduled'} · <t:${Math.floor(+upcoming.opensAt / 1000)}:f> · \`ktournament join\``);
+
   }),
   command(['unique'], async ({ args, action, user, message, tell, t }) => {
     const zoo = stateOf(user);
@@ -637,7 +658,14 @@ const commands = [
     if (step === 'tasks') {
       if (value) return tell(showOffer(await unique.claimTask(action, value)));
       const scores = unique.dailyTasks(zoo, new Date());
-      return tell(`Hunt ${scores.hunts}/50 · PvE ${scores.pve}/5 · ${scores.awarded}/20 · \`kunique tasks hunts|pve\``);
+      return tell(`Hunt ${scores.hunts}/50 · PvE ${scores.pve}/5 · Boss ${scores.boss ?? 0}/1 · ${scores.awarded}/20 · \`kunique tasks hunts|pve|boss\``);
+    }
+    if (step === 'event') {
+      if (!finalEnabled()) return tell(t('Unique ပွဲ မဖွင့်သေးပါ။', 'Unique events are disabled pending release.'));
+      const event = await require('../../utils/zoo/uniqueActivities').eventStatus(user.userId);
+      if (!event) return tell(t('ရာသီ မစသေးပါ။', 'Unique season start is pending.'));
+      const dates = `<t:${Math.floor(+event.startsAt / 1000)}:f> – <t:${Math.floor(+event.endsAt / 1000)}:f>`;
+      return tell(`${dates} · ${event.points}/200 points · ${event.days}/5 days${event.seed ? `\nSeed ${event.seed} · ${event.winners.map(winner => winner.id).join(' · ')}` : ''}`);
     }
     if (step === 'mine') {
       const rows = await UniqueInstance.find({ owner: user.userId }).sort({ _id: 1 }).lean();

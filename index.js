@@ -485,10 +485,11 @@ async function start() {
   console.log('✅ MongoDB connected');
 
   if (zooV2Enabled()) {
-    const { initZoo, startRecovery, startRankedWorker } = require('./utils/zoo/startup');
+    const { initZoo, startRecovery, startRankedWorker, startFinalWorkers } = require('./utils/zoo/startup');
     await initZoo();
     startRecovery();
     startRankedWorker();
+    startFinalWorkers();
   }
 
   await client.login(

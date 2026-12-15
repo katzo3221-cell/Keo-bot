@@ -51,7 +51,9 @@ function team(input, side, ranked) {
     !STRATEGIES.includes(input.strategy ?? 'Balanced')) throw new RangeError('Invalid battle team');
   return input.ids.map((id, position) => {
     const species = byId[id];
-    const effective = stats(species, input.level, ranked, input.scale);
+    const effective = input.effective?.[position] ?? stats(species, input.level, ranked, input.scale);
+    if (['hp', 'atk', 'def', 'spd', 'crit', 'acc', 'eva'].some(key => !Number.isFinite(effective[key]) || effective[key] < 0) ||
+        effective.hp < 1 || effective.atk < 1) throw new RangeError('Invalid effective battle stats');
     return { side, position, species, ...effective, maxHp: effective.hp, energy: 30, damageEnergyRound: 0,
       shield: species.passive.code === 'U6' ? Math.round(effective.hp * 0.08) : 0,
       effects: {}, used: new Set(), strategy: input.strategy ?? 'Balanced', control: null, protected: false };
@@ -205,6 +207,14 @@ function turn(actor, allies, enemies, context) {
     return;
   }
   actor.protected = false;
+  if (actor.boss) {
+    const sweep = round % 4 === 0;
+    if (sweep) log('boss-sweep', actor);
+    for (const target of targets(actor, enemies, sweep ? 'A10' : null)) {
+      strike(actor, target, sweep ? 0.5 : 1, context, enemies);
+    }
+    return;
+  }
   const active = actor.species.active.code;
   const partners = living(allies).filter(unit => unit !== actor);
   const weakest = partners.reduce((best, candidate) =>
@@ -251,17 +261,41 @@ function tick(unit, allies, context) {
   }
 }
 
-function simulate(left, right, { seed, ranked = false, trace = false, version = VERSION } = {}) {
+function bossStats(input, period) {
+  const members = team(input, 0, false);
+  const total = key => members.reduce((sum, member) => sum + member[key], 0);
+  const def = period === 'weekly' ? 100 : Math.round(total('def') / 3);
+  const attack = total('atk');
+  const hp = Math.ceil(period === 'weekly' ? 114 * attack / 10 : 1140 * attack / (100 + def));
+  return { hp,
+    def, atk: Math.round(total('atk') / 3) * 1.15, spd: 90, acc: 100, eva: 0, crit: 0 };
+}
+
+function bossTeam(input) {
+  const effective = input.boss;
+  if (['hp', 'def', 'atk', 'spd', 'acc', 'eva', 'crit'].some(key => !Number.isFinite(effective[key]) || effective[key] < 0) ||
+      effective.hp < 1 || effective.atk < 1) throw new RangeError('Invalid boss stats');
+  const species = { id: 'zoo-boss', role: '', passive: { code: '' }, active: { code: '' } };
+  return [{ boss: true, side: 1, position: 0, species, ...effective, maxHp: effective.hp,
+    energy: 0, damageEnergyRound: 0, effects: {}, used: new Set(), shield: 0, strategy: 'Balanced' }];
+}
+
+function simulate(left, right, { seed, ranked = false, trace = false, version = VERSION, damageTotals = false } = {}) {
   if (![1, VERSION].includes(version)) throw new RangeError('Unsupported battle engine version');
   if (typeof seed !== 'string' || !seed.length) throw new RangeError('A battle seed is required');
-  const teams = [team(left, 0, ranked), team(right, 1, ranked)];
+  const teams = [team(left, 0, ranked), right?.boss ? bossTeam(right) : team(right, 1, ranked)];
   const rng = generator(seed);
   const events = [];
   let rounds = 0;
-  const log = trace ? (type, unit, target, value) => events.push({
-    round: rounds, type, unit: [unit.side, unit.position], target: target && [target.side, target.position],
-    value, hp: unit.hp, energy: unit.energy, shield: unit.shield,
-  }) : () => {};
+  const damageBySide = [0, 0];
+  const log = trace || damageTotals ? (type, unit, target, value) => {
+    if (type === 'hit') damageBySide[unit.side] += value;
+    if (type === 'poison' || type === 'burn') damageBySide[1 - unit.side] += value;
+    if (trace) events.push({
+      round: rounds, type, unit: [unit.side, unit.position], target: target && [target.side, target.position],
+      value, hp: unit.hp, energy: unit.energy, shield: unit.shield,
+    });
+  } : () => {};
 
   while (rounds < 12 && teams.every(group => group.some(unit => unit.hp > 0))) {
     rounds++;
@@ -281,12 +315,13 @@ function simulate(left, right, { seed, ranked = false, trace = false, version = 
     group.reduce((sum, unit) => sum + unit.maxHp, 0));
   const bothLiving = ratios.every(ratio => ratio > 0);
   const difference = ratios[0] - ratios[1];
-  const winner = Math.abs(difference) <= (bothLiving ? 0.005 : 0) ? null : difference > 0 ? 0 : 1;
+  const winner = right?.boss ? (ratios[1] === 0 && ratios[0] > 0 ? 0 : 1) : Math.abs(difference) <= (bothLiving ? 0.005 : 0) ? null : difference > 0 ? 0 : 1;
   return {
     version, rounds, winner, ratios, timeout: rounds === 12 && bothLiving,
     teams: teams.map(group => group.map(unit => ({ id: unit.species.id, hp: unit.hp, maxHp: unit.maxHp }))),
     ...(trace ? { events } : {}),
+    ...(damageTotals ? { damageBySide } : {}),
   };
 }
 
-module.exports = { VERSION, STRATEGIES, levelBonus, stats, teamPower, simulate, applyStatus, hitChance, damagePoints, grantAttackBuff, attackPower };
+module.exports = { VERSION, STRATEGIES, levelBonus, stats, teamPower, simulate, bossStats, applyStatus, hitChance, damagePoints, grantAttackBuff, attackPower };
