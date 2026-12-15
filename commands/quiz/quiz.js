@@ -9,6 +9,8 @@ const bank=require('../../utils/quizBank');
 const store=require('../../utils/quizStore');
 const MAX_ROUNDS=6, MAX_EVENT=10;
 let running=0;
+// Single-process guild lock covers lobby, questions and settlement, not a calendar day.
+const activeEventGuilds=new Set();
 const fmt=n=>Number(n).toLocaleString('en-US');
 const button=(id,label,style=1)=>({type:2,custom_id:id,label,style});
 const row=(...components)=>({type:1,components});
@@ -140,9 +142,15 @@ async function pvp(message,user,id,opponent,raw,tokens){
 }
 async function event(message,user,id,tokens){
   if(!message.guild||!(isOwner(message.author.id)||message.member?.permissions?.has(PermissionsBitField.Flags.ManageGuild)))return tell(message,'🎉 Server Quiz','Only server managers or the bot owner may start an event.');
-  if(!await store.gate(message.guild.id,'event'))return tell(message,'🎉 Server Quiz','This server has already started an event today.');
+  const guildId=message.guild.id;
+  if(activeEventGuilds.has(guildId))return tell(message,'🎉 Server Quiz','A server quiz event is already active.');
+  activeEventGuilds.add(guildId);
+  try{return await runEvent(message,user,id,tokens);}
+  finally{activeEventGuilds.delete(guildId);}
+}
+async function runEvent(message,user,id,tokens){
   const players=new Set([user.userId]), pending=new Set();
-  const lobby=await message.reply(payload('🎉 Server Quiz','Join within 30s • up to 10 players • 10 questions • Free entry • Once per server per day',[row(button('join','Join',3))]));
+  const lobby=await message.reply(payload('🎉 Server Quiz','Join within 30s • up to 10 players • 10 questions • Free entry • One active event per server',[row(button('join','Join',3))]));
   await new Promise(resolve=>{
     const collector=lobby.createMessageComponentCollector({time:30000,filter:i=>i.customId==='join'&&!i.user.bot});
     let ended=false;
