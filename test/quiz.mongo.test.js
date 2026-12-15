@@ -47,5 +47,28 @@ test('real replica-set quiz persistence and transactional settlements',{skip:!al
     assert.equal(await balance(a),136000);assert.equal(await balance(b),99000);
     assert.equal(await mongoose.connection.db.collection('quiz_awards').findOne({_id:'rollback'}),null);
     assert.equal((await store.profile(a)).pvpWins,1);
+    await User.updateOne({userId:b},{$set:{isBanned:false}});
+    const eventDay=Date.parse('2026-12-15T17:29:59Z');
+    assert.deepEqual(await store.awardEvent('event-a',[[a,50000]],eventDay),[[a,50000]]);
+    assert.deepEqual(await store.awardEvent('event-b',[[a,25000],[b,10000]],eventDay),[[b,10000]]);
+    assert.equal(await store.awardEvent('event-a',[[a,50000]],eventDay),null);
+    assert.equal(await balance(a),186000);
+    assert.equal(await balance(b),109000);
+    const next=eventDay+1000;
+    const concurrent=await Promise.all([
+      store.awardEvent('event-c',[[a,50000]],next),
+      store.awardEvent('event-d',[[a,50000]],next)
+    ]);
+    assert.equal(concurrent.flat().length,1);
+    assert.equal(await balance(a),236000);
+    assert.deepEqual(await store.awardEvent('event-zero',[[b,0]],next),[]);
+    assert.deepEqual(await store.awardEvent('event-next-b',[[b,25000]],next),[[b,25000]]);
+    assert.equal(await balance(b),134000);
+    await User.updateOne({userId:b},{$set:{isBanned:true}});
+    const later=next+86400000;
+    await assert.rejects(store.awardEvent('event-fail',[[a,100],[b,100]],later));
+    assert.equal(await balance(a),236000);
+    assert.deepEqual(await store.awardEvent('event-retry',[[a,100]],later),[[a,100]]);
+    assert.equal(await balance(a),236100);
   }finally{await mongoose.disconnect();}
 });

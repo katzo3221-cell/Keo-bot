@@ -194,7 +194,7 @@ test('full server event posts final ranking without original command reference a
     '../../utils/gamblingState':{activeGambling,processingUsers:new Set()},
     '../../utils/quizBank':{...bank,pick:async()=>({text:'Question?',options:['A','B','C','D'],answer:0,level:bank.LEVELS[0],category:'general',source:'local'})},
     '../../utils/quizStore':{init:async()=>{},eligible:async()=>({}),reserve:async()=>true,answer:async()=>0,
-      award:async(id,payouts)=>{awarded.push({id,payouts});return true;}}
+      awardEvent:async(id,payouts)=>{awarded.push({id,payouts});return awarded.length===1?payouts:[];}}
   };
   runInNewContext(readFileSync(require.resolve('../commands/quiz/quiz.js'),'utf8'),{
     module,require:name=>{if(!(name in dependencies))throw Error(name);return dependencies[name];},
@@ -227,5 +227,10 @@ test('full server event posts final ranking without original command reference a
   assert.match(result.description,/b> — 0\/10 • 0 coins/);
   assert.equal(awarded.length,1);
   assert.equal(JSON.stringify(awarded[0].payouts),JSON.stringify([['a',50000]]));
+  assert.equal(locks.size,0);
+  await module.exports[0].execute(message,['event'],{userId:'a',lang:'en'});
+  assert.match(sent.at(-1).embeds[0].description,/a> — 10\/10 • 0 coins \(daily event reward already claimed\)/);
+  assert.equal(awarded.length,2);
+  assert.notEqual(awarded[0].id,awarded[1].id);
   assert.equal(locks.size,0);
 });

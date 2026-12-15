@@ -95,6 +95,24 @@ async function award(id,payouts){
     return true;
   });
 }
+// Event reward eligibility is global per player and uses settlement-day Myanmar time.
+async function awardEvent(id,payouts,now=Date.now()){
+  const today=day(now);
+  return once(id,async s=>{
+    const paid=[];
+    // Stable write order; same user's profile is the transactional concurrency fence.
+    for(const [uid,amount] of [...payouts].sort((a,b)=>a[0].localeCompare(b[0]))){
+      if(!Number.isSafeInteger(amount)||amount<0)throw Error('Invalid event reward');
+      if(!amount)continue;
+      const p=await c('profiles').findOne({_id:uid},{session:s});
+      if(p?.eventRewardDay===today)continue;
+      await credit(uid,amount,s);
+      await c('profiles').updateOne({_id:uid},{$set:{eventRewardDay:today},$inc:{earned:amount}},{upsert:true,session:s});
+      paid.push([uid,amount]);
+    }
+    return paid;
+  });
+}
 async function settlePvp(id,win,lose,bet){
   if(win===lose||!Number.isSafeInteger(bet)||bet<=0)throw Error('Invalid PvP wager');
   return once(id,async s=>{
@@ -110,4 +128,4 @@ async function settlePvp(id,win,lose,bet){
 }
 const profile=uid=>c('profiles').findOne({_id:uid});
 const top=()=>c('profiles').find({correct:{$gt:0}}).sort({correct:-1,answered:1,_id:1}).limit(30).toArray();
-module.exports={init,unseen,reserve,gate,answer,award,settlePvp,eligible,profile,top};
+module.exports={init,unseen,reserve,gate,answer,award,awardEvent,settlePvp,eligible,profile,top};

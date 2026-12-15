@@ -160,7 +160,7 @@ async function event(message,user,id,tokens){
 }
 async function runEvent(message,user,id,tokens){
   const players=new Set([user.userId]), pending=new Set();
-  const lobby=await safeReply(message,payload('🎉 Server Quiz','Join within 30s • up to 10 players • 10 questions • Free entry • One active event per server',[row(button('join','Join',3))]));
+  const lobby=await safeReply(message,payload('🎉 Server Quiz','Join within 30s • up to 10 players • 10 questions • Free entry • One active event per server • One reward per player per Myanmar day',[row(button('join','Join',3))]));
   await new Promise(resolve=>{
     const collector=lobby.createMessageComponentCollector({time:30000,filter:i=>i.customId==='join'&&!i.user.bot});
     let ended=false;
@@ -205,8 +205,13 @@ async function runEvent(message,user,id,tokens){
     if(share>0&&ranked[i][1]>0)for(let k=i;k<j;k++)payouts.push([ranked[k][0],share]);
     i=j;
   }
-  const ok=await store.award(id+':final',payouts);
-  return message.channel.send(payload('🏆 Server Quiz Results',ranked.map(([uid,score],i)=>(i+1)+'. <@'+uid+'> — '+score+'/10'+(ok?' • '+fmt(payouts.find(x=>x[0]===uid)?.[1]||0)+' coins':'')).join('\n'),[],0x23a559));
+  const paid=await store.awardEvent(id+':final',payouts);
+  const actual=new Map(paid||[]);
+  const proposed=new Map(payouts);
+  return message.channel.send(payload('🏆 Server Quiz Results',ranked.map(([uid,score],i)=>
+    (i+1)+'. <@'+uid+'> — '+score+'/10'+(paid===null?' • Already settled':
+      ' • '+fmt(actual.get(uid)||0)+' coins'+(proposed.has(uid)&&!actual.has(uid)?' (daily event reward already claimed)':'')))
+    .join('\n'),[],0x23a559));
 }
 const HELP='Kquiz [category] [difficulty] • 30s\nKquiz tournament • 10 stages\nKquiz @user <bet> • 5 questions\nKquiz daily • 5 questions\nKquiz event • manager only\nKquiz categories • Kquiz stats • Kquiz top';
 module.exports=[{names:['quiz'],cooldown:3000,async execute(message,args,user){
