@@ -41,7 +41,7 @@ jobs:
       - name: Check syntax and run focused regressions
         run: |
           git ls-files -z '*.js' '*.cjs' | xargs -0 -r -n 1 node --check
-          node --test --test-isolation=none test/authorization.test.js test/quiz.test.js test/zoo.test.js test/zoo.release.test.js
+          node --test --test-isolation=none test/authorization.test.js test/quiz.test.js test/zoo.test.js test/zoo.release.test.js test/zoo.emoji.test.js
       - name: Check for database-sensitive changes
         id: scope
         env:

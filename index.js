@@ -162,6 +162,7 @@ if (zooV2Enabled()) require('./commands/zoo/v2').install(commandMap);
 // ==========================================
 
 client.once('clientReady', () => {
+  if (zooV2Enabled()) void require('./utils/zoo/discord-emoji').warmZooEmojis(client);
   console.log(
     `✅ ${client.user.tag} is online!`
   );

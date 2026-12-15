@@ -7,6 +7,7 @@ const { CRATE_CODE, CRATE_EMOJI, findItemById, receiveDroppedItem } = require('.
 const { findRing } = require('../../data/rings');
 const { enabled: zooV2Enabled, storeEquipment } = require('../../utils/zoo/migration');
 const { byId: zooSpecies } = require('../../data/zoo/catalog');
+const { animalEmoji } = require('../../utils/zoo/discord-emoji');
 const { equipment: zooEquipment } = require('../../utils/zoo/rules');
 const { transact: zooTransaction, stateOf, receive, savePlayer } = require('../../utils/zoo/store');
 const { L } = require('../../utils/i18n');
@@ -215,7 +216,8 @@ const commands = [
           await savePlayer(recipient, context.session);
           return { result: { animal: animal.id, qty } };
         });
-        return message.reply(L(user, `${animal.emoji} ×${qty} ထည့်ပေးပြီးပါပြီ။`, `Granted ${animal.emoji} ×${qty}.`));
+        const display = animalEmoji(message.client, animal.id);
+        return message.reply(L(user, `${display} ×${qty} ထည့်ပေးပြီးပါပြီ။`, `Granted ${display} ×${qty}.`));
       }
       if (!target.dbUser.zoo) target.dbUser.zoo = {};
       const total = (Number(target.dbUser.zoo[animal.name]) || 0) + qty;

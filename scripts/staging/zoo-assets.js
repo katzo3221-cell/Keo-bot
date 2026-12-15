@@ -3,9 +3,10 @@
 const { lstat, readFile } = require('node:fs/promises');
 const { join, resolve } = require('node:path');
 const { species } = require('../../data/zoo/catalog');
+const { isAnimated, parseEmojiManifest } = require('../../data/zoo/emoji-manifest');
+const { readEmojiManifest } = require('../../utils/zoo/discord-emoji');
 
 const limits = { battle: 1024 * 1024, emoji: 256 * 1024, width: 128, height: 128 };
-const animatedRanks = new Set(['DV', 'CL', 'UNQ']);
 
 function gifDimensions(data) {
   if (data.length < 14 || !/^GIF8[79]a$/.test(data.toString('ascii', 0, 6))) return null;
@@ -64,40 +65,23 @@ async function readAsset(file, type, limit) {
   }
 }
 
-async function inventory(assetRoot) {
-  let map = {};
-  const errors = [];
+async function inventory(assetRoot, manifestPath = join(assetRoot, 'discord-emoji.json')) {
+  let manifest = { applicationId: null, entries: new Map(), invalid: new Set(), errors: [] };
   try {
-    map = JSON.parse(await readFile(join(assetRoot, 'discord-emoji.json'), 'utf8'));
-    if (!map || typeof map !== 'object' || Array.isArray(map)) {
-      errors.push('discord-emoji.json must be an object keyed by species ID');
-      map = {};
-    }
+    manifest = parseEmojiManifest(await readEmojiManifest(manifestPath));
   } catch (error) {
-    if (error.code !== 'ENOENT') errors.push('discord-emoji.json could not be read as JSON');
+    if (error.code !== 'ENOENT') manifest.errors.push('Discord emoji manifest could not be read as JSON');
   }
-
+  const { applicationId, entries, invalid, errors } = manifest;
   const records = [];
-  const knownSpecies = new Set(species.map(animal => animal.id));
-  for (const id of Object.keys(map)) if (!knownSpecies.has(id)) errors.push(`Unknown emoji species: ${id}`);
-  const usedIds = new Set();
   for (const animal of species) {
-    const animated = animatedRanks.has(animal.rank);
+    const animated = isAnimated(animal);
     const ext = animated ? 'gif' : 'png';
     const battleFile = `battle/${animal.id}.png`;
     const emojiFile = `emoji/${animal.id}.${ext}`;
     const battle = await readAsset(join(assetRoot, battleFile), 'png', limits.battle);
     const emoji = await readAsset(join(assetRoot, emojiFile), ext, limits.emoji);
-    const entry = Object.hasOwn(map, animal.id) ? map[animal.id] : undefined;
-    let discord = 'missing';
-    if (entry !== undefined) {
-      if (typeof entry?.id === 'string' && /^[0-9]{17,20}$/.test(entry.id) &&
-          /^[a-zA-Z0-9_]{2,32}$/.test(entry.name ?? '') && entry.animated === animated &&
-          !usedIds.has(entry.id)) {
-        discord = 'ready';
-        usedIds.add(entry.id);
-      } else discord = 'invalid';
-    }
+    const discord = invalid.has(animal.id) ? 'invalid' : entries.has(animal.id) ? 'ready' : 'missing';
     records.push({ id: animal.id, name: animal.name, kind: animal.kind, rank: animal.rank,
       fallback: animal.emoji, animated, battleFile, emojiFile, battle, emoji, discord });
   }
@@ -109,14 +93,13 @@ async function inventory(assetRoot) {
     discordMappings: count(records, row => row.discord) };
   const complete = !errors.length && Object.values(summary).filter(value => typeof value === 'object')
     .every(({ missing, invalid }) => missing === 0 && invalid === 0);
-  return { summary, errors, complete, records };
+  return { applicationId, summary, errors, complete, records };
 }
 
 async function main() {
-  const args = process.argv.slice(2);
-  const strict = args.includes('--require-complete');
-  const root = args.find(arg => arg !== '--require-complete');
-  const report = await inventory(resolve(root ?? 'assets/zoo'));
+  const [root, manifest] = process.argv.slice(2).filter(arg => arg !== '--require-complete');
+  const strict = process.argv.includes('--require-complete');
+  const report = await inventory(resolve(root ?? 'assets/zoo'), manifest && resolve(manifest));
   console.log(JSON.stringify(report, null, 2));
   if (strict && !report.complete) process.exitCode = 1;
 }

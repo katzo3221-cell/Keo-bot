@@ -31,12 +31,14 @@ const base = 'mongodb://127.0.0.1:27017';
 const name = 'zoo_load_' + randomBytes(8).toString('hex');
 const uri = `${base}/${name}?replicaSet=rs0&directConnection=true`;
 const mib = 1048576;
+const allocatedCpu = Number(process.env.ZOO_LOAD_CPU_VCPU ?? 0.15);
+assert.ok(Number.isFinite(allocatedCpu) && allocatedCpu > 0 && allocatedCpu <= 1);
 const ids = ['lion', 'tiger', 'elephant'];
 const owner = n => String(910000000000000000n + BigInt(n));
 let serial = 0;
 const resources = readFileSync('/sys/fs/cgroup/cpu.max', 'utf8').trim();
 const memoryMax = readFileSync('/sys/fs/cgroup/memory.max', 'utf8').trim();
-const kernelLimits = Number(resources.split(' ')[0]) / Number(resources.split(' ')[1]) === 0.15 &&
+const kernelLimits = Number(resources.split(' ')[0]) / Number(resources.split(' ')[1]) === allocatedCpu &&
   Number(memoryMax) === 512 * mib;
 const waves = Math.ceil(duration * 1000 / 1500);
 const fixtureRoster = Math.max(768, waves * 7 + 16);
@@ -108,7 +110,7 @@ function monitor(child) {
       if (!kernelLimits && mode === 'budget') {
         // Debit CPU consumed by all threads, including native rendering. Linux
         // exports ticks at 10 ms resolution in this environment.
-        allowance = Math.min(20, allowance + (now - since) * 0.15 - (next.ticks - record.ticks) * 10);
+        allowance = Math.min(20, allowance + (now - since) * allocatedCpu - (next.ticks - record.ticks) * 10);
         if (next.rss >= 512 * mib) return child.kill('SIGKILL');
         const stop = allowance < 0;
         if (stop !== stopped) {
@@ -142,9 +144,9 @@ function stats(rows) {
 
 async function main() {
   if (mode === 'strict') {
-    assert.ok(kernelLimits, `Strict soak requires cpu.max equivalent to 0.15 vCPU and memory.max=536870912. Observed ${resources} and ${memoryMax}.`);
+    assert.ok(kernelLimits, `Strict soak requires cpu.max equivalent to ${allocatedCpu} vCPU and memory.max=536870912. Observed ${resources} and ${memoryMax}.`);
     const { inventory } = require('./staging/zoo-assets');
-    const assets = await inventory(join(__dirname, '..', 'assets', 'zoo'));
+    const assets = await inventory(join(__dirname, '..', 'assets', 'zoo'), process.env.ZOO_DISCORD_EMOJI_MANIFEST);
     assert.ok(assets.complete, `Strict soak requires the final asset pack. ${JSON.stringify(assets.summary)}`);
   }
   let bot;
@@ -231,11 +233,11 @@ async function main() {
       .aggregate([{ $group: { _id: '$kind', total: { $sum: 1 } } }]).toArray();
     const report = {
       profile, applied: kernelLimits ? 'kernel cgroup' : mode === 'budget' ? 'process CPU budget and RSS watchdog' : 'host scheduling',
-      requested: { vcpu: 0.15, rssMiB: 512 }, cgroup: { cpu: resources, memory: memoryMax },
+      requested: { vcpu: allocatedCpu, rssMiB: 512 }, cgroup: { cpu: resources, memory: memoryMax },
       v8: { oldSpaceMiB: oldSpace, semiSpaceMiB: semiSpace || 'default' }, durationSeconds: rounded(elapsed), idleMiB: rounded(idle.rss / mib), warmMiB: rounded(warm.rss / mib),
       firstBattleMs: rounded(renderOnce.fullMs), coldPng: Boolean(renderOnce.png), sustainedRssMiB: memory.map(row => rounded(row.rss / mib)),
       peakMiB: rounded(controls.peak() / mib), cpuPercentOfAllocation: rounded(
-        (during.cpu.user + during.cpu.system - before.cpu.user - before.cpu.system) / (elapsed * 1000000 * 0.15) * 100),
+        (during.cpu.user + during.cpu.system - before.cpu.user - before.cpu.system) / (elapsed * 1000000 * allocatedCpu) * 100),
       cpuBudgetPauses: controls.throttled(), heapBeforeMiB: rounded(before.heapUsed / mib), heapAfterMiB: rounded(during.heapUsed / mib),
       activeResourcesBefore: before.resources, activeResourcesAfter: during.resources,
       overall: stats(rows), commands: Object.fromEntries(types.map(([kind]) => [kind, stats(rows.filter(row => row.kind === kind))])),

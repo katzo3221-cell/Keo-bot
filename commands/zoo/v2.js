@@ -22,6 +22,7 @@ const { CutoverError } = require('../../utils/zoo/cutover');
 const { Operation, stateOf, requireZoo, ZooError } = require('../../utils/zoo/store');
 const { generator, seed } = require('../../utils/zoo/random');
 const { render } = require('../../utils/zoo/render');
+const { animalEmoji } = require('../../utils/zoo/discord-emoji');
 const { getLuck } = require('../../utils/luck');
 const { L } = require('../../utils/i18n');
 const { isOwner } = require('../../utils/helpers');
@@ -96,9 +97,26 @@ function title(animal, user) {
   return L(user, animal.nameMm ?? animal.name, animal.name);
 }
 
+function zooPages(lines) {
+  const pages = [];
+  let page = [];
+  let length = 0;
+  for (const line of lines) {
+    requireZoo(line.length <= 4096, 'invalid-operation');
+    if (page.length && (page.length === pageSize || length + line.length + 1 > 4096)) {
+      pages.push(page.join('\n'));
+      page = [];
+      length = 0;
+    }
+    length += line.length + (page.length ? 1 : 0);
+    page.push(line);
+  }
+  if (page.length || !pages.length) pages.push(page.join('\n'));
+  return pages;
+}
+
 async function paginate(message, user, heading, lines) {
-  const pages = Array.from({ length: Math.max(1, Math.ceil(lines.length / pageSize)) }, (_, index) =>
-    lines.slice(index * pageSize, (index + 1) * pageSize).join('\n'));
+  const pages = zooPages(lines);
   const display = page => ({ embeds: [new EmbedBuilder().setColor('#7c5cff').setTitle(heading)
     .setDescription(pages[page] || L(user, 'မရှိပါ။', 'Nothing to show.')).setFooter({ text: `${page + 1}/${pages.length}` })] });
   if (pages.length === 1) return message.reply(display(0));
@@ -119,11 +137,10 @@ async function viewMenu(message, user, key, heading, defaultView, views, loadRow
     return memo.get(id);
   }
   return openMenu(message, user, initial, async state => {
-    const lines = await rows(state);
-    const pages = Math.max(1, Math.ceil(lines.length / pageSize));
+    const pages = zooPages(await rows(state));
     const controls = [
       new ButtonBuilder().setCustomId(`${key}:prev`).setLabel('◀').setStyle(ButtonStyle.Secondary).setDisabled(state.page === 0),
-      new ButtonBuilder().setCustomId(`${key}:next`).setLabel('▶').setStyle(ButtonStyle.Secondary).setDisabled(state.page + 1 >= pages),
+      new ButtonBuilder().setCustomId(`${key}:next`).setLabel('▶').setStyle(ButtonStyle.Secondary).setDisabled(state.page + 1 >= pages.length),
     ];
     if (claimAll && state.view === 'REWARD') controls.push(new ButtonBuilder().setCustomId(`${key}:claim-all`)
       .setLabel(L(user, 'ဆုအားလုံးယူရန်', 'Claim All')).setStyle(ButtonStyle.Success));
@@ -131,8 +148,8 @@ async function viewMenu(message, user, key, heading, defaultView, views, loadRow
       .setStyle(state.ids ? ButtonStyle.Primary : ButtonStyle.Secondary));
     return {
       embeds: [new EmbedBuilder().setTitle(heading).setColor('#7c5cff')
-        .setDescription(lines.slice(state.page * pageSize, (state.page + 1) * pageSize).join('\n') || L(user, 'မရှိပါ။', 'Nothing to show.'))
-        .setFooter({ text: `${state.page + 1}/${pages}` })],
+        .setDescription(pages[state.page] || L(user, 'မရှိပါ။', 'Nothing to show.'))
+        .setFooter({ text: `${state.page + 1}/${pages.length}` })],
       components: [select(key, options, state.view, L(user, 'အမျိုးအစား ရွေးပါ', 'Choose view')),
         new ActionRowBuilder().addComponents(controls)],
     };
@@ -149,8 +166,8 @@ async function viewMenu(message, user, key, heading, defaultView, views, loadRow
     if (click.customId === `${key}:ids` && allowIds) return { ...state, ids: !state.ids, page: 0 };
     if (click.customId === `${key}:prev`) return { ...state, page: Math.max(0, state.page - 1) };
     if (click.customId === `${key}:next`) {
-      const lines = await rows(state);
-      return { ...state, page: Math.min(Math.max(0, Math.ceil(lines.length / pageSize) - 1), state.page + 1) };
+      const pages = zooPages(await rows(state));
+      return { ...state, page: Math.min(pages.length - 1, state.page + 1) };
     }
     return null;
   }, { key });
@@ -192,7 +209,7 @@ async function verifyPrompt({ message, user, t }) {
   });
 }
 
-function huntPayload(result, t) {
+function huntPayload(result, t, client) {
   const animals = result.caught.map(id => catalog.byId[id]);
   const highest = animals.reduce((best, animal) =>
     catalog.rankOrder.indexOf(animal.rank) > catalog.rankOrder.indexOf(best.rank) ? animal : best);
@@ -207,9 +224,9 @@ function huntPayload(result, t) {
     ? t(`${item.code} အသုံး ၃ ကြိမ် ကျန်သည်။`, `${item.code} has three uses left.`)
     : t(`${item.code} ပျက်သွားပြီ။`, `${item.code} broke.`));
   const news = result.discovered.length ? [t('မျိုးစိတ်အသစ်', 'New discoveries') +
-    ' · ' + result.discovered.map(id => catalog.byId[id].emoji).join(' ')] : [];
+    ' · ' + result.discovered.map(id => animalEmoji(client, id)).join(' ')] : [];
   const quest = result.questComplete ? t('အမဲလိုက် နေ့စဉ်တာဝန် ပြည့်ပါပြီ။', 'Daily hunting quest complete.') : '';
-  const text = [story, animals.map(animal => animal.emoji).join(' '), ...news, ...items, ...warnings, quest, result.levelUpText].filter(Boolean).join('\n');
+  const text = [story, animals.map(animal => animalEmoji(client, animal.id)).join(' '), ...news, ...items, ...warnings, quest, result.levelUpText].filter(Boolean).join('\n');
   const color = result.unique ? '#dc68ff' : { DV: '#f5c451', CL: '#643ab7' }[highest.rank];
   if (!color) return { content: text, allowedMentions: mentions };
   const label = result.unique ? `${catalog.byId[result.unique.speciesId].name} · ${result.unique.id}` : story;
@@ -222,7 +239,7 @@ const replacements = [
     stateOf(user);
     if (user.amvLocked) return verifyPrompt(ctx);
     const result = await hunting.hunt(action);
-    await message.reply(huntPayload(result, t));
+    await message.reply(huntPayload(result, t, message.client));
     if (result.verification) return verifyPrompt(ctx);
   }, 6000),
   command(['zoo', 'z', 'zooid'], async ({ message, args, user, t }) => {
@@ -238,7 +255,7 @@ const replacements = [
     return viewMenu(message, user, 'zoo-v2', t('တိရစ္ဆာန်ရုံ', 'Zoo'), filter, options, async (view, showId) => {
       if (view === 'UNIQUE') {
         const instances = await UniqueInstance.find({ owner: account.userId }).sort({ _id: 1 }).lean();
-        return instances.map(entry => `${catalog.byId[entry.speciesId].emoji} ${entry._id}${entry.escrow ? ' 🔒' : ''}`);
+        return instances.map(entry => `${animalEmoji(message.client, entry.speciesId)} ${entry._id}${entry.escrow ? ' 🔒' : ''}`);
       }
       const rows = [];
       for (const rank of view === 'ALL' ? catalog.rankOrder : [view]) {
@@ -246,7 +263,7 @@ const replacements = [
         const owned = pool.filter(animal => zoo.owned[animal.id] > 0);
         for (let i = 0; i < owned.length; i += 5) {
           rows.push(`**${rank}**  ${owned.slice(i, i + 5).map(animal =>
-            `${animal.emoji} ×${zoo.owned[animal.id]}${showId ? ` \`${animal.id}\`` : ''}`).join('  ')}`);
+            `${animalEmoji(message.client, animal.id)} ×${zoo.owned[animal.id]}${showId ? ` \`${animal.id}\`` : ''}`).join('  ')}`);
         }
       }
       return rows;
@@ -273,7 +290,7 @@ const replacements = [
         const pool = view === 'LEGACY' ? catalog.legacy : view === 'UNIQUE' ? catalog.unique :
           catalog.byRank[view] ?? catalog.active;
         return pool.map(animal => zoo.discoveries[animal.id]
-          ? `${animal.emoji} ${title(animal, user)} · \`${animal.id}\``
+          ? `${animalEmoji(message.client, animal.id)} ${title(animal, user)} · \`${animal.id}\``
           : `❔ ${t('မတွေ့ရသေးပါ', 'Undiscovered')} · ${animal.rank}`);
       }, { claimAll: !target || target.id === user.userId ? async click => {
         let content;
@@ -309,12 +326,12 @@ const replacements = [
       legacyConfirmed: flags.includes('confirm') && flags.includes('legacy') });
     return tell(t(`ရောင်းချပြီး · +${format(result.coins)} coins`, `Sold · +${format(result.coins)} coins`));
   }),
-  command(['open','box','lc'], async ({ action, args, tell, t }) => {
+  command(['open','box','lc'], async ({ action, args, message, tell, t }) => {
     const [first, second] = args;
     const quantity = ['000','0','lc','lucky','crate','crates','box'].includes(first?.toLowerCase()) ? second : first;
     const result = await hunting.openCrates(action, quantity ?? 1);
     return tell([`${t('သေတ္တာ ဖွင့်ပြီး', 'Opened crates')} ×${result.quantity} · +${format(result.coins)} coins · +${result.exp} EXP`,
-      result.animals.map(id => catalog.byId[id].emoji).join(' '), result.items.join(' '),
+      result.animals.map(id => animalEmoji(message.client, id)).join(' '), result.items.join(' '),
       result.discoveries.length ? `${t('မျိုးစိတ်အသစ်', 'New discoveries')} · ${result.discoveries.join(', ')}` : '',
       result.levelUpText].filter(Boolean).join('\n'));
   }),
@@ -362,7 +379,7 @@ async function showBattle(ctx, result) {
   const winner = outcome.winner === null ? t('သရေ', 'Draw') : t(`အသင်း ${outcome.winner + 1} အနိုင်`, `Team ${outcome.winner + 1} wins`);
   const status = `${winner} · ${outcome.rounds} ${t('အလှည့်', 'rounds')}`;
   const summary = outcome.teams.map(team => team.map(unit =>
-    `${catalog.byId[unit.id]?.emoji ?? '🐲'} ${unit.hp}/${unit.maxHp}`).join(' · ')).join('\n');
+    `${animalEmoji(message.client, unit.id)} ${unit.hp}/${unit.maxHp}`).join(' · ')).join('\n');
   const reward = result.coins || result.battleExp || result.profileExp || Number.isInteger(result.crates) && result.crates
     ? `\n+${result.coins ?? 0} coins · +${result.battleExp ?? 0} Battle EXP · +${result.profileExp ?? 0} Profile EXP${result.crates ? ` · +${result.crates} crate` : ''}` : '';
   const content = `${result.label ? result.label + '\n' : ''}${status}\n${summary}${reward}${result.levelUpText ?? ''}`;
@@ -392,7 +409,7 @@ replacements.push(command(['battle','b'], async ctx => {
   if (mode === 'skills') {
     const animal = Object.hasOwn(catalog.byId, id) && catalog.byId[id];
     requireZoo(animal && stateOf(user).discoveries[id], 'invalid-species');
-    return tell(`${animal.emoji} ${title(animal, user)} · ${skills(animal, user)}`);
+    return tell(`${animalEmoji(message.client, animal.id)} ${title(animal, user)} · ${skills(animal, user)}`);
   }
   if (mode === 'stats') {
     const team = stateOf(user).team;
@@ -520,7 +537,7 @@ const commands = [
   command(['achievements'], ({ user, message, t }) => paginate(message, user, t('အောင်မြင်မှုများ', 'Collection achievements'),
     rules.collection(stateOf(user)).rewards.filter(reward => reward.title).map(reward =>
       `${reward.earned ? '✓' : '🔒'} ${reward.title} · ${format(reward.coins)}`))),
-  command(['animal'], async ({ args, user, t, tell }) => {
+  command(['animal'], async ({ args, user, message, t, tell }) => {
     const animal = Object.hasOwn(catalog.byId, args[0]) && catalog.byId[args[0]];
     requireZoo(animal, 'invalid-species');
     const zoo = stateOf(user);
@@ -555,7 +572,7 @@ const commands = [
       );
     }
     return tell([
-      `${animal.emoji} **${title(animal, user)}** · \`${animal.id}\` · ${animal.rank}`,
+      `${animalEmoji(message.client, animal.id)} **${title(animal, user)}** · \`${animal.id}\` · ${animal.rank}`,
       `HP ${animal.hp}→${effective.hp} · ATK ${animal.atk}→${effective.atk} · DEF ${animal.def}→${effective.def} · SPD ${animal.spd} · CRIT/ACC/EVA ${effective.crit}/${effective.acc}/${effective.eva}`,
       `${skills(animal, user)}${rate}`,
       `${t('တွေ့ရှိမှု', 'Discovery')} · ${discovery.source} · ${discovery.at?.toISOString().slice(0, 10) ?? t('အချိန်မသိရ', 'Date unknown')}`,
@@ -681,7 +698,7 @@ const commands = [
     }
     if (step === 'mine') {
       const rows = await UniqueInstance.find({ owner: user.userId }).sort({ _id: 1 }).lean();
-      return paginate(message, user, t('ကိုယ်ပိုင် Unique', 'Owned Unique animals'), rows.map(row => `${row._id}${row.serial === 1 ? ' · Genesis' : ''}${row.escrow ? ' 🔒' : ''}`));
+      return paginate(message, user, t('ကိုယ်ပိုင် Unique', 'Owned Unique animals'), rows.map(row => `${animalEmoji(message.client, row.speciesId)} ${row._id}${row.serial === 1 ? ' · Genesis' : ''}${row.escrow ? ' 🔒' : ''}`));
     }
     if (step === 'history') {
       const rows = await UniqueHistory.find({ instanceId: value }).sort({ at: -1 }).limit(100).lean();
@@ -691,7 +708,7 @@ const commands = [
     const season = await UniqueSeason.findById(config.unique.season).lean();
     if (step === 'season') return tell(season ? `Season 1 · ${season.startsAt.toISOString()} – ${season.endsAt.toISOString()}` : 'Season 1 · Awaiting explicit start');
     return paginate(message, user, t('Unique ရောင်းလိုအား', 'Unique supply'), catalog.unique.map(animal =>
-      `${animal.emoji} ${animal.name} · ${Object.values(season?.counts?.[animal.id] ?? {}).reduce((a, b) => a + b, 0)}/${animal.supply}`));
+      `${animalEmoji(message.client, animal.id)} ${animal.name} · ${Object.values(season?.counts?.[animal.id] ?? {}).reduce((a, b) => a + b, 0)}/${animal.supply}`));
   }),
 ];
 
@@ -706,4 +723,4 @@ function install(registry) {
   }
 }
 
-module.exports = { install, commands, replacements };
+module.exports = { install, commands, replacements, zooPages };
