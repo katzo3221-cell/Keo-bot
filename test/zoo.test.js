@@ -201,6 +201,35 @@ test('seeded combat covers revive, ticks, energy and the final render', async ()
   assert.deepEqual(png.subarray(0, 8), Buffer.from([137,80,78,71,13,10,26,10]));
 });
 
+test('final Canvas uses one surface and one encode at a time during a burst', async t => {
+  const canvas = require('@napi-rs/canvas');
+  const create = canvas.createCanvas;
+  let surfaces = 0;
+  let encoding = 0;
+  let maximum = 0;
+  t.mock.method(canvas, 'createCanvas', (...args) => {
+    surfaces++;
+    const native = create(...args);
+    return {
+      getContext: (...options) => native.getContext(...options),
+      async encode(...options) {
+        maximum = Math.max(maximum, ++encoding);
+        try { return await native.encode(...options); } finally { encoding--; }
+      },
+    };
+  });
+  const left = { ids: ['genesisphoenix', 'ant', 'snail'] };
+  const right = { ids: ['infinitedragon', 'hyena', 'tiger'] };
+  const images = await Promise.all(Array.from({ length: 24 }, (_, i) =>
+    render(simulate(left, right, { seed: `burst:${i}` }))));
+  const pngs = images.filter(Boolean);
+  assert.ok(pngs.length > 0 && pngs.length <= 7);
+  assert.ok(images.slice(7).every(result => result === null));
+  assert.equal(surfaces, 1);
+  assert.equal(maximum, 1);
+  for (const png of pngs) assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [720, 480]);
+});
+
 test('ranked configuration and rating arithmetic preserve the approved checkpoints', () => {
   assert.deepEqual(searchLimits(15000), [30000,150,0.05]);
   assert.equal(searchLimits(90000), null);
@@ -266,7 +295,7 @@ test('Myanmar event periods and ranked constraints use the final rules', () => {
   assert.ok(protectsRanks(team, team));
   assert.equal(protectsRanks(team, weak), false);
   const roster = Array.from({ length: 17 }, (_, i) => ({ id: i, team: i === 0 ? weak : team }));
-  let result = selectBracket(roster, null, 2);
+  let result = selectBracket(roster, { sizeIndex: 1, path: [1], cursors: [2, 2] }, 2);
   while (result.search) result = selectBracket(roster, result.search, 2);
   assert.deepEqual(result.selected.map(entry => entry.id), roster.slice(1).map(entry => entry.id));
   assert.deepEqual(resolveGame([team, team], 'tournament-test', '1'), resolveGame([team, team], 'tournament-test', '1'));

@@ -26,7 +26,6 @@ const {
   simulateBattle,
   pickArenaAndEnemy,
 } = require('../../utils/battleEngine');
-const { renderBattleCard } = require('../../utils/battleCanvas');
 const { CRATE_CODE, CRATE_EMOJI } = require('../../data/shopItems');
 const { L, isEn } = require('../../utils/i18n');
 const { lockPlayers } = require('../../utils/playerLocks');
@@ -82,6 +81,7 @@ function buildCardEmbed({
 
 async function showFinalCard(msg, details, frame, name) {
   try {
+    const { renderBattleCard } = require('../../utils/battleCanvas');
     const buf = await renderBattleCard(frame.teamA, frame.teamB);
     if (!buf) return; // Render busy: text result remains.
     await msg.edit({embeds:[buildCardEmbed({...details,imageFileName:name})], files:[new AttachmentBuilder(buf,{name})], attachments:[]});

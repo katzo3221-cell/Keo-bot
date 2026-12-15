@@ -56,26 +56,68 @@ async function tournamentJoin(action, eventId) {
   });
 }
 
-function selectBracket(entries, previous, budget = 2500) {
+function* bracketSearch(total, previous, budget) {
   const sizes = [...config.battle.tournament.sizes].reverse();
-  const { sizeIndex = 0, path = [], cursors = [0] } = previous ?? {};
+  // Earlier builds stored array offsets. Restart that search against the same
+  // locked registrations rather than pairing offsets as snapshots.
+  const checkpoint = previous?.path?.some(entry => typeof entry === 'number') ? null : previous;
+  const { sizeIndex = 0, path = [], cursors = [0] } = checkpoint ?? {};
   let index = sizeIndex;
   let visits = 0;
   while (index < sizes.length && visits < budget) {
     const size = sizes[index];
-    if (path.length === size) return { selected: path.map(candidate => entries[candidate]) };
+    if (path.length === size) return { selected: path };
     const position = path.length;
     const next = cursors[position]++;
     visits++;
-    if (entries.length - next < size - position) {
+    if (total - next < size - position) {
       if (path.length) { path.pop(); cursors.pop(); }
       else { index++; cursors[0] = 0; }
-    } else if (path.every(prior => protectsRanks(entries[prior].team, entries[next].team))) {
-      path.push(next);
+      continue;
+    }
+    const entry = yield next;
+    if (!entry) {
+      cursors[position]--;
+      return { search: { sizeIndex: index, path, cursors } };
+    }
+    if (path.every(prior => protectsRanks(prior.team, entry.team))) {
+      path.push(entry);
       cursors.push(next + 1);
     }
   }
   return index === sizes.length ? { selected: [] } : { search: { sizeIndex: index, path, cursors } };
+}
+
+function selectBracket(entries, previous, budget = 2500) {
+  const search = bracketSearch(entries.length, previous, budget);
+  let result = search.next();
+  while (!result.done) result = search.next(entries[result.value]);
+  return result.value;
+}
+
+async function selectRegisteredBracket(event, session) {
+  const filter = { event: event.id, eligibleAtClose: true };
+  const total = await TournamentEntry.countDocuments(filter).session(session);
+  const search = bracketSearch(total, event.search, 2500);
+  // Keep at most three pages in memory and yield if traversal would need more
+  // I/O. The snapshot and next cursor persist in the tournament document.
+  const pages = new Map();
+  let reads = 0;
+  let result = search.next();
+  while (!result.done) {
+    const index = result.value;
+    const page = Math.floor(index / 64);
+    if (!pages.has(page)) {
+      if (reads === 12) return search.next().value;
+      if (pages.size === 3) pages.delete(pages.keys().next().value);
+      const entries = await TournamentEntry.find(filter).sort({ order: 1 }).skip(page * 64).limit(64)
+        .select('owner team -_id').session(session).lean();
+      pages.set(page, entries);
+      reads++;
+    }
+    result = search.next(pages.get(page)[index % 64]);
+  }
+  return result.value;
 }
 
 function pair(players) {
@@ -176,8 +218,7 @@ async function stepTournament(eventId, { at = new Date(), clock = Date.now } = {
         await event.save({ session });
         return { result: { status: event.status, champion: null } };
       }
-      const entries = await TournamentEntry.find({ event: eventId, eligibleAtClose: true }).sort({ order: 1 }).session(session).lean();
-      const result = selectBracket(entries, event.search);
+      const result = await selectRegisteredBracket(event, session);
       if (result.search) { event.search = result.search; event.markModified('search'); }
       else if (!result.selected.length) event.status = 'cancelled';
       else {

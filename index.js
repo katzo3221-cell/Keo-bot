@@ -474,6 +474,7 @@ async function start() {
     process.env.MONGO_URI,
     {
       serverSelectionTimeoutMS: 10000,
+      ...(zooV2Enabled() ? { maxPoolSize: 16, maxIdleTimeMS: 30000 } : {}),
     }
   );
 

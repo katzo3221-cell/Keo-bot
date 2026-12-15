@@ -411,9 +411,7 @@ replacements.push(command(['battle','b'], async ctx => {
 }));
 
 const statsCache = new Map();
-async function globalStats(animal) {
-  const cached = statsCache.get(animal.id);
-  if (cached?.until > Date.now()) return cached.value;
+async function queryGlobalStats(animal) {
   let totals;
   if (animal.kind === 'unique') {
     const [row] = await UniqueInstance.aggregate([
@@ -440,10 +438,24 @@ async function globalStats(animal) {
     ]);
     totals = row;
   }
-  const value = { supply: totals?.supply ?? 0, owners: totals?.owners ?? 0,
+  return { supply: totals?.supply ?? 0, owners: totals?.owners ?? 0,
     discovered: await User.countDocuments({ [`zooV2.discoveries.${animal.id}`]: { $exists: true } }) };
-  statsCache.set(animal.id, { until: Date.now() + 600000, value });
-  return value;
+}
+
+async function globalStats(animal) {
+  const cached = statsCache.get(animal.id);
+  if (cached?.pending) return cached.pending;
+  if (cached?.until > Date.now()) return cached.value;
+  const pending = queryGlobalStats(animal);
+  statsCache.set(animal.id, { pending });
+  try {
+    const value = await pending;
+    statsCache.set(animal.id, { until: Date.now() + 600000, value });
+    return value;
+  } catch (error) {
+    statsCache.delete(animal.id);
+    throw error;
+  }
 }
 
 function bundle(args) {

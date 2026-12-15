@@ -35,6 +35,7 @@ const registration = new Schema({
   _id: String, event: String, owner: String, order: Number, released: Boolean, eligibleAtClose: Boolean, entries: [String], team: Schema.Types.Mixed,
 }, { collection: 'zoo_tournament_registrations', versionKey: false });
 registration.index({ event: 1, order: 1 }, { unique: true });
+registration.index({ event: 1, eligibleAtClose: 1, order: 1 });
 
 module.exports = {
   BossEvent: mongoose.model('ZooBossEvent', bossSchema),

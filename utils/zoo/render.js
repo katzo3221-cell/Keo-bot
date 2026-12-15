@@ -6,28 +6,39 @@ const { byId } = require('../../data/zoo/catalog');
 
 const queue = [];
 const maxQueue = 6;
+const maxSprites = 48;
+const maxRenderMs = 1400;
 let busy = false;
 const sprites = new Map();
+let surface;
 
 function sprite(id, loadImage) {
-  if (!sprites.has(id)) {
-    const path = join(__dirname, '..', '..', 'assets', 'zoo', 'battle', `${id}.png`);
-    sprites.set(id, (async () => {
-      if ((await stat(path)).size > 1024 * 1024) return null;
-      const buffer = await readFile(path);
-      if (buffer.length < 24 || buffer.length > 1024 * 1024 ||
-          buffer.readBigUInt64BE(0) !== 0x89504e470d0a1a0an ||
-          buffer.toString('ascii', 12, 16) !== 'IHDR' ||
-          buffer.readUInt32BE(16) > 128 || buffer.readUInt32BE(20) > 128) return null;
-      return loadImage(buffer);
-    })().catch(() => null));
+  if (sprites.has(id)) {
+    const cached = sprites.get(id);
+    sprites.delete(id);
+    sprites.set(id, cached);
+    return cached;
   }
-  return sprites.get(id);
+  if (sprites.size >= maxSprites) sprites.delete(sprites.keys().next().value);
+  const path = join(__dirname, '..', '..', 'assets', 'zoo', 'battle', `${id}.png`);
+  const decoded = (async () => {
+    if ((await stat(path)).size > 1024 * 1024) return null;
+    const buffer = await readFile(path);
+    if (buffer.length < 24 || buffer.length > 1024 * 1024 ||
+        buffer.readBigUInt64BE(0) !== 0x89504e470d0a1a0an ||
+        buffer.toString('ascii', 12, 16) !== 'IHDR' ||
+        buffer.readUInt32BE(16) > 128 || buffer.readUInt32BE(20) > 128) return null;
+    return loadImage(buffer);
+  })().catch(() => null);
+  sprites.set(id, decoded);
+  return decoded;
 }
 
 async function draw(outcome) {
-  const { createCanvas, loadImage } = require('@napi-rs/canvas');
-  const canvas = createCanvas(720, 480);
+  const { createCanvas, loadImage, PngFilter } = require('@napi-rs/canvas');
+  // The single renderer never paints a second scene until encoding completes.
+  if (surface?.factory !== createCanvas) surface = { factory: createCanvas, canvas: createCanvas(720, 480) };
+  const { canvas } = surface;
   const ctx = canvas.getContext('2d');
   ctx.fillStyle = '#111930';
   ctx.fillRect(0, 0, 720, 480);
@@ -57,7 +68,7 @@ async function draw(outcome) {
       ctx.fillText(`${unit.hp} / ${unit.maxHp} HP`, x, y + 51);
     }
   }
-  return canvas.encode('png');
+  return canvas.encode('png', { compressionLevel: 1, filters: PngFilter.Sub });
 }
 
 async function drain() {
@@ -65,8 +76,13 @@ async function drain() {
   busy = true;
   try {
     while (queue.length) {
-      const { outcome, resolve } = queue.shift();
-      try { resolve(await draw(outcome)); } catch { resolve(null); }
+      const job = queue.shift();
+      if (performance.now() >= job.deadline) {
+        job.finish(null);
+        continue;
+      }
+      try { job.finish(await draw(job.outcome)); }
+      catch { surface = undefined; job.finish(null); }
     }
   } finally {
     busy = false;
@@ -76,7 +92,20 @@ async function drain() {
 function render(outcome) {
   if (queue.length >= maxQueue) return Promise.resolve(null);
   return new Promise(resolve => {
-    queue.push({ outcome, resolve });
+    const job = {
+      outcome,
+      deadline: performance.now() + maxRenderMs,
+      finish(png) {
+        clearTimeout(timeout);
+        resolve(performance.now() < job.deadline ? png : null);
+      },
+    };
+    const timeout = setTimeout(() => {
+      const position = queue.indexOf(job);
+      if (position >= 0) queue.splice(position, 1);
+      job.finish(null);
+    }, maxRenderMs).unref();
+    queue.push(job);
     void drain();
   });
 }

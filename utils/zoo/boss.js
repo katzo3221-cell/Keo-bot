@@ -156,7 +156,7 @@ async function settleWeekly(eventId, owner, { at = new Date(), clock = Date.now 
 async function processBoss(at = new Date(), clock = Date.now) {
   if (!featureEnabled('BOSS')) return;
   const window = periodWindow('weekly', at);
-  await createWeek(window, { at, clock });
+  if (!await BossEvent.exists({ _id: window._id })) await createWeek(window, { at, clock });
   const past = await BossEvent.find({ period: 'weekly', rulesApproved: true, settled: false, endsAt: { $lte: at } })
     .sort({ endsAt: 1 }).limit(3).lean();
   for (const event of past) {
