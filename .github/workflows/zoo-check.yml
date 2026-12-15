@@ -1,0 +1,109 @@
+name: Zoo V2 verification
+
+on:
+  push:
+    branches: [feature/zoo-v2]
+  pull_request:
+    branches: [main]
+    types: [opened, synchronize, reopened, labeled]
+  workflow_dispatch:
+    inputs:
+      database_regression:
+        description: Run the disposable MongoDB suite for a database regression
+        type: boolean
+        default: false
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zoo-check-${{ github.ref }}
+  cancel-in-progress: true
+
+jobs:
+  verify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    outputs:
+      database: ${{ steps.scope.outputs.database }}
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Check the latest main and the preserved Quiz files
+        run: bash scripts/staging/zoo-main-compat.sh --local-refs
+      - name: Check syntax and run focused regressions
+        run: |
+          git ls-files -z '*.js' '*.cjs' | xargs -0 -r -n 1 node --check
+          node --test --test-isolation=none test/authorization.test.js test/quiz.test.js test/zoo.test.js test/zoo.release.test.js
+      - name: Check for database-sensitive changes
+        id: scope
+        env:
+          EVENT: ${{ github.event_name }}
+          PRIOR_SHA: ${{ github.event.before }}
+          DATABASE_REQUESTED: ${{ inputs.database_regression || contains(github.event.pull_request.labels.*.name, 'zoo-db-regression') }}
+        run: |
+          set -euo pipefail
+          database=false
+          if [[ "$DATABASE_REQUESTED" == true ]]; then
+            database=true
+          elif [[ "$EVENT" == push ]]; then
+            if ! git cat-file -e "${PRIOR_SHA}^{commit}" 2>/dev/null; then
+              PRIOR_SHA="$(git merge-base HEAD origin/main)"
+            fi
+            paths="$(git diff --name-only "$PRIOR_SHA" HEAD)"
+            if grep -Eq '^(index\.js$|package(-lock)?\.json$|models/|utils/zoo/|utils/authorization\.js$|commands/zoo/|data/(animals\.js$|zoo/)|scripts/zoo-(cutover|migrate)\.js$|test/zoo\.(mongo|final\.mongo|process|rollback)\.test\.js$)' <<< "$paths"; then
+              database=true
+            fi
+          fi
+          printf 'database=%s\n' "$database" >> "$GITHUB_OUTPUT"
+
+  database-regression:
+    needs: verify
+    if: needs.verify.outputs.database == 'true'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Start an isolated MongoDB replica set
+        run: |
+          set -euo pipefail
+          fixture=keo-zoo-remediation-mongo
+          address='mongodb://127.0.0.1:27017/admin?directConnection=true'
+          docker run -d --name "$fixture" --ulimit nofile=16384:16384 -p 127.0.0.1:27017:27017 mongo:7.0 --replSet rs0 --bind_ip_all
+          for attempt in {1..30}; do
+            if docker exec "$fixture" mongosh --quiet "$address" --eval 'db.adminCommand({ping:1})' >/dev/null 2>&1; then
+              break
+            fi
+            sleep 1
+          done
+          docker exec "$fixture" mongosh --quiet "$address" --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"localhost:27017"}]})'
+          for attempt in {1..30}; do
+            if docker exec "$fixture" mongosh --quiet "$address" --eval 'if (!db.hello().isWritablePrimary) quit(1)' >/dev/null 2>&1; then
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+      - name: Run transaction, migration, rollback and Quiz regressions
+        env:
+          QUIZ_TEST_MONGO_URI: mongodb://127.0.0.1:27017/quiz_ci?replicaSet=rs0&directConnection=true
+          ZOO_TEST_MONGO_URI: mongodb://127.0.0.1:27017/zoo_v2_test?replicaSet=rs0&directConnection=true
+          ZOO_TEST_ROLLBACK_CONTAINER: keo-zoo-remediation-mongo
+        run: npm test -- --test-isolation=process
+      - name: Remove the disposable replica set
+        if: always()
+        run: docker rm -fv keo-zoo-remediation-mongo || true

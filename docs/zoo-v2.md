@@ -114,3 +114,7 @@ The Zoo V2 bot uses a 16-connection MongoDB pool with idle socket expiry. The re
 Run `node scripts/zoo-daily-boss-sweep.js` for 30,000 seeded encounters across five battle levels, including common tanks and supports, mixed mid and high ranks, and teams drawn across the catalog. The approval configuration is unchanged. A high completion rate is expected when three animals have up to 12 rounds to exhaust HP sized to six reference rounds. The sweep records losses and timeouts separately.
 
 The three-member `rsZooPerf` rehearsal requires a disposable container named `keo-zoo-failover-mongo` with loopback ports 27117–27119 and all three MongoDB members running. The archive driver `node scripts/zoo-restore-failover.js` restores a varied synthetic V1 fixture, dry-runs and applies migration, performs a forced primary stepdown during a transaction, verifies receipt replay, then verifies and activates a fresh restored database. It only uses the named local fixture. The single-member integration suite also runs the physical rollback and process-kill coverage with the existing isolated test environment variables.
+
+## Pre-release staging handoff
+
+See [Zoo V2 pre-release checklist](zoo-v2-release-prep.md) for CI, the species asset inventory, the isolated Discord test matrix, the hard-limit soak plan and synthetic cutover evidence requirements.

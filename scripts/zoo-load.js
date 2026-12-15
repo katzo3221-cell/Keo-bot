@@ -18,7 +18,7 @@ const cutover = require('../utils/zoo/cutover');
 const { teamRating } = require('../utils/zoo/ranked');
 
 const mode = process.argv[2] ?? 'budget';
-assert.ok(['budget', 'natural'].includes(mode));
+assert.ok(['budget', 'natural', 'strict'].includes(mode));
 const duration = Number(process.argv[3] ?? 120);
 const oldSpace = Number(process.argv[4] ?? 256);
 const semiSpace = Number(process.argv[5] ?? 0);
@@ -38,7 +38,9 @@ const resources = readFileSync('/sys/fs/cgroup/cpu.max', 'utf8').trim();
 const memoryMax = readFileSync('/sys/fs/cgroup/memory.max', 'utf8').trim();
 const kernelLimits = Number(resources.split(' ')[0]) / Number(resources.split(' ')[1]) === 0.15 &&
   Number(memoryMax) === 512 * mib;
-const fixtureRoster = 768;
+const waves = Math.ceil(duration * 1000 / 1500);
+const fixtureRoster = Math.max(768, waves * 7 + 16);
+const marketUnits = Math.max(1000, waves + 24);
 
 async function seed() {
   await mongoose.connect(uri, { serverSelectionTimeoutMS: 5000 });
@@ -48,19 +50,22 @@ async function seed() {
   await initZoo();
   const db = mongoose.connection.db;
   const discovered = Object.fromEntries(active.slice(0, 65).map(animal => [animal.id, { source: 'fixture' }]));
-  const accounts = Array.from({ length: fixtureRoster + 24 }, (_, index) => ({
+  const account = index => ({
     _id: new mongoose.Types.ObjectId('69000000' + new mongoose.Types.ObjectId().toHexString().slice(8)),
     userId: owner(index), rulesAcceptedVersion: 1, username: 'Fixture', level: 15, battleLevel: 15,
     balance: 100000, lang: index % 2 ? 'mm' : 'en',
     zooV2: { ...newState(true), totalHunts: 100, discoveries: discovered, team: ids,
-      owned: { lion: 2, tiger: 2, elephant: 2, ant: index === fixtureRoster - 1 ? 1500 : 25, rabbit: 12 } },
+      owned: { lion: 2, tiger: 2, elephant: 2, ant: index === fixtureRoster - 1 ? marketUnits + 20 : 25, rabbit: 12 } },
     collectedCount: 65,
-  }));
-  await User.collection.insertMany(accounts);
+  });
+  for (let offset = 0; offset < fixtureRoster + 24; offset += 192) {
+    const batch = Array.from({ length: Math.min(192, fixtureRoster + 24 - offset) }, (_, index) => account(offset + index));
+    await User.collection.insertMany(batch);
+  }
   await cutover.prepare(db);
   const marker = await cutover.activate(db, await cutover.checkpoint(db));
   await require('../utils/zoo/trading').makeListing({ actor: owner(fixtureRoster - 1), id: 'load-market-stock' },
-    'market', { id: 'ant', quantity: 1000 }, 100);
+    'market', { id: 'ant', quantity: marketUnits }, 100);
   return marker.id;
 }
 
@@ -136,6 +141,12 @@ function stats(rows) {
 }
 
 async function main() {
+  if (mode === 'strict') {
+    assert.ok(kernelLimits, `Strict soak requires cpu.max equivalent to 0.15 vCPU and memory.max=536870912. Observed ${resources} and ${memoryMax}.`);
+    const { inventory } = require('./staging/zoo-assets');
+    const assets = await inventory(join(__dirname, '..', 'assets', 'zoo'));
+    assert.ok(assets.complete, `Strict soak requires the final asset pack. ${JSON.stringify(assets.summary)}`);
+  }
   let bot;
   let controls;
   let sampling;
@@ -230,7 +241,7 @@ async function main() {
       overall: stats(rows), commands: Object.fromEntries(types.map(([kind]) => [kind, stats(rows.filter(row => row.kind === kind))])),
       burst: burst.length ? stats(burst) : null,
       tournament: eventResult && { status: eventResult.status, rounds: eventResult.rounds.length, rewards: eventResult.rewards.length },
-      settled: { battles, offers, operationKinds }, fixtureRoster,
+      settled: { battles, offers, operationKinds }, fixtureRoster, syntheticAccounts: fixtureRoster + 24,
     };
     await delay(10000);
     const drained = await call('sample');

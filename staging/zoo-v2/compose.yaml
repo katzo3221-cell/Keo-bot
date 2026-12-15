@@ -1,0 +1,17 @@
+name: keo-zoo-stage
+services:
+  mongo:
+    image: mongo:7.0
+    command: ["--port", "27217", "--replSet", "rsZooStage", "--bind_ip_all", "--wiredTigerCacheSizeGB", "0.25"]
+    ports:
+      - "127.0.0.1:27217:27217"
+    ulimits:
+      nofile:
+        soft: 16384
+        hard: 16384
+    tmpfs:
+      - /data/db:rw,size=768m
+    logging:
+      options:
+        max-size: "10m"
+        max-file: "2"

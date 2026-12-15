@@ -1,0 +1,78 @@
+# Zoo V2 pre-release checklist
+
+Use the feature branch and generated synthetic fixtures for all work below. Keep production Zoo flags off and both production season starts unconfigured. GitHub CI, a staging Discord pass, or a database rehearsal does not authorize changing the live service.
+
+The completed evidence at `7ffe777` includes 81 passing regressions, a 226-second mixed soak, and a physical restore of 960 synthetic accounts with a primary stepdown during a write. Rerun a benchmark or database suite only for a relevant change or a reproduced regression. The existing [operations runbook](zoo-v2.md) explains the transaction fence and atomic handoff.
+
+## CI and main compatibility
+
+- `.github/workflows/zoo-check.yml` verifies the latest `main`, checks syntax, and runs focused Zoo, authorization, Quiz and release-prep tests. The compatibility check uses a Git merge preview without merging. Its tree must match the feature commit and the Quiz files must match `main`.
+- A push changing a database-sensitive path runs the full suite against an isolated MongoDB 7 replica set, including physical archive rollback. The `zoo-db-regression` label opts a PR into that suite. Manual dispatch with `database_regression=true` is also available once the workflow is on the default branch. There are no production secrets, deployments or benchmarks in CI.
+- Review the latest main ref and required checks again on the final candidate. The approved Quiz bank contains 806 questions, including exactly 50 Math questions.
+
+## Asset checklist
+
+The catalog needs **170 battle PNGs**, **140 static emoji PNGs**, **30 animated emoji GIFs**, and **170 Discord mappings**. Export static battle companions for the 30 animated species. The same artwork can satisfy both static outputs if it meets both sets of constraints. Generic boss art is optional and separate.
+
+1. Obtain approved art and usage rights keyed by all 170 catalogue IDs. Review transparent background, full body, 3/4 view, consistent pixel style, silhouette and animation.
+2. Export 128×128-or-smaller files. Battle files go in `assets/zoo/battle/<id>.png` with the existing 1 MiB cap. Discord files go in `assets/zoo/emoji/<id>.png` or `<id>.gif` with a 256 KiB validation budget. Confirm actual Discord upload limits and inspect transparent edges, animation loop and mobile legibility.
+3. After approval, upload to the dedicated test application and record one distinct string ID, emoji name and animation flag per species in `assets/zoo/discord-emoji.json`. Keep staging IDs and production IDs in separate manifests. Check that the test bot can render the emoji from its staged guild.
+4. Run `node scripts/staging/zoo-assets.js` for the per-species inventory. Pass a pack directory as an optional argument. Add `--require-complete` before accepting a pack. The validator checks structure, size, dimensions, animation and mapping syntax. Verify visual quality, rights and application ownership separately.
+5. Wire the approved manifest into Discord display formatting. The runtime already reads local battle PNGs. Discord text currently reads the fallback and has no custom-manifest reader. Keep Unicode for missing or inaccessible emoji and text fallback for rendering errors. Verify hunts, discovery, inventory, collection, profile, trading, battles, bosses and one final Championship PNG. GIFs stay out of Canvas.
+
+## Isolated Discord staging
+
+`staging/zoo-v2/compose.yaml` provisions a disposable MongoDB 7 member named `rsZooStage` on loopback port 27217. Stopping the container clears the RAM-backed database. The staging launcher restricts the database namespace and replica-set identity. `prepare` creates a provenance record and a **paused** cutover marker.
+
+```sh
+docker compose -f staging/zoo-v2/compose.yaml up -d mongo
+docker compose -f staging/zoo-v2/compose.yaml exec -T mongo mongosh --quiet \
+  'mongodb://127.0.0.1:27217/admin?directConnection=true' \
+  --eval 'rs.initiate({_id:"rsZooStage",members:[{_id:0,host:"localhost:27217"}]})'
+node scripts/staging/zoo-stage.js prepare
+```
+
+Initialize the replica set once per fresh container and wait for its primary. Populate a private copy of `staging.env.example` outside the repository via the staging secret store. Supply the dedicated bot token, its application user ID, production bot **ID**, staging guild ID and staging owner ID. The production token is unnecessary. Enable the Message Content intent for the test bot and limit channel permissions to the test channels. Allow Send Messages, Read Message History, Embed Links and Attach Files. A staging token must belong to the stated bot and that bot must be installed only in the stated private guild.
+
+When the test team and credentials are ready, run `node scripts/staging/zoo-stage.js activate-core` for the dedicated local fixture. Start the test bot with `node --env-file=/protected/location/zoo-stage.env scripts/staging/zoo-stage.js start-core`. The preflight verifies the bot identity and guild with Discord before launch. The child ignores workstation `.env` and rejects message and interaction events outside the private guild. The launcher enables only core Zoo in the disposable fixture. Use an independently approved stage-only environment for final-mode tests.
+
+### Live Discord acceptance
+
+Two distinct consenting human Discord IDs are needed for the authorization and trading cases. Use test accounts with ordinary roles as well as a staging owner account. Exercise mobile and desktop. Save sanitized timestamps, replies, operation IDs and staging ledger checks.
+
+| Scenario | Expected evidence |
+| --- | --- |
+| Shared panel and legacy button | One owner posts a panel. A chooses English and B chooses Myanmar from that same panel. A legacy owner-tagged button starts the clicker's private flow. Both accept with their own accounts. |
+| Restrictions and retries | Duplicate accept grants the 50,000-coin starter reward once. Existing accounts retain balances. Cross-user private controls, banned accounts and owner-only commands reject appropriately. Record defer/edit or timeout failures. |
+| Core Zoo and trade | Hunt, AMV, gear and travel, collection and locks, market partial fill and cancellation, direct trade and auction. Verify inventory, tax, escrow and one receipt per successful operation. |
+| Quiz and legacy paths | Play bilingual Math and non-Math rounds, wallet and daily rewards. Verify quiz answer handling, exhausted Math behavior and reward idempotency. |
+| Final stage only | With a synthetic schedule, cover ranked matching/timeout, bosses, tournament progression and rewards, crate caps, shards and Unique eligibility. Check one championship PNG. Test missing sprite/unavailable emoji and saturated-render fallback. |
+
+## Longer soak under actual Render limits
+
+Requires approval for a **separate** Render Free staging service with Auto-Deploy and previews off, a staging-only database identity, and the dedicated Discord bot. The current local launcher deliberately refuses remote MongoDB. Prepare a reviewed hosted start preflight pinned to the dedicated database host, fixture namespace and replica identity. Verify the stage bot and guild before login. Keep all production tokens, hosts and data outside the service. Do not expose the load driver or an administrative endpoint.
+
+1. Pin the commit, Node version, asset checksum and emoji manifest. Confirm 512 MiB RAM and 0.15 vCPU allocation. Record cgroup limits, memory events and CPU throttling where accessible, together with Render metrics. An independent hard-limited Linux harness can use `node scripts/zoo-load.js strict 1800 128 8` with its loopback test replica and final pack. It refuses approximate limits or missing assets. The hosted soak is a separate validation on actual Render.
+2. Run 10 minutes of normal traffic, 30 minutes at about 4–5 mixed commands per second, a 24-command burst, then 10 minutes of drain. Cover hunts, both bosses, PvE, marketplace and Quiz while the tournament worker is active. Measure cold and warm rendering. Inject load with the isolated harness and capture real Discord timing with human testers. Do not automate user accounts.
+3. Capture RSS and heap, OOM/restarts, CPU as a fraction of allocation, first and complete response p50/p95/p99 by command, Discord RTT, MongoDB RTT and pool wait, transaction retries, scheduler age, render queue depth, encode concurrency and fallback causes. Record the loaded artwork digest and figures after drain.
+4. Accept normal RSS <200 MiB, sustained RSS <300 MiB, peak <400 MiB, sustained CPU <40%, response p95 <2 s and single Canvas encode concurrency. Review committed operation/reward counts, remaining escrow, resource trends and timer/handle cleanup before sign-off.
+
+## Representative synthetic cutover rehearsal
+
+Use the existing `scripts/zoo-restore-failover.js` recipe as a base. It requires the isolated three-member loopback fixture `rsZooPerf` and generated users. Review its existing 960-account results first. Expand the candidate fixture with explicitly generated cases for the release rehearsal. A masked player export still contains production data and is outside this plan.
+
+| Coverage | Synthetic inputs and validation |
+| --- | --- |
+| Account and economy distribution | Include new, established and restricted accounts, both languages, skewed balances, partial defaults and safe-integer edge cases. Compare all wallet, crate, EXP and reward baselines. |
+| Inventory and historical migration | Mix V1 keys and known aliases, numeric strings, unknown keys, rare and Legacy stock, partial durability, historical discoveries and reserved team quantities. Assert by-species quantities, quarantine, and discoverability before and after. |
+| Post-cutover state | Create real staged hunts, a partially filled market listing, auction deposit and animal hold, accepted trade, claimed rewards, quiz progress, boss contribution and a held Unique serial. Reconcile receipts, ownership and spendable plus held quantities across restore. |
+| Failure and recovery | Quiesce all writers, test stale and tampered snapshot rejection, force a primary stepdown during a transaction and replay the operation ID. Restore the latest paused archive to a distinct database on the same staging replica set, then verify and hand off once. |
+
+Retain the fixture seed, provenance and size; dry-run and quarantine tallies; no-op reapply proof; checkpoint and archive digests; collection/index match; balance, serial and escrow witnesses; election/recovery and migration timing; and operator sign-off. Review missing mappings before enabling any staged writer. Use protected staging storage and exclude production dumps, credentials and player IDs from the evidence.
+
+## Outstanding inputs
+
+- Final artwork, usage rights, test-app emoji IDs, runtime manifest wiring, and live visual acceptance.
+- Dedicated Discord token in the secret store, test and production bot IDs, private guild/channel IDs, staging owner, two distinct human test accounts, and test participation agreement.
+- Approval for separate Render staging, its isolated database and least-privilege credential, the hosted start preflight, and live telemetry including external latency and long-soak memory with the final sprites.
+- Rehearsal operator and timing, acceptance of the generated cohort distribution, and protected staging backup retention. Explicit approval for production Ranked and Unique dates, rollout gates, deployment and merge remains required.
