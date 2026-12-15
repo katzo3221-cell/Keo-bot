@@ -105,9 +105,18 @@ async function awardEvent(id,payouts,now=Date.now()){
       if(!Number.isSafeInteger(amount)||amount<0)throw Error('Invalid event reward');
       if(!amount)continue;
       const p=await c('profiles').findOne({_id:uid},{session:s});
-      if(p?.eventRewardDay===today)continue;
+      // Retain every paid date, including the legacy single-date marker.
+      // A delayed older settlement must not erase a newer claim.
+      if(p?.eventRewardDay===today||p?.eventRewardDays?.includes(today))continue;
+      const claimed=[today];
+      if(typeof p?.eventRewardDay==='string'&&/^\d{4}-\d{2}-\d{2}$/.test(p.eventRewardDay))
+        claimed.push(p.eventRewardDay);
       await credit(uid,amount,s);
-      await c('profiles').updateOne({_id:uid},{$set:{eventRewardDay:today},$inc:{earned:amount}},{upsert:true,session:s});
+      await c('profiles').updateOne({_id:uid},{
+        $addToSet:{eventRewardDays:{$each:claimed}},
+        $max:{eventRewardDay:today},
+        $inc:{earned:amount}
+      },{upsert:true,session:s});
       paid.push([uid,amount]);
     }
     return paid;

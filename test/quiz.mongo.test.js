@@ -70,5 +70,40 @@ test('real replica-set quiz persistence and transactional settlements',{skip:!al
     assert.equal(await balance(a),236000);
     assert.deepEqual(await store.awardEvent('event-retry',[[a,100]],later),[[a,100]]);
     assert.equal(await balance(a),236100);
+    // Reproduce out-of-order settlements across Myanmar midnight.
+    const c='quiz-ci-midnight',d='quiz-ci-legacy-marker';
+    await User.create([
+      {userId:c,balance:100000,rulesAcceptedVersion:RULES_VERSION},
+      {userId:d,balance:100000,rulesAcceptedVersion:RULES_VERSION}
+    ]);
+    const before=Date.parse('2026-12-20T17:29:59Z'),after=before+1000;
+    assert.deepEqual(await store.awardEvent('midnight-new-first',[[c,100]],after),[[c,100]]);
+    assert.deepEqual(await store.awardEvent('midnight-old-late',[[c,100]],before),[[c,100]]);
+    assert.deepEqual(await store.awardEvent('midnight-new-repeat',[[c,100]],after),[]);
+    assert.deepEqual(await store.awardEvent('midnight-old-repeat',[[c,100]],before),[]);
+    assert.equal(await balance(c),100200);
+    const cp=await store.profile(c);
+    assert.equal(cp.eventRewardDay,'2026-12-21');
+    assert.deepEqual([...cp.eventRewardDays].sort(),['2026-12-20','2026-12-21']);
+    // A previously paid date from the deployed schema must survive an older award.
+    await mongoose.connection.db.collection('quiz_profiles').insertOne({
+      _id:d,eventRewardDay:'2026-12-21',earned:100
+    });
+    assert.deepEqual(await store.awardEvent('legacy-current-repeat',[[d,100]],after),[]);
+    assert.deepEqual(await store.awardEvent('legacy-older-late',[[d,100]],before),[[d,100]]);
+    assert.deepEqual(await store.awardEvent('legacy-current-repeat-2',[[d,100]],after),[]);
+    assert.equal(await balance(d),100100);
+    assert.deepEqual([...(await store.profile(d)).eventRewardDays].sort(),['2026-12-20','2026-12-21']);
+    // Concurrent distinct events on adjacent days, followed by repeated attempts.
+    const laterDay=after+86400000,latestDay=laterDay+86400000;
+    const settled=await Promise.all([
+      store.awardEvent('cross-concurrent-new',[[c,100]],latestDay),
+      store.awardEvent('cross-concurrent-old',[[c,100]],laterDay)
+    ]);
+    assert.equal(settled.flat().length,2);
+    assert.deepEqual(await store.awardEvent('cross-repeat-new',[[c,100]],latestDay),[]);
+    assert.deepEqual(await store.awardEvent('cross-repeat-old',[[c,100]],laterDay),[]);
+    assert.equal(await balance(c),100400);
+    assert.equal((await store.profile(c)).eventRewardDay,'2026-12-23');
   }finally{await mongoose.disconnect();}
 });
