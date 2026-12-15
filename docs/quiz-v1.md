@@ -20,3 +20,5 @@ Before merging: test against a disposable replica-set MongoDB database and separ
 
 ## Second review hardening
 Quiz indexes initialize lazily on the first quiz data command; failure disables that request rather than preventing the existing bot from logging in. Concurrent initialization shares one promise and can retry. Varied arithmetic distractors remove the always-smallest-answer pattern. Exhausting unseen questions in a tournament pays the last cleared stage instead of treating exhaustion as a wrong answer. Uninvited users receive a private rejection. Live integration remains a release gate.
+
+Server quiz results are posted directly to the channel after settlement, without replying to the original command. Quiz reply delivery falls back to a channel message only for unknown-message/reference errors. No reward retry is added.

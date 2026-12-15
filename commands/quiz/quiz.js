@@ -15,7 +15,17 @@ const fmt=n=>Number(n).toLocaleString('en-US');
 const button=(id,label,style=1)=>({type:2,custom_id:id,label,style});
 const row=(...components)=>({type:1,components});
 const payload=(title,description,components=[],color=0x5865f2,footer)=>({embeds:[{title,description,color,...(footer?{footer:{text:footer}}:{})}],components,allowedMentions:{parse:[]}});
-const tell=(message,title,desc,color)=>message.reply(payload(title,desc,[],color));
+// Long-running quizzes may outlive a deleted or inaccessible command message.
+async function safeReply(message,data){
+  try{return await message.reply(data);}
+  catch(error){
+    const missingReference=Number(error?.code)===50035&&
+      (error.rawError?.errors?.message_reference||String(error.message).includes('MESSAGE_REFERENCE_UNKNOWN_MESSAGE'));
+    if(Number(error?.code)!==10008&&!missingReference)throw error;
+    return message.channel.send(data);
+  }
+}
+const tell=(message,title,desc,color)=>safeReply(message,payload(title,desc,[],color));
 const clean=s=>String(s).replace(/[\u0000-\u001f\u007f]/g,' ').replace(/([*_~|\\\x60])/g,'\\$1');
 function collect(msg,ids,allowed,ms){
   const results=new Map();
@@ -119,7 +129,7 @@ async function pvp(message,user,id,opponent,raw,tokens){
   const bet=v.bet;
   const eligible=async()=>{const a=await store.eligible(uid),b=await store.eligible(oid);return [a,b].every(u=>bet<=getMaxBet(u)&&u.balance>=bet&&u.balance<=Number.MAX_SAFE_INTEGER-bet);};
   if(!await eligible())return tell(message,'⚔️ Quiz Battle','Both players must meet their own wager limit and balance requirements.');
-  const invite=await message.reply(payload('⚔️ Quiz Battle',clean(message.author.username)+' vs '+clean(opponent.username)+'\nBet: **'+fmt(bet)+' coins each**\n5 questions • Draw: no transfer • Accept within 30s',[row(button('accept','Accept',3),button('decline','Decline',4))]));
+  const invite=await safeReply(message,payload('⚔️ Quiz Battle',clean(message.author.username)+' vs '+clean(opponent.username)+'\nBet: **'+fmt(bet)+' coins each**\n5 questions • Draw: no transfer • Accept within 30s',[row(button('accept','Accept',3),button('decline','Decline',4))]));
   const choice=(await collect(invite,[oid],['accept','decline'],30000)).get(oid);
   await invite.edit(payload('⚔️ Quiz Battle',choice==='accept'?'Challenge accepted.':'Challenge declined or expired.')).catch(()=>{});
   if(choice!=='accept')return;
@@ -150,7 +160,7 @@ async function event(message,user,id,tokens){
 }
 async function runEvent(message,user,id,tokens){
   const players=new Set([user.userId]), pending=new Set();
-  const lobby=await message.reply(payload('🎉 Server Quiz','Join within 30s • up to 10 players • 10 questions • Free entry • One active event per server',[row(button('join','Join',3))]));
+  const lobby=await safeReply(message,payload('🎉 Server Quiz','Join within 30s • up to 10 players • 10 questions • Free entry • One active event per server',[row(button('join','Join',3))]));
   await new Promise(resolve=>{
     const collector=lobby.createMessageComponentCollector({time:30000,filter:i=>i.customId==='join'&&!i.user.bot});
     let ended=false;
@@ -196,7 +206,7 @@ async function runEvent(message,user,id,tokens){
     i=j;
   }
   const ok=await store.award(id+':final',payouts);
-  return tell(message,'🏆 Server Quiz Results',ranked.map(([uid,score],i)=>(i+1)+'. <@'+uid+'> — '+score+'/10'+(ok?' • '+fmt(payouts.find(x=>x[0]===uid)?.[1]||0)+' coins':'')).join('\n'),0x23a559);
+  return message.channel.send(payload('🏆 Server Quiz Results',ranked.map(([uid,score],i)=>(i+1)+'. <@'+uid+'> — '+score+'/10'+(ok?' • '+fmt(payouts.find(x=>x[0]===uid)?.[1]||0)+' coins':'')).join('\n'),[],0x23a559));
 }
 const HELP='Kquiz [category] [difficulty] • 30s\nKquiz tournament • 10 stages\nKquiz @user <bet> • 5 questions\nKquiz daily • 5 questions\nKquiz event • manager only\nKquiz categories • Kquiz stats • Kquiz top';
 module.exports=[{names:['quiz'],cooldown:3000,async execute(message,args,user){
