@@ -1,7 +1,7 @@
 'use strict';
 
 const assert = require('node:assert/strict');
-const { mkdir, mkdtemp, rm, writeFile } = require('node:fs/promises');
+const { mkdir, mkdtemp, readdir, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { test } = require('node:test');
@@ -93,4 +93,22 @@ test('an independently supplied app manifest and valid battle PNG are recognized
   assert.equal(report.summary.battlePng.ready, 1);
   assert.equal(report.summary.discordMappings.ready, 1);
   assert.equal(report.complete, false);
+});
+
+test('the shipped artwork covers exactly the catalog with 128×128 files', async () => {
+  const root = join(__dirname, '../assets/zoo');
+  const manifest = join(__dirname, '../staging/zoo-v2/discord-emoji.staging.json');
+  const { summary, records, errors } = await inventory(root, manifest);
+  assert.equal(summary.species, 170);
+  assert.deepEqual(errors, []);
+  assert.deepEqual(summary.battlePng, { ready: 170, missing: 0, invalid: 0 });
+  assert.deepEqual(summary.staticEmoji, { ready: 140, missing: 0, invalid: 0 });
+  assert.deepEqual(summary.animatedEmoji, { ready: 30, missing: 0, invalid: 0 });
+  for (const { battle, emoji } of records) {
+    assert.deepEqual([battle.width, battle.height, emoji.width, emoji.height], [128, 128, 128, 128]);
+  }
+  for (const [folder, key] of [['battle', 'battleFile'], ['emoji', 'emojiFile']]) {
+    const files = await readdir(join(root, folder));
+    assert.deepEqual(files.sort(), records.map(record => record[key].split('/')[1]).sort());
+  }
 });

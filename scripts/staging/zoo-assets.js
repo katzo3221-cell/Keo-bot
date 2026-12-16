@@ -44,21 +44,27 @@ function gifDimensions(data) {
   return null;
 }
 
+async function inspectAsset(data, type, limit) {
+  if (data.length > limit) return { status: 'invalid', reason: 'byte limit' };
+  let dimensions;
+  if (type === 'gif') dimensions = gifDimensions(data);
+  else if (data.length >= 24 && data.readBigUInt64BE() === 0x89504e470d0a1a0an && data.toString('ascii', 12, 16) === 'IHDR') {
+    dimensions = { width: data.readUInt32BE(16), height: data.readUInt32BE(20) };
+  }
+  if (!dimensions || !dimensions.width || !dimensions.height || dimensions.width > limits.width ||
+      dimensions.height > limits.height) return { status: 'invalid', reason: 'format, dimensions, or animation' };
+  if (type === 'png') {
+    try { await require('@napi-rs/canvas').loadImage(data); }
+    catch { return { status: 'invalid', reason: 'read or decode failure' }; }
+  }
+  return { status: 'ready', bytes: data.length, ...dimensions };
+}
+
 async function readAsset(file, type, limit) {
   try {
     const info = await lstat(file);
     if (!info.isFile() || info.size > limit) return { status: 'invalid', reason: 'file type or byte limit' };
-    const data = await readFile(file);
-    if (data.length > limit) return { status: 'invalid', reason: 'byte limit' };
-    let dimensions;
-    if (type === 'gif') dimensions = gifDimensions(data);
-    else if (data.length >= 24 && data.readBigUInt64BE() === 0x89504e470d0a1a0an && data.toString('ascii', 12, 16) === 'IHDR') {
-      dimensions = { width: data.readUInt32BE(16), height: data.readUInt32BE(20) };
-    }
-    if (!dimensions || !dimensions.width || !dimensions.height || dimensions.width > limits.width ||
-        dimensions.height > limits.height) return { status: 'invalid', reason: 'format, dimensions, or animation' };
-    if (type === 'png') await require('@napi-rs/canvas').loadImage(data);
-    return { status: 'ready', bytes: data.length, ...dimensions };
+    return await inspectAsset(await readFile(file), type, limit);
   } catch (error) {
     if (error.code === 'ENOENT') return { status: 'missing' };
     return { status: 'invalid', reason: 'read or decode failure' };
@@ -108,4 +114,4 @@ if (require.main === module) main().catch(error => {
   console.error('Asset inventory failed', error.code ?? error.name);
   process.exitCode = 1;
 });
-module.exports = { inventory, gifDimensions };
+module.exports = { inventory, gifDimensions, inspectAsset, limits };

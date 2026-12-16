@@ -16,9 +16,22 @@ The catalog needs **170 battle PNGs**, **140 static emoji PNGs**, **30 animated 
 
 1. Obtain approved art and usage rights keyed by all 170 catalogue IDs. Review transparent background, full body, 3/4 view, consistent pixel style, silhouette and animation.
 2. Export 128×128-or-smaller files. Battle files go in `assets/zoo/battle/<id>.png` with the existing 1 MiB cap. Discord files go in `assets/zoo/emoji/<id>.png` or `<id>.gif` with a 256 KiB validation budget. Confirm actual Discord upload limits and inspect transparent edges, animation loop and mobile legibility.
-3. Use `staging/zoo-v2/discord-emoji.staging.json` as the test-app manifest. Its 170 slots are intentionally null. After approval, upload to the dedicated application and replace each slot with an object containing the uploaded string `id`, `name`, and boolean `animated`. The manifest's `applicationId` must match the owning bot app. Keep stage and production manifests separate.
+3. The checked-in `staging/zoo-v2/discord-emoji.staging.json` records 170 pending test-app mappings as null. Generate a separate manifest through the staging uploader during an approved test window.
 4. Run `node scripts/staging/zoo-assets.js assets/zoo staging/zoo-v2/discord-emoji.staging.json` for the per-species inventory, and add `--require-complete` before accepting a pack. The validator checks structure, size, dimensions, animation and mapping syntax. Verify visual quality and rights separately.
 5. Set `ZOO_DISCORD_EMOJI_MANIFEST` for the isolated bot and restart that bot during its approved test window after changing the file. When Zoo is enabled, the runtime verifies the configured entries against the owning application's emoji list. Empty entries, a mismatched application, deleted or unavailable emoji, and lookup failures use Unicode. Verification expires after five minutes and refresh is coalesced. Canvas still uses local PNGs and Unicode, and image failures keep the text result. Verify mobile and desktop displays at the live test window.
+
+### Test application emoji uploader
+
+Inspect the local upload plan with `node scripts/staging/zoo-upload-emojis.js --dry-run`. The dry run reports each species, image format, SHA‑256 and planned emoji name without credentials or network calls.
+
+During an approved test window, use a private staging environment file that supplies `ZOO_STAGE_BOT_TOKEN` and the pinned `ZOO_STAGE_BOT_ID` from `staging.env.example`. Run from one host with one uploader invocation per application. Write the generated manifest outside the checkout.
+
+```sh
+node --env-file=/protected/location/zoo-stage.env scripts/staging/zoo-upload-emojis.js \
+  --apply --manifest /protected/location/zoo-emoji.generated.json
+```
+
+The uploader checks both the bot user and the owning application. It derives names from the species ID and artwork digest and reuses matching entries from the application. It retries Discord 429 responses using the server's retry interval and saves the manifest atomically after reconciliation and each successful creation. Rerun the command to resume after an interruption or an uncertain POST. The application inventory supplies IDs on every run and species without a verified mapping remain null. Use manual review if the application reports duplicate names or mismatched animation metadata. Point the isolated bot's `ZOO_DISCORD_EMOJI_MANIFEST` at the generated file for the rendering check.
 
 ## Isolated Discord staging
 

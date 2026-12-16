@@ -199,6 +199,18 @@ test('seeded combat covers revive, ticks, energy and the final render', async ()
   assert.ok(events.every(event => event.energy <= 100));
   const png = await render(samples[0]);
   assert.deepEqual(png.subarray(0, 8), Buffer.from([137,80,78,71,13,10,26,10]));
+
+  const { createCanvas, loadImage } = require('@napi-rs/canvas');
+  const { join } = require('node:path');
+  const first = samples[0].teams[0][0].id;
+  const sprite = await loadImage(join(__dirname, `../assets/zoo/battle/${first}.png`));
+  const expected = createCanvas(32, 32).getContext('2d');
+  expected.fillStyle = '#111930';
+  expected.fillRect(0, 0, 32, 32);
+  expected.drawImage(sprite, 0, 0, 32, 32);
+  const actual = createCanvas(720, 480).getContext('2d');
+  actual.drawImage(await loadImage(png), 0, 0);
+  assert.deepEqual(actual.getImageData(28, 115, 32, 32).data, expected.getImageData(0, 0, 32, 32).data);
 });
 
 test('final Canvas uses one surface and one encode at a time during a burst', async t => {

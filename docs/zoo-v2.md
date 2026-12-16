@@ -70,7 +70,7 @@ Unique event progress counts eligible hunts and qualifying PvE wins. The settlem
 
 Unspecified operating details used in this branch include a three-use durability warning, a ten-crate command limit (including `all`), a 24-hour direct offer timeout, and cumulative ceiling tax rounding. The rarity label marks a global supply of up to five as scarce. These details affect display or bounds and leave the approved probability and reward tables intact. Zoo writes use document transactions and a persistent cutover fence. A compare-and-set guard rejects stale, guarded legacy economy/progression saves on migrated accounts while V2 is enabled. Independent-process tests cover representative wallet, quest and Zoo writes. Full legacy-game multi-process and live Discord rehearsals remain pending.
 
-Local artwork may be supplied as `assets/zoo/battle/<species-id>.png`. The renderer uses one 720×480 PNG at most and falls back to Unicode or text. There are no supplied final sprites, GIF packs or emoji IDs on this branch. Existing Burmese names and localized interface text use the current localization utility. Species and skill names without approved Burmese names use their English catalog spelling.
+The imported draft includes local artwork at `assets/zoo/battle/<species-id>.png` and application emoji sources in `assets/zoo/emoji/`. The renderer uses one 720×480 PNG at most and falls back to Unicode or text. Visual approval and all 170 Discord emoji mappings are pending. Existing Burmese names and localized interface text use the current localization utility. Species and skill names without approved Burmese names use their English catalog spelling.
 
 ## Verification and performance
 
