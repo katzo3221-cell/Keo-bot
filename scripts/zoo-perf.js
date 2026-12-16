@@ -186,6 +186,7 @@ function summarize(rows) {
   return { attempted: rows.length, accepted: rows.filter(row => row.status === 'accepted').length,
     rejected: rows.filter(row => row.status && !['accepted', 'failed'].includes(row.status)).length,
     cooldowns: rows.filter(row => /cooldown/.test(row.status ?? '')).length,
+    playerBusy: rows.filter(row => row.status === 'player-busy').length,
     completed: rows.filter(row => row.completed).length, responded: rows.filter(row => row.firstMs != null).length,
     missing: rows.filter(row => !row.completed || (row.firstMs == null && !['cooldown', 'generator-overload'].includes(row.status))).length,
     generatorOverload: rows.filter(row => row.status === 'generator-overload').length,
@@ -432,7 +433,8 @@ async function main() {
     const until = performance.now() + seconds * 1000;
     do {
       const snapshot = await call('sample');
-      samples.push({ ...snapshot.heap, activePlayers: snapshot.activePlayers, collectors: snapshot.collectors,
+      samples.push({ ...snapshot.heap, otherResidentEstimate: snapshot.otherResidentEstimate,
+        activePlayers: snapshot.activePlayers, collectors: snapshot.collectors,
         resources: snapshot.resources, poolOpen: snapshot.pool?.open, eventLoop: snapshot.loop });
       if (snapshot.heap) report.latest = snapshot;
       await wait(Math.max(0, Math.min(5000, until - performance.now())), undefined, { signal: abort.signal }).catch(() => {});

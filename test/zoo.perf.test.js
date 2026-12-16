@@ -64,6 +64,40 @@ test('renderer reuses identical PNGs and trims sprites at elevated pressure befo
   assert.equal(encodes, priorEncodes);
 });
 
+test('an active render timeout returns text capacity without starting a second encode early', async t => {
+  const { render } = require('../utils/zoo/render');
+  const canvas = require('@napi-rs/canvas');
+  const native = canvas.createCanvas;
+  const started = Promise.withResolvers();
+  const released = Promise.withResolvers();
+  let active = 0;
+  let maximum = 0;
+  let encodes = 0;
+  t.mock.timers.enable({ apis: ['setTimeout'] });
+  t.mock.method(canvas, 'createCanvas', (...args) => {
+    const surface = native(...args);
+    return { getContext: (...options) => surface.getContext(...options), async encode() {
+      maximum = Math.max(maximum, ++active);
+      if (++encodes === 1) {
+        started.resolve();
+        await released.promise;
+      }
+      active--;
+      return Buffer.from('fixture PNG');
+    } };
+  });
+  const outcome = rounds => ({ winner: 0, rounds, teams: [[{ id: 'zoo-boss', hp: 1, maxHp: 1 }]] });
+  const first = render(outcome(96));
+  await started.promise;
+  t.mock.timers.tick(6501);
+  assert.equal(await first, null);
+  const next = render(outcome(97));
+  assert.equal(encodes, 1);
+  released.resolve();
+  assert.ok(await next);
+  assert.equal(maximum, 1);
+});
+
 test('performance target rejects production and live staging before any collection access', async () => {
   const database = 'zoo_perf_abcdef012345';
   const local = targetFor({ mode: 'local', database });

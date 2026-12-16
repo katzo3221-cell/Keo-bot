@@ -64,9 +64,14 @@ function observePool(db) {
     pool.inFlight++;
     pool.maxInFlight = Math.max(pool.maxInFlight, pool.inFlight);
   });
-  db.on('commandSucceeded', ({ duration }) => {
+  db.on('commandSucceeded', ({ duration, reply }) => {
     pool.inFlight--;
     pool.commands++;
+    for (const error of reply?.writeErrors ?? []) {
+      pool.failed++;
+      if (error.code === 112) pool.conflicts++;
+      if (error.code === 11000) pool.duplicateKeys++;
+    }
     push(dbTimes, duration);
   });
   db.on('commandFailed', ({ duration, failure }) => {
@@ -210,7 +215,9 @@ process.on('message', async packet => {
   try {
     let result;
     if (type === 'sample') {
-      result = { heap: process.memoryUsage(), resources: process.getActiveResourcesInfo(),
+      const heap = process.memoryUsage();
+      result = { heap, otherResidentEstimate: Math.max(0, heap.rss - heap.heapTotal - heap.external),
+        resources: process.getActiveResourcesInfo(),
         activePlayers: require(join(process.env.KEO_PERF_APP, 'utils/gamblingState')).processingUsers.size, collectors: pendingCollectors.size,
         unhandled, pool, renders, transactions, db: histogram(dbTimes), tx: histogram(txTimes),
         simulation: histogram(simTimes), encode: histogram(encodeTimes), queue: histogram(queueTimes),
