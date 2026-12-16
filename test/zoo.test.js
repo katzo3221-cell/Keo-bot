@@ -319,6 +319,11 @@ test('the renderer classifies native, sprite and encoding failures without loggi
   const load = loader._load;
   const create = native.createCanvas;
   const logs = t.mock.method(console, 'info', () => {});
+  const { renderTelemetry } = require('../utils/zoo/telemetry');
+  const events = [];
+  const record = details => events.push(details);
+  renderTelemetry.subscribe(record);
+  t.after(() => renderTelemetry.unsubscribe(record));
   const outcome = { winner: 0, rounds: 1, teams: [[{ id: 'astralleviathan', hp: 50, maxHp: 100 }]] };
   const privateError = new Error('private fixture text');
   const failLoad = t.mock.method(loader, '_load', function (request, ...args) {
@@ -335,11 +340,10 @@ test('the renderer classifies native, sprite and encoding failures without loggi
     return { getContext: (...options) => surface.getContext(...options), async encode() { throw privateError; } };
   });
   assert.equal(await render(outcome), null);
-  const events = logs.mock.calls.map(call => call.arguments[1]);
   for (const event of ['native-canvas-load', 'sprite-fallback', 'png-encode']) {
     assert.ok(events.some(details => details?.event === event), `missing ${event}`);
   }
-  assert.ok(!JSON.stringify(events).includes(privateError.message));
+  assert.ok(!JSON.stringify([events, logs.mock.calls.map(call => call.arguments[1])]).includes(privateError.message));
 });
 
 test('ranked configuration and rating arithmetic preserve the approved checkpoints', () => {
