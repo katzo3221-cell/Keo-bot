@@ -222,7 +222,14 @@ checking('cross-process legacy wallet and quest writes preserve Zoo charges and 
   const activities=await Promise.all([invoke(a,'walletDaily',[action('race-legacy',at)]).done,
     invoke(b,'hunt',[action('race-legacy',at)]).done]);
   assert.equal(fulfilled(activities).length,2);
-  assert.equal((await find('race-legacy')).balance,10490);
+  // A hunt that settles first adds 10 EXP and raises the daily payout by 5 coins.
+  const dailyReward=Number(/\*\*(500|505) coins\*\*/.exec(activities[0].result)?.[1]);
+  assert.ok(Number.isSafeInteger(dailyReward));
+  const balanceAfterDailyAndHunt=10000+dailyReward-10;
+  const afterHunt=await find('race-legacy');
+  assert.equal(afterHunt.balance,balanceAfterDailyAndHunt);
+  assert.equal(afterHunt.zooV2.totalHunts,1);
+  assert.equal(afterHunt.exp,110);
   const first=invoke(a,'quest',[action('race-legacy',at)]);
   const second=invoke(b,'quest',[action('race-legacy',at)]);
   await Promise.all([first.parked,second.parked]);
@@ -233,7 +240,7 @@ checking('cross-process legacy wallet and quest writes preserve Zoo charges and 
   assert.deepEqual(rejected(settled),['DocumentNotFoundError']);
   const user=await find('race-legacy');
   assert.deepEqual(user.dailyQuests.claimed,['hunt']);
-  assert.equal(user.balance,21990); // 1,500 quest + 10,000 profile Level 2 reward
+  assert.equal(user.balance,balanceAfterDailyAndHunt+11500); // 1,500 quest + 10,000 profile Level 2 reward
   assert.equal(user.boxes,4);      // daily 2, quest 1, profile Level 2 reward 1
 });
 

@@ -36,6 +36,17 @@ async function assertStartup(db, enabled, expectedId) {
     'zoo-activation-required');
 }
 
+async function readCommandPlayer(db, expectedId, players, userId, projection) {
+  if (!expectedId) return null;
+  const pipeline = [{ $match: { userId } }, { $limit: 1 }];
+  if (projection) pipeline.push({ $project: projection });
+  return db.collection(collectionName).aggregate([
+    { $match: { _id: 'control', id: expectedId, protocol, phase: 'active' } },
+    { $lookup: { from: players, as: 'player', pipeline } },
+    { $project: { _id: 0, player: { $first: '$player' } } },
+  ]).next();
+}
+
 async function sessionTransaction(db, run) {
   const session = db.client.startSession();
   try {
@@ -274,5 +285,5 @@ async function activateRestored(source, candidate, expected) {
   });
 }
 
-module.exports = { CutoverError, assertStartup, assertWriterFences, control, prepare, fenceWrite, sessionTransaction, checkpoint,
+module.exports = { CutoverError, assertStartup, assertWriterFences, readCommandPlayer, control, prepare, fenceWrite, sessionTransaction, checkpoint,
   pause: (db, id) => transition(db, id, 'paused'), verifyRestore, verifyEscrowReferences, activate, activateRestored };

@@ -2,6 +2,7 @@
 
 const { EventEmitter } = require('node:events');
 const { AsyncLocalStorage } = require('node:async_hooks');
+const { createHash } = require('node:crypto');
 const { createHistogram, monitorEventLoopDelay } = require('node:perf_hooks');
 const { join } = require('node:path');
 const { channel } = require('node:diagnostics_channel');
@@ -18,6 +19,13 @@ const mongoose = load('mongoose');
 load('dotenv').config = () => ({ parsed: {} });
 const { Client, REST } = load('discord.js');
 const scope = new AsyncLocalStorage();
+const random = require(join(process.env.KEO_PERF_APP, 'utils/zoo/random'));
+const originalSeed = random.seed;
+random.seed = () => {
+  const request = scope.getStore();
+  return request ? createHash('sha256').update(JSON.stringify([process.env.KEO_PERF_SEED, request.id, request.seedCount++]))
+    .digest('hex').slice(0, 32) : originalSeed();
+};
 let simulatedServiceBytes = 0;
 const memoryPath = join(process.env.KEO_PERF_APP, 'utils/zoo/memory.js');
 if (['local', 'budget'].includes(target.mode) && require('node:fs').existsSync(memoryPath)) {
@@ -42,6 +50,7 @@ let client;
 let faults;
 let unhandled = 0;
 let connecting = true;
+let profiler;
 
 function push(histogram, number) {
   if (Number.isFinite(number) && number >= 0) histogram.record(Math.max(1, Math.round(number * 1000)));
@@ -172,7 +181,7 @@ function collector(lifetime) {
 
 async function run(command) {
   const { id, actor, content, fault } = command;
-  const state = { status: 'accepted' };
+  const state = { status: 'accepted', id, seedCount: 0 };
   const start = performance.now();
   let first;
   let pngBytes = 0;
@@ -214,7 +223,18 @@ process.on('message', async packet => {
   }
   try {
     let result;
-    if (type === 'sample') {
+    if (type === 'profile-start' && target.mode === 'local' && process.env.KEO_PERF_PROFILE === '1') {
+      const { Session } = require('node:inspector/promises');
+      profiler = new Session();
+      profiler.connect();
+      await profiler.post('Profiler.enable');
+      await profiler.post('Profiler.start');
+      result = {};
+    } else if (type === 'profile-stop' && profiler) {
+      result = await profiler.post('Profiler.stop');
+      profiler.disconnect();
+      profiler = null;
+    } else if (type === 'sample') {
       const heap = process.memoryUsage();
       result = { heap, otherResidentEstimate: Math.max(0, heap.rss - heap.heapTotal - heap.external),
         resources: process.getActiveResourcesInfo(),
@@ -233,7 +253,7 @@ process.on('message', async packet => {
       if (target.mode === 'hosted') throw Error('Server failpoints are local-only');
       const timeout = packet.fault === 'timeout';
       await mongoose.connection.db.admin().command({ configureFailPoint: 'failCommand', mode: { times: 1 },
-        data: timeout ? { failCommands: ['find'], errorCode: 50 } :
+        data: timeout ? { failCommands: ['find', 'aggregate'], errorCode: 50 } :
           { failCommands: ['update'], errorCode: 112, errorLabels: ['TransientTransactionError'] } });
       result = { armed: true };
     } else if (type === 'command' && client) {

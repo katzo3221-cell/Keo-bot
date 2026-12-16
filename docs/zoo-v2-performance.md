@@ -34,13 +34,18 @@ The default phases are cold startup and first battle, 5 minutes idle, 10 minutes
 | `--rate`, `--normal-rate`, `--players`, `--seed` | Schedule settings. Rate 4–5 commands/s and 7,200–9,000 scheduled sustained requests are required for acceptance. |
 | `--weights` | JSON object of percentages totaling 100 with keys `hunt,zoo,gear,account,battle,animal,team`. Defaults are 35,15,10,10,20,5,5. |
 | `--app` | Local-only checkout path for baseline comparisons. Install that checkout's locked dependencies. |
+| `--profile` | Captures `sustained.cpuprofile` with the in-process V8 profiler in local mode. Set `--sustained` to at most 120 seconds. Use an unprofiled run for the acceptance measurements. |
 
 A short comparison example uses the same flags on the two checkouts:
 
 ```sh
 node scripts/zoo-perf.js --mode budget --idle 12 --normal 20 --sustained 60 --drain 12 \
-  --normal-rate 1 --rate 4.5 --players 192 --seed keo-zoo-perf-v1 --out /tmp/keo-zoo-perf-short
+  --normal-rate 1 --rate 4.5 --players 192 --seed keo-zoo-perf-v1 --faults --out /tmp/keo-zoo-perf-short
 ```
+
+Use the same controller checkout for the pair. Set `--app` to the baseline checkout for the first run and save each report in its own output directory. Run the pair sequentially on the same fixture. The seed controls command scheduling and the synthetic command's hunt and battle entropy. Authoritative game cooldowns still use elapsed wall time.
+
+To measure a command category in isolation, use the same seed and rates for both versions and give that category 100% weight. For example, use `--mode local --idle 2 --normal 2 --sustained 12 --drain 2 --normal-rate 1 --weights '{"hunt":100,"zoo":0,"gear":0,"account":0,"battle":0,"animal":0,"team":0}'`. Divide the sustained bot CPU time by accepted commands for CPU per command. This includes the bot's background activity during that phase. A V8 profile samples JavaScript and native bindings on the main thread, while the process CPU measurement also counts native worker threads.
 
 Exit `0` means the configured full test met its automated acceptance checks. Exit `1` means a threshold, integrity check, or required test phase failed or a shortened profile was used. Exit `2` means configuration or report generation failed. The controller stops workload generation at **300,000,000 bytes**, resumes any throttled worker for drain, then bounds shutdown time. A shortened local pass never grants hosted or release acceptance.
 
@@ -64,8 +69,8 @@ The command finishes after its audit and emits machine-readable `KEO_PERF_REPORT
 
 ## Measurement and rollback
 
-Kernel mode uses `memory.current` and `memory.peak` for the entire service. Local modes sample controller and bot RSS approximately every 20 ms and separately report their peaks. Summed RSS can count shared pages more than once. A sampled peak cannot exclude a larger transient peak between samples. CPU totals include controller overhead; the bot-only CPU estimate is listed separately. Database command timing is measured on the client and can include event-loop scheduling. Simulated attachment delivery does not measure Discord latency. Reports include application heap, external buffers, RSS, resource types, pool use, query/transaction timings, event-loop delay, render metrics, and the receipt/state audit. A stable short drain is not proof of the absence of a long-lived leak.
+Kernel mode uses `memory.current` and `memory.peak` for the entire service. Local modes sample controller and bot RSS approximately every 20 ms and separately report their peaks. The controller reuses Linux process-stat file descriptors and counts descendant processes. Summed RSS can count shared pages more than once. A sampled peak cannot exclude a larger transient peak between samples. CPU totals include controller overhead, and the bot-only CPU estimate is listed separately. Database command timing is measured on the client and can include event-loop scheduling. Simulated attachment delivery does not measure Discord latency. Reports include application heap, external buffers, RSS, resource types, pool use, query/transaction timings, event-loop delay, render metrics, and the receipt/state audit. A stable short drain is not proof of the absence of a long-lived leak.
 
-The renderer retains one surface, a bounded sprite cache and one recent PNG. At elevated pressure it trims sprite retention and optional menu row caching and narrows render admission. In emergency pressure it returns text for new rendering work and protects existing settlements. Runtime memory protection is preventive. The harness's absolute limit remains independently enforced. There were no schema, index, transaction, reward, probability or season changes.
+The renderer retains one surface, a bounded sprite cache and one recent PNG. At elevated pressure it trims sprite retention and optional menu row caching and narrows render admission. In emergency pressure it returns text for new rendering work and protects existing settlements. Runtime memory protection is preventive. The harness enforces the absolute limit independently. The database schema, indexes, settlement transaction boundaries, reward tables, drop probabilities and season settings are preserved.
 
 If the changes need to be removed, revert the performance change on `feature/zoo-v2` and rerun CI. Keep the test fixture detached from any player database. No data migration or cutover rollback is required. Changing a running service still requires separate deployment authorization.

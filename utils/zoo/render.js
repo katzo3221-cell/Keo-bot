@@ -1,6 +1,7 @@
 'use strict';
 
 const { readFile, stat } = require('node:fs/promises');
+const { existsSync } = require('node:fs');
 const { join } = require('node:path');
 const { byId } = require('../../data/zoo/catalog');
 const memory = require('./memory');
@@ -21,6 +22,34 @@ let surface;
 let lastPng;
 let activeRenders = 0;
 let nativeLoaded = false;
+
+const battleFonts = [
+  '/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf',
+  '/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf',
+  '/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf',
+];
+
+function loadCanvas() {
+  if (nativeLoaded || process.platform !== 'linux' || process.env.DISABLE_SYSTEM_FONTS_LOAD !== undefined ||
+      require.cache[require.resolve('@napi-rs/canvas')] || !battleFonts.every(existsSync)) return require('@napi-rs/canvas');
+
+  // Battle cards need their normal Latin fonts and emoji fallback. Avoid scanning
+  // and retaining the entire system font set when those faces are available.
+  process.env.DISABLE_SYSTEM_FONTS_LOAD = '1';
+  let native;
+  try {
+    native = require('@napi-rs/canvas');
+  } finally {
+    delete process.env.DISABLE_SYSTEM_FONTS_LOAD;
+  }
+  try {
+    if (battleFonts.every(path => native.GlobalFonts.registerFromPath(path))) return native;
+  } catch {
+    // Use the library's normal system font discovery if registration fails.
+  }
+  native.GlobalFonts.enableSystemFonts(['/usr/local/share/fonts', join(require('node:os').homedir(), '.fonts')]);
+  return native;
+}
 
 function trimSprites(limit) {
   while (sprites.size > limit) sprites.delete(sprites.keys().next().value);
@@ -63,7 +92,10 @@ function sprite(id, loadImage, limit) {
         buffer.toString('ascii', 12, 16) !== 'IHDR' ||
         buffer.readUInt32BE(16) > 128 || buffer.readUInt32BE(20) > 128) return null;
     return loadImage(buffer);
-  })().catch(() => null);
+  })().catch(() => null).then(image => {
+    if (sprites.get(id) === decoded) sprites.set(id, image);
+    return image;
+  });
   sprites.set(id, decoded);
   return decoded;
 }
@@ -74,7 +106,7 @@ async function draw(job) {
   const nativeStarted = performance.now();
   let native;
   try {
-    native = require('@napi-rs/canvas');
+    native = loadCanvas();
     nativeLoaded = true;
   } finally {
     job.nativeLoadMs = Math.round(performance.now() - nativeStarted);
@@ -98,16 +130,17 @@ async function draw(job) {
   ctx.fillText(outcome.winner === null ? 'Draw' : `Team ${outcome.winner + 1} wins`, 28, 52);
   ctx.font = '18px sans-serif';
   ctx.fillText(`Rounds: ${outcome.rounds}`, 28, 86);
+  ctx.font = 'bold 20px sans-serif';
   for (const [side, team] of outcome.teams.entries()) {
     const x = 28 + side * 350;
     for (const [position, unit] of team.entries()) {
       const y = 140 + 105 * position;
       const animal = byId[unit.id] ?? { id: 'zoo-boss', emoji: '🐲', name: 'Zoo Boss' };
       ctx.fillStyle = side === 0 ? '#80e2c3' : '#e8b1ff';
-      ctx.font = 'bold 20px sans-serif';
       job.stage = 'sprite-decode';
       const spriteStarted = performance.now();
-      const image = await sprite(animal.id, loadImage, job.spriteLimit);
+      const cached = sprite(animal.id, loadImage, job.spriteLimit);
+      const image = cached instanceof Promise ? await cached : cached;
       job.spriteMs += performance.now() - spriteStarted;
       job.stage = 'canvas-draw';
       if (image && image.width <= 128 && image.height <= 128) {
@@ -121,9 +154,13 @@ async function draw(job) {
       ctx.fillRect(x, y + 14, 275, 12);
       ctx.fillStyle = '#69d49e';
       ctx.fillRect(x, y + 14, 275 * unit.hp / unit.maxHp, 12);
-      ctx.fillStyle = '#f1f5ff';
-      ctx.font = '16px sans-serif';
-      ctx.fillText(`${unit.hp} / ${unit.maxHp} HP`, x, y + 51);
+    }
+  }
+  ctx.fillStyle = '#f1f5ff';
+  ctx.font = '16px sans-serif';
+  for (const [side, team] of outcome.teams.entries()) {
+    for (const [position, unit] of team.entries()) {
+      ctx.fillText(`${unit.hp} / ${unit.maxHp} HP`, 28 + side * 350, 191 + 105 * position);
     }
   }
   if (memory.memoryPressure() === 'emergency') return null;

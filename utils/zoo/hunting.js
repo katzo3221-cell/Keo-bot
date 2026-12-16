@@ -62,7 +62,7 @@ async function hunt(action) {
     const used = Object.entries(zoo.equipped);
     const clover = equipment[zoo.equipped.clover?.code]?.bonus ?? 0;
     const qty = catchCount(equipment[zoo.equipped.net?.code], equipment[zoo.equipped.crystal?.code], rng);
-    const social = (await getLuck(user.userId, session, { expiring: true, at })).effect;
+    const social = context.socialLuck ?? (await getLuck(user.userId, session, { expiring: true, at })).effect;
     user.balance = safeAdd(user.balance, -config.hunt.cost);
     const discovered = [];
     const caught = [];

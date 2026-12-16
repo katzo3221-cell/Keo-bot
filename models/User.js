@@ -398,9 +398,11 @@ const guardedZooPaths = [
 ];
 
 function rememberEconomy(doc) {
-  doc.$locals.zooEconomy = guardedZooPaths.map(path => ({
-    path, value: structuredClone(doc.get(path)), defaulted: doc.$isDefault(path),
-  }));
+  doc.$locals.zooEconomy = guardedZooPaths.map(path => {
+    const value = doc.get(path);
+    return { path, value: value && typeof value === 'object' ? structuredClone(value) : value,
+      defaulted: doc.$isDefault(path) };
+  });
 }
 
 userSchema.post('init', rememberEconomy);
@@ -437,16 +439,20 @@ const User = mongoose.model(
 // GET USER
 // ======================================
 
+const authorizationFields = Object.freeze({ userId: 1, username: 1, lang: 1, rulesAcceptedVersion: 1,
+  isBanned: 1, amvLocked: 1, 'zooV2.version': 1 });
+
 async function getUser(
   userId,
   username = 'Unknown',
-  { authorizationOnly = false } = {}
+  { authorizationOnly = false, commandRead, projection = authorizationOnly ? authorizationFields : undefined } = {}
 ) {
   const findUser = () => {
     const query = User.findOne({ userId });
-    return authorizationOnly ? query.select('userId username lang rulesAcceptedVersion isBanned amvLocked zooV2.version').lean() : query;
+    return projection ? query.select(projection).lean() : query;
   };
-  let user = await findUser();
+  let user = commandRead === undefined ? await findUser() :
+    commandRead.player && (projection ? commandRead.player : User.hydrate(commandRead.player));
 
   if (!user) {
     user = new User({
@@ -877,6 +883,7 @@ function addBattleExp(
 module.exports = {
   User,
   getUser,
+  authorizationFields,
   addProfileExp,
   addBattleExp,
   addBattleExpReward,

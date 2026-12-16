@@ -66,9 +66,10 @@ const errors = {
   'disabled': ['ဤစနစ်ကို ဖွင့်မထားသေးပါ။', 'This mode is pending release approval.'],
 };
 
-function command(names, execute, cooldown = 3000, authorizationOnly) {
+function command(names, execute, cooldown = 3000, accountView) {
   return {
-    names, cooldown, authorizationOnly,
+    names, cooldown,
+    ...(typeof accountView === 'function' ? { authorizationOnly: accountView } : { playerFields: accountView }),
     async execute(message, args, user, alias) {
       const action = { actor: message.author.id, id: `zoo:${message.id}` };
       const tell = content => message.reply({ content, allowedMentions: mentions });
@@ -289,7 +290,7 @@ const replacements = [
       }
       return rows;
     }, { allowIds: true });
-  }),
+  }, 3000, { 'zooV2.owned': 1 }),
   command(['col', 'collection', 'dex', 'pokedex'], async ({ message, args, user, t }) => {
     const target = message.mentions.users.first();
     let zoo = stateOf(target ? await User.findOne({ userId: target.id }).lean() : user);
@@ -326,7 +327,7 @@ const replacements = [
         }
         await click.followUp({ content, flags: MessageFlags.Ephemeral });
       } : undefined });
-  }),
+  }, 3000, { 'zooV2.discoveries': 1, 'zooV2.claimed': 1 }),
   command(['sell', 'sellall'], async ({ alias, args, user, action, message, tell, t }) => {
     const zoo = stateOf(user);
     const [mode, qty, ...flags] = args;
@@ -374,18 +375,18 @@ const replacements = [
     if (!args[0]) return tell('`kequip <code> [remaining durability]`');
     const item = await hunting.equipItem(action, args[0], args[1] == null ? undefined : rules.positiveInt(args[1]));
     return tell(t(`တပ်ဆင်ပြီး · ${item.code}`, `Equipped \`${item.code}\` · ${item.durability} uses left.`));
-  }),
+  }, 3000, () => true),
   command(['inv','inventory','bag'], async ({ message, args, user, t }) => {
     if (args[0] === 'rings') return oldShop[3].execute(message, args, user);
     const zoo = stateOf(user);
     return paginate(message, user, t('ပစ္စည်းအိတ်', 'Equipment inventory'), [
-      `🎁 \`000\` ×${user.boxes}`,
+      `🎁 \`000\` ×${user.boxes ?? 0}`,
       ...Object.entries(zoo.equipped).map(([type, item]) => `✓ ${type} · \`${item.code}\` · ${item.durability}`),
       ...Object.entries(zoo.equipment).flatMap(([code, stack]) => Object.entries(stack).map(([durability, quantity]) =>
         `\`${code}\` · ${durability} uses ×${quantity}`)),
       ...Object.entries(user.rings ?? {}).filter(([, count]) => count > 0).map(([id, count]) => `💍 ${id} ×${count}`),
     ]);
-  }),
+  }, 3000, { boxes: 1, rings: 1, storedItems: 1, items: 1, 'zooV2.equipped': 1, 'zooV2.equipment': 1 }),
   command(['team','select'], async ({ args, user, action, message, tell, t }) => {
     const zoo = stateOf(user);
     const empty = t('အသင်း မရှိသေးပါ။', 'No team selected.');
@@ -397,7 +398,7 @@ const replacements = [
     const selected = displayTeam(message.client, result.team, ' · ');
     return tell(selected ? `${t('အသင်း သိမ်းဆည်းပြီးပါပြီ။', 'Team saved.')} ${selected}` :
       t('အသင်းကို ဖျက်လိုက်ပါပြီ။', 'Team cleared.'));
-  }),
+  }, 3000, { 'zooV2.team': 1 }),
 ];
 
 async function showBattle(ctx, result) {
@@ -612,7 +613,8 @@ const commands = [
       `${t('ပိုင်ဆိုင်မှု / ကမ္ဘာလုံးဆိုင်ရာ', 'Owned / global supply')} · ${owned} / ${data.supply} · ${data.owners} owners · ${data.discovered} historical discoveries`,
       data.supply <= 5 ? t('ရှားပါးသော ရောင်းလိုအား', 'Scarce supply') : t('တွေ့နိုင်သော ရောင်းလိုအား', 'Established supply'),
     ].join('\n'));
-  }),
+  }, 3000, { level: 1, battleLevel: 1, 'zooV2.owned': 1, 'zooV2.discoveries': 1, 'zooV2.equipped': 1,
+    'zooV2.pity': 1, 'zooV2.zone': 1, 'zooV2.targets': 1 }),
   ...['lock','unlock'].map(name => command([name], async ({ args, action, tell }) =>
     tell(showOffer(await hunting.changeLock(action, args[0], name === 'unlock' ? 0 : rules.positiveInt(args[1] ?? 1)))))),
   command(['trade'], async ({ args, action, message, user, tell }) => {
@@ -653,7 +655,7 @@ const commands = [
       args.every(x => /^(1|2|3)$/.test(x)), 'invalid-team');
     const result = await battle.setTeam(action, args.map(position => zoo.team[Number(position)-1]));
     return tell(displayTeam(message.client, result.team, ' / '));
-  }),
+  }, 3000, { 'zooV2.team': 1 }),
   command(['strategy'], async ({ args, action, user, tell }) => {
     if (!args[0]) return tell(`${stateOf(user).strategy} · \`kstrategy balanced|aggressive|defensive|assassin|counter\``);
     return tell(showOffer(await battle.setStrategy(action, args[0])));

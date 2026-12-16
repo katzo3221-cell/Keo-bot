@@ -66,11 +66,21 @@ function battleCrate(user, at, mode, rng) {
   return 1;
 }
 
-async function persist(id, mode, players, inputs, simulation, context) {
+async function persist(id, mode, players, inputs, simulation, context, corePve = false) {
   const { events, ...outcome } = simulation;
   const { session, at, entropy } = context;
-  await BattleRecord.create([{ _id: id, players, mode, at, inputs, outcome, version: outcome.version, seed: entropy }], { session });
-  await BattleReplay.create([{ _id: id, events, expiresAt: new Date(+at + 7 * 86400000) }], { session });
+  const record = { _id: id, players, mode, at, inputs, outcome, version: outcome.version, seed: entropy };
+  const replay = { _id: id, events, expiresAt: new Date(+at + 7 * 86400000) };
+  if (corePve && at instanceof Date && Number.isFinite(+at) && Number.isFinite(+replay.expiresAt)) {
+    // Core PvE builds the entire record and replay from the validated action
+    // and simulator. Both inserts still participate in reward settlement.
+    const options = { session, ignoreUndefined: true };
+    await BattleRecord.collection.insertOne(record, options);
+    await BattleReplay.collection.insertOne(replay, options);
+  } else {
+    await BattleRecord.create([record], { session });
+    await BattleReplay.create([replay], { session });
+  }
   return outcome;
 }
 
@@ -124,7 +134,7 @@ async function pve(action, mode, training = false) {
         result.crates = battleCrate(user, at, mode, rng);
       }
     }
-    result.outcome = await persist(action.id, training ? 'training' : mode, [user.userId], inputs, simulation, context);
+    result.outcome = await persist(action.id, training ? 'training' : mode, [user.userId], inputs, simulation, context, !finalEnabled());
     return { result, mintedCoins: user.balance - before };
   });
 }

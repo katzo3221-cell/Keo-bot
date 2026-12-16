@@ -2,14 +2,22 @@
 
 const { User } = require('../../models/User');
 const Operation = require('../../models/ZooOperation');
+const LuckEvent = require('../../models/LuckEvent');
 const { isAuthorized } = require('../authorization');
 const { isOwner } = require('../helpers');
+const { luckPipeline, luckSummary } = require('../luck');
 const { VERSION, summarizeState } = require('./migration');
 const { fenceWrite } = require('./cutover');
 const { seed, generator } = require('./random');
 const { safeAdd } = require('./rules');
 const { byId } = require('../../data/zoo/catalog');
 const { transactionTelemetry } = require('./telemetry');
+const { finalEnabled } = require('./finalRules');
+
+const coreSinglePlayerKinds = new Set(['hunt', 'battle-pve', 'training', 'equip', 'battle-team']);
+const corePlayerFields = Object.freeze(Object.fromEntries(`_id userId rulesAcceptedVersion isBanned lang zooV2
+  balance boxes level exp battleLevel battleExp dailyProfileExpDate dailyProfileExpCount dailyQuestDate dailyQuests
+  dailyHuntItemDate dailyHuntItemCount amvLocked zooCount zooValue collectedCount __v`.split(/\s+/).map(path => [path, 1])));
 
 const reportableRejections = new Set(['invalid-counterparty', 'serial-unavailable', 'stale-offer', 'operation-conflict']);
 const lastRejection = new Map();
@@ -43,7 +51,10 @@ function stateOf(user) {
 }
 
 async function loadPlayer(userId, session) {
-  const user = await User.findOne({ userId }).session(session);
+  return checkedPlayer(await User.findOne({ userId }).session(session), userId);
+}
+
+function checkedPlayer(user, userId) {
   requireZoo(isAuthorized(user) && (!user.isBanned || isOwner(userId)), 'account-unavailable');
   stateOf(user);
   return user;
@@ -58,7 +69,7 @@ function syncPlayer(user) {
 async function savePlayer(user, session, context) {
   safeAdd(user.balance, 0);
   safeAdd(user.boxes, 0);
-  if (context && require('./finalRules').finalEnabled()) {
+  if (context && finalEnabled()) {
     await require('./uniqueActivities').achievements(user, context);
   }
   syncPlayer(user);
@@ -76,7 +87,20 @@ async function readReceipt(id, actor, kind) {
   return prior ? recordMatches(prior, actor, kind) : null;
 }
 
-async function transact({ id, actor, kind, at, clock = Date.now, entropy = seed() }, execute) {
+async function readCorePlayer(actor, id, kind, at, session) {
+  const pipeline = [
+    { $match: { userId: actor } }, { $limit: 1 }, { $project: corePlayerFields },
+    { $lookup: { from: Operation.collection.name, as: 'operationReceipt', pipeline: [{ $match: { _id: id } }] } },
+  ];
+  if (kind === 'hunt') pipeline.push({ $lookup: { from: LuckEvent.collection.name, as: 'huntLuck',
+    pipeline: luckPipeline(actor, { expiring: true, at }) } });
+  const row = await User.collection.aggregate(pipeline, { session }).next();
+  if (!row) return null;
+  const { operationReceipt: [receipt], huntLuck, ...player } = row;
+  return { receipt, player, socialLuck: huntLuck && luckSummary(huntLuck[0]).effect };
+}
+
+async function transact({ id, actor, kind, at, clock = Date.now, entropy = seed() }, execute, readPlayer = false) {
   at ??= new Date(clock());
   const now = () => new Date(Math.max(+at, clock()));
   requireZoo(typeof id === 'string' && id.length > 0 && id.length <= 160, 'invalid-operation');
@@ -87,7 +111,9 @@ async function transact({ id, actor, kind, at, clock = Date.now, entropy = seed(
   try {
     return await User.db.transaction(async session => {
       attempts++;
-      const prior = await Operation.findById(id).session(session).lean();
+      const loaded = readPlayer ? await readCorePlayer(actor, id, kind, at, session) : null;
+      // A replay still returns its receipt even if the original player is gone.
+      const prior = loaded ? loaded.receipt : await Operation.collection.findOne({ _id: id }, { session });
       if (prior) return recordMatches(prior, actor, kind);
       await fenceWrite(User.db.db, actor, session);
       const deadlines = [];
@@ -95,10 +121,13 @@ async function transact({ id, actor, kind, at, clock = Date.now, entropy = seed(
         requireZoo(+now() < +until, code);
         deadlines.push([until, code]);
       };
-      const outcome = await execute({ session, at, now, expectBefore, rng: generator(entropy), entropy, operation: id });
+      const outcome = await execute({ session, at, now, expectBefore, rng: generator(entropy), entropy, operation: id,
+        player: loaded?.player, socialLuck: loaded?.socialLuck });
       const { result, mintedCoins = 0, burnedCoins = 0, volume = 0 } = outcome;
       for (const amount of [mintedCoins, burnedCoins, volume]) safeAdd(amount, 0);
-      await Operation.create([{ _id: id, actor, kind, at, result, mintedCoins, burnedCoins, volume }], { session });
+      const receipt = { _id: id, actor, kind, at, result, mintedCoins, burnedCoins, volume };
+      if (readPlayer) await Operation.collection.insertOne(receipt, { session });
+      else await Operation.create([receipt], { session });
       for (const [until, code] of deadlines) requireZoo(+now() < +until, code);
       return result;
     });
@@ -116,12 +145,15 @@ async function transact({ id, actor, kind, at, clock = Date.now, entropy = seed(
 }
 
 async function playerOperation(action, execute) {
+  const readPlayer = coreSinglePlayerKinds.has(action.kind) && !finalEnabled();
   return transact(action, async context => {
-    const user = await loadPlayer(action.actor, context.session);
+    const user = readPlayer ? checkedPlayer(context.player && User.hydrate(context.player, corePlayerFields), action.actor)
+      : await loadPlayer(action.actor, context.session);
+    if (readPlayer) user.$session(context.session);
     const outcome = await execute(user, stateOf(user), context);
     await savePlayer(user, context.session, context);
     return outcome;
-  });
+  }, readPlayer);
 }
 
 function discover(zoo, id, source, at) {

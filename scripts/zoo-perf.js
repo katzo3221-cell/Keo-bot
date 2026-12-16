@@ -5,7 +5,7 @@ const { execFileSync, fork } = require('node:child_process');
 const { randomBytes, createHash } = require('node:crypto');
 const { once } = require('node:events');
 const { createServer } = require('node:http');
-const { existsSync, mkdirSync, readFileSync, realpathSync, writeFileSync } = require('node:fs');
+const { closeSync, existsSync, mkdirSync, openSync, readFileSync, readSync, realpathSync, writeFileSync } = require('node:fs');
 const { join, resolve } = require('node:path');
 const { createHistogram } = require('node:perf_hooks');
 const { setTimeout: wait } = require('node:timers/promises');
@@ -40,7 +40,7 @@ function options(argv) {
   const names = ['mode', 'database', 'seed', 'out', 'app', 'rate', 'normal-rate', 'weights', 'idle', 'normal', 'sustained', 'drain', 'players'];
   const { values } = parseArgs({ args: argv, options: {
     ...Object.fromEntries(names.map(name => [name, { type: 'string' }])),
-    faults: { type: 'boolean' }, 'retain-local': { type: 'boolean' },
+    faults: { type: 'boolean' }, 'retain-local': { type: 'boolean' }, profile: { type: 'boolean' },
   } });
   const mode = values.mode ?? 'budget';
   const database = values.database ?? (mode === 'hosted' ? undefined : 'zoo_perf_' + randomBytes(6).toString('hex'));
@@ -49,6 +49,8 @@ function options(argv) {
       secret: process.env.KEO_PERF_ATLAS_URI, consent: process.env.KEO_PERF_CONFIRM }) });
   const app = realpathSync(values.app ?? root);
   assert.ok(mode !== 'hosted' || (app === root && !values.faults), 'Hosted runs use reviewed source and no disruptive fault injection');
+  assert.ok(!values.profile || (mode === 'local' && phasesForProfile(values.sustained)),
+    'CPU profiling requires local mode and an explicit sustained phase of at most 120 seconds');
   const phases = Object.fromEntries(Object.entries(defaults).map(([name, seconds]) => [name, Number(values[name] ?? seconds)]));
   assert.ok(Object.values(phases).every(seconds => Number.isInteger(seconds) && seconds >= 1 && seconds <= 1800),
     'Phase durations must be 1–1800 seconds');
@@ -71,7 +73,11 @@ function options(argv) {
   if (mode === 'hosted') assert.ok(Number.isInteger(port) && port >= 1024 && port <= 65535, 'Invalid Render health port');
   return { target, app, phases, rate, normalRate, players, weights, kernel, cpu, port, memory: memory || null,
     seed: values.seed ?? 'keo-zoo-perf-v1', out: resolve(values.out ?? join('/tmp', database)),
-    faults: values.faults, drop: mode !== 'hosted' && !values['retain-local'] };
+    faults: values.faults, profile: values.profile, drop: mode !== 'hosted' && !values['retain-local'] };
+}
+
+function phasesForProfile(value) {
+  return Number.isInteger(Number(value)) && Number(value) >= 1 && Number(value) <= 120;
 }
 
 function random(seed) {
@@ -82,15 +88,38 @@ function random(seed) {
   };
 }
 
-function processGroup(pid) {
+function closeProcessFiles(files) {
+  for (const fd of Object.values(files ?? {})) closeSync(fd);
+}
+
+function openProcessFiles(pid) {
+  const files = {};
+  try {
+    files.stat = openSync(`/proc/${pid}/stat`, 'r');
+    if (descendantsAvailable) files.children = openSync(`/proc/${pid}/task/${pid}/children`, 'r');
+    return files;
+  } catch (error) {
+    closeProcessFiles(files);
+    if (!['ENOENT', 'ESRCH'].includes(error.code)) throw error;
+  }
+}
+
+function processGroup(pid, { pageBytes, tickMs, buffer }, files, includeChildren = true) {
   if (!pid) return { cpu: 0, rss: 0 };
   try {
-    const entries = readFileSync(`/proc/${pid}/stat`, 'utf8').split(') ').at(-1).split(' ');
-    const memory = readFileSync(`/proc/${pid}/status`, 'utf8').match(/^VmRSS:\s+(\d+) kB/m);
-    const children = descendantsAvailable ? readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8').trim() : '';
-    const group = { cpu: (Number(entries[11]) + Number(entries[12])) * 10, rss: Number(memory?.[1] ?? 0) * 1024 };
-    for (const child of children.split(/\s+/).filter(Boolean)) {
-      const item = processGroup(child);
+    const stat = files?.stat === undefined ? readFileSync(`/proc/${pid}/stat`, 'utf8') :
+      buffer.toString('utf8', 0, readSync(files.stat, buffer, 0, buffer.length, 0));
+    const entries = stat.slice(stat.lastIndexOf(') ') + 2).split(' ', 22);
+    if (entries.length < 22) return { cpu: 0, rss: 0 };
+    const group = { cpu: (Number(entries[11]) + Number(entries[12])) * tickMs,
+      rss: Math.max(0, Number(entries[21])) * pageBytes };
+    if (!includeChildren || !descendantsAvailable) return group;
+    const size = files?.children === undefined ? buffer.length : readSync(files.children, buffer, 0, buffer.length, 0);
+    if (!size) return group;
+    const children = size === buffer.length ? readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8') :
+      buffer.toString('utf8', 0, size);
+    for (const child of children.trim().split(/\s+/).filter(Boolean)) {
+      const item = processGroup(child, { pageBytes, tickMs, buffer });
       group.cpu += item.cpu;
       group.rss += item.rss;
     }
@@ -102,7 +131,11 @@ function processGroup(pid) {
 }
 
 function monitoring(config, report, abort, pressureUpdate) {
-  let child, stopped, lastCpu, lastAt, phase, closedCpu = 0, last = 0, credit, interval;
+  const getconf = key => Number(execFileSync('getconf', [key], { encoding: 'utf8' }).trim());
+  const units = { pageBytes: getconf('PAGESIZE'), tickMs: 1000 / getconf('CLK_TCK'), buffer: Buffer.alloc(4096) };
+  assert.ok(units.pageBytes > 0 && units.tickMs > 0, 'Linux process accounting units are unavailable');
+  const controllerStat = { stat: openSync('/proc/self/stat', 'r') };
+  let child, files, stopped, lastCpu, lastAt, phase, closedCpu = 0, last = 0, credit, interval;
   const parentCpu = () => {
     const { user, system } = process.cpuUsage();
     return (user + system) / 1000;
@@ -111,23 +144,24 @@ function monitoring(config, report, abort, pressureUpdate) {
   const throttled = () => Number(readCgroup('cpu.stat').match(/^nr_throttled (\d+)/m)?.[1]) || 0;
   function sample() {
     const now = performance.now();
-    const bot = processGroup(child?.pid);
-    const controllerRss = process.memoryUsage.rss();
+    const bot = processGroup(child?.pid, units, files);
+    const controller = processGroup(process.pid, units, controllerStat, false);
     last = Math.max(last, bot.cpu);
-    const current = config.kernel ? Number(readCgroup('memory.current')) : controllerRss + bot.rss;
+    const current = config.kernel ? Number(readCgroup('memory.current')) : controller.rss + bot.rss;
     const observed = Math.max(current, config.kernel ? Number(readCgroup('memory.peak')) : 0);
     report.peakBytes = Math.max(report.peakBytes, observed);
     report.peakBotRssBytes = Math.max(report.peakBotRssBytes, bot.rss);
-    report.peakControllerRssBytes = Math.max(report.peakControllerRssBytes, controllerRss);
+    report.peakControllerRssBytes = Math.max(report.peakControllerRssBytes, controller.rss);
     if (observed >= thresholds.peak && !abort.signal.aborted) abort.abort('absolute-memory-limit');
     if (!config.kernel) pressureUpdate(current);
     if (phase && current > 0) {
       phase.hist.record(current);
       phase.sum += current;
       phase.samples++;
-      phase.peakCpu = Math.max(phase.peakCpu, (closedCpu + last + parentCpu() - phase.previousCpu) /
+      const currentCpu = closedCpu + last + controller.cpu;
+      phase.peakCpu = Math.max(phase.peakCpu, (currentCpu - phase.previousCpu) /
         Math.max(now - phase.previousAt, 1));
-      phase.previousCpu = closedCpu + last + parentCpu();
+      phase.previousCpu = currentCpu;
       phase.previousAt = now;
     }
     if (child && config.target.mode === 'budget' && child.exitCode === null && child.signalCode === null && !abort.signal.aborted) {
@@ -150,7 +184,7 @@ function monitoring(config, report, abort, pressureUpdate) {
     begin(name) {
       phase = { name, started: performance.now(), cpu: cpu(), botCpu: closedCpu + last, hist: createHistogram(),
         sum: 0, samples: 0, throttles: throttled(), previousAt: performance.now(),
-        previousCpu: closedCpu + last + parentCpu(), peakCpu: 0 };
+        previousCpu: closedCpu + last + processGroup(process.pid, units, controllerStat, false).cpu, peakCpu: 0 };
       sample();
     },
     end() {
@@ -168,14 +202,22 @@ function monitoring(config, report, abort, pressureUpdate) {
     },
     watch(process) {
       if (child) sample();
+      closeProcessFiles(files);
       closedCpu += last;
       last = lastCpu = 0;
       lastAt = performance.now();
       credit = 15;
       child = process;
+      files = openProcessFiles(child.pid);
       stopped = false;
     },
-    close() { sample(); clearInterval(interval); if (stopped) child?.kill('SIGCONT'); },
+    close() {
+      sample();
+      clearInterval(interval);
+      closeProcessFiles(files);
+      closeProcessFiles(controllerStat);
+      if (stopped) child?.kill('SIGCONT');
+    },
   };
 }
 
@@ -285,6 +327,7 @@ async function main() {
     }
   });
   const env = { PATH: process.env.PATH, LANG: 'C.UTF-8', KEO_PERF_MODE: target.mode, KEO_PERF_DATABASE: target.database,
+    KEO_PERF_PROFILE: config.profile ? '1' : '0', KEO_PERF_SEED: config.seed,
     KEO_PERF_APP: config.app, ...(target.mode === 'hosted' ? {
       KEO_PERF_HOST: target.host, KEO_PERF_REPLICA: target.replica, KEO_PERF_CONFIRM: target.database,
       KEO_PERF_ATLAS_URI: process.env.KEO_PERF_ATLAS_URI,
@@ -467,6 +510,8 @@ async function main() {
 
     for (const phase of ['idle', 'normal', 'sustained', 'burst', 'drain']) {
       if (abort.signal.aborted) break;
+      const profiling = phase === 'sustained' && config.profile;
+      if (profiling && (await call('profile-start')).error) throw Error('profiler-start');
       startPhase(phase);
       let rows, samples;
       if (phase === 'idle' || phase === 'drain') samples = await rest(config.phases[phase]);
@@ -476,6 +521,12 @@ async function main() {
           dispatch(request(kinds[i % kinds.length], { actor: roster(config.players - 24 + i) }))));
       } else rows = await workload(config.phases[phase], phase === 'normal' ? config.normalRate : config.rate);
       const record = endPhase(rows);
+      if (profiling) {
+        const { profile } = await call('profile-stop');
+        if (!profile) throw Error('profiler-stop');
+        mkdirSync(config.out, { recursive: true });
+        writeFileSync(join(config.out, 'sustained.cpuprofile'), JSON.stringify(profile), { mode: 0o600 });
+      }
       if (samples) record.applicationSamples = samples;
       const current = await call('sample');
       if (current.heap) report.latest = current;

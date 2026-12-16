@@ -4,7 +4,10 @@ const { test, before, after } = require('node:test');
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const mongoose = require('mongoose');
-const { User } = require('../models/User');
+const { User, authorizationFields, getUser } = require('../models/User');
+const LuckEvent = require('../models/LuckEvent');
+const { generator } = require('../utils/zoo/random');
+const { catchCount, rollRank, speciesForRank } = require('../utils/zoo/rules');
 const { ZooError, Operation } = require('../utils/zoo/store');
 const { initZoo } = require('../utils/zoo/startup');
 const cutover = require('../utils/zoo/cutover');
@@ -30,7 +33,7 @@ before(async () => {
   const hello = await mongoose.connection.db.admin().command({ hello: 1 });
   assert.equal(hello.setName, 'rs0');
   await User.init();
-  await require('../models/LuckEvent').init();
+  await LuckEvent.init();
   await initZoo();
   await cutover.prepare(mongoose.connection.db);
   await cutover.activate(mongoose.connection.db, await cutover.checkpoint(mongoose.connection.db));
@@ -61,6 +64,60 @@ async function player(modifiers = {}, state = {}) {
     level: 15, balance: 50000, battleLevel: 1, zooV2, ...modifiers });
   return record.userId;
 }
+
+testing('command account lookup checks cutover identity and preserves scoped and hydrated views', async () => {
+  const id = await player({ isBanned: true });
+  const db = mongoose.connection.db;
+  const marker = await cutover.control(db);
+  assert.equal(await cutover.readCommandPlayer(db, randomUUID(), User.collection.name, id), null);
+  const unknown = await cutover.readCommandPlayer(db, marker.id, User.collection.name, randomUUID(), authorizationFields);
+  assert.deepEqual(unknown, {});
+  const scoped = await cutover.readCommandPlayer(db, marker.id, User.collection.name, id, authorizationFields);
+  assert.deepEqual(scoped.player.zooV2, { version: 2 });
+  assert.equal(scoped.player.isBanned, true);
+  assert.equal(Object.hasOwn(scoped.player, 'balance'), false);
+  const projection = { ...authorizationFields, 'zooV2.team': 1 };
+  const view = await cutover.readCommandPlayer(db, marker.id, User.collection.name, id, projection);
+  const lean = await getUser(id, 'Fixture', { commandRead: view, projection });
+  assert.deepEqual(lean.zooV2, { version: 2, team: [] });
+  assert.equal(lean instanceof User, false);
+  const full = await cutover.readCommandPlayer(db, marker.id, User.collection.name, id);
+  const hydrated = await getUser(id, 'Fixture', { commandRead: full });
+  assert.ok(hydrated instanceof User);
+  assert.equal(hydrated.balance, 50000);
+  assert.equal(hydrated.isBanned, true);
+});
+
+testing('a projected core settlement can replay for its original actor after the player record is removed', async () => {
+  const id = await player();
+  const run = action(id);
+  const outcome = await hunting.hunt(run);
+  await User.deleteOne({ userId: id });
+  assert.deepEqual(await hunting.hunt(run), outcome);
+  const stranger = await player();
+  await assert.rejects(hunting.hunt({ ...run, actor: stranger }), code('operation-conflict'));
+  assert.equal(await Operation.countDocuments({ _id: run.id }), 1);
+});
+
+testing('a projected hunt applies only the luck events active at the fixed settlement time', async () => {
+  const id = await player();
+  await LuckEvent.insertMany([
+    ...Array.from({ length: 100 }, (_, i) => ({ actorId: `active-${i}`, targetId: id, delta: 1, expiresAt: new Date(+at + 86400000) })),
+    ...Array.from({ length: 200 }, (_, i) => ({ actorId: `expired-${i}`, targetId: id, delta: -1, expiresAt: new Date(+at - 1) })),
+    ...Array.from({ length: 200 }, (_, i) => ({ _id: mongoose.Types.ObjectId.createFromTime(Math.floor((+at - 2 * 86400000) / 1000) - i),
+      actorId: `historical-${i}`, targetId: id, delta: -1 })),
+  ]);
+  function caught(entropy, social) {
+    const rng = generator(entropy);
+    const { pity } = newState(true);
+    return Array.from({ length: catchCount(undefined, undefined, rng) }, () =>
+      speciesForRank(rollRank(pity, { clover: 0, social }, rng), '01', undefined, rng).id);
+  }
+  const entropy = Array.from({ length: 1000 }, (_, i) => `projected-luck-${i}`).find(seed =>
+    `${caught(seed, 0.10)}` !== `${caught(seed, 0)}` && `${caught(seed, 0.10)}` !== `${caught(seed, -0.10)}`);
+  assert.ok(entropy);
+  assert.deepEqual((await hunting.hunt(action(id, entropy))).caught, caught(entropy, 0.10));
+});
 
 testing('real concurrent hunting settles one cooldown, one coin charge, counters, gear and drop cap', async () => {
   const state = newState(true);
@@ -254,6 +311,16 @@ testing('real battle settlement survives rendering and attachment failures witho
   assert.equal(await battle.BattleRecord.countDocuments({ _id: run.id }), 1);
   assert.equal(await battle.BattleReplay.countDocuments({ _id: run.id }), 1);
   assert.equal(await Operation.countDocuments({ _id: run.id }), 1);
+  const record = await battle.BattleRecord.findById(run.id).lean();
+  const replay = await battle.BattleReplay.findById(run.id).lean();
+  const { events, ...recomputed } = require('../utils/zoo/battle').simulate(...record.inputs,
+    { seed: record.seed, trace: true, version: record.version });
+  assert.deepEqual(recomputed, outcome.outcome);
+  assert.deepEqual(record.outcome, outcome.outcome);
+  assert.deepEqual(replay.events, JSON.parse(JSON.stringify(events)));
+  assert.equal(+replay.expiresAt, +run.at + 7 * 86400000);
+  const mongooseReplay = await battle.BattleReplay.create({ ...replay, _id: `${run.id}:shape`, events });
+  assert.deepEqual((await battle.BattleReplay.findById(mongooseReplay._id).lean()).events, replay.events);
 });
 
 testing('real mint races cannot exceed the separate hunt allocation or reuse serials', async () => {
@@ -306,7 +373,9 @@ testing('real write migration is opt-in, leaves original data intact, and reruns
   assert.match(dry.stderr, /written 0/);
   assert.equal((await read(source.userId)).zooV2, undefined);
   const db = mongoose.connection.db;
-  await cutover.pause(db, (await cutover.control(db)).id);
+  const cutoverId = (await cutover.control(db)).id;
+  await cutover.pause(db, cutoverId);
+  assert.equal(await cutover.readCommandPlayer(db, cutoverId, User.collection.name, source.userId), null);
   const applied = await run(process.execPath, [...script, '--apply'], { env: environment, maxBuffer: 5 * 1024 * 1024 });
   assert.match(applied.stderr, /written [1-9][0-9]*/);
   const after = await read(source.userId);

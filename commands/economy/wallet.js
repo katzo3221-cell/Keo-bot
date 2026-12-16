@@ -105,6 +105,7 @@ module.exports = [
 
   {
     names: ['cash', 'bal'],
+    playerFields: { balance: 1, boxes: 1, level: 1 },
 
     async execute(message, args, user) {
       const bal =

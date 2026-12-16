@@ -217,6 +217,7 @@ test('seeded combat covers revive, ticks, energy and the final render', async ()
 test('final Canvas uses one surface and one encode at a time during a burst', async t => {
   const canvas = require('@napi-rs/canvas');
   const create = canvas.createCanvas;
+  const decode = t.mock.method(canvas, 'loadImage');
   let surfaces = 0;
   let encoding = 0;
   let maximum = 0;
@@ -231,8 +232,8 @@ test('final Canvas uses one surface and one encode at a time during a burst', as
       },
     };
   });
-  const left = { ids: ['genesisphoenix', 'ant', 'snail'] };
-  const right = { ids: ['infinitedragon', 'hyena', 'tiger'] };
+  const left = { ids: ['genesisphoenix', 'bee', 'snail'] };
+  const right = { ids: ['infinitedragon', 'hyena', 'lynx'] };
   const images = await Promise.all(Array.from({ length: 24 }, (_, i) =>
     render(simulate(left, right, { seed: `burst:${i}` }))));
   const pngs = images.filter(Boolean);
@@ -241,6 +242,10 @@ test('final Canvas uses one surface and one encode at a time during a burst', as
   assert.equal(surfaces, 1);
   assert.equal(maximum, 1);
   for (const png of pngs) assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [720, 480]);
+  const loaded = decode.mock.callCount();
+  assert.ok(loaded > 0 && loaded <= left.ids.length + right.ids.length);
+  assert.ok(await render(simulate(left, right, { seed: 'warm-after-burst' })));
+  assert.equal(decode.mock.callCount(), loaded);
 });
 
 test('a running render can still attach after a queued battle times out', async t => {

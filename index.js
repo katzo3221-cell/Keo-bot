@@ -14,14 +14,11 @@ const { commandTelemetry } = require('./utils/zoo/telemetry');
 const { memoryPressure } = require('./utils/zoo/memory');
 const zooCutover = require('./utils/zoo/cutover');
 const { enabled: zooV2Enabled } = require('./utils/zoo/migration');
-const { User, getUser } = require('./models/User');
+const { User, getUser, authorizationFields } = require('./models/User');
 const { AUTH_COMMANDS, isAuthorized, sendRules, handleRulesInteraction } = require('./utils/authorization');
 const { isOwner } = require('./utils/helpers');
 
-const {
-  L,
-  setLangCache,
-} = require('./utils/i18n');
+const { L } = require('./utils/i18n');
 
 const {
   activeGambling,
@@ -240,10 +237,15 @@ client.on('messageCreate', async message => {
     );
   }
 
-  if (stopping || !await zooAllowsCommands().catch(() => false) || stopping) {
+  const zooEnabled = zooV2Enabled();
+  const authorizationOnly = commandObj.authorizationOnly?.(message, args);
+  const fields = zooEnabled && commandObj.playerFields;
+  const projection = fields ? { ...authorizationFields, ...fields } : authorizationOnly ? authorizationFields : undefined;
+  const unavailable = () => {
     commandStatus('maintenance');
     return reply(L(uid, 'Zoo ပြုပြင်ထိန်းသိမ်းနေပါသည်။', 'Zoo maintenance is in progress.'));
-  }
+  };
+  if (!zooEnabled && (!await zooAllowsCommands().catch(() => false) || stopping)) return unavailable();
 
   // ========================================
   // ACTIVE GAME PROTECTION
@@ -286,7 +288,7 @@ client.on('messageCreate', async message => {
   const baseName =
     commandObj.names[0].toLowerCase();
 
-  if (zooV2Enabled()) {
+  if (zooEnabled) {
     const pressure = memoryPressure();
     const admissionLimit = pressure === 'normal' ? 8 : pressure === 'elevated' ? 5 : 2;
     if (processingUsers.size >= admissionLimit) {
@@ -347,17 +349,6 @@ client.on('messageCreate', async message => {
     clearTimeout(previous.timeoutId);
   }
 
-  const timeoutId = setTimeout(
-    () => cooldowns.delete(cooldownKey),
-    cooldownAmount
-  );
-
-  cooldowns.set(cooldownKey, {
-    timestamp: nowTime,
-    spamCount: 0,
-    timeoutId,
-  });
-
   // ========================================
   // EXECUTE COMMAND
   // ========================================
@@ -365,13 +356,22 @@ client.on('messageCreate', async message => {
   processingUsers.add(uid);
 
   try {
+    // Read under the player lock so the account cannot predate a previous
+    // command's settlement. Its transaction still checks its own writer fence.
+    const commandRead = zooEnabled
+      ? await zooCutover.readCommandPlayer(mongoose.connection.db, process.env.ZOO_CUTOVER_ID,
+        User.collection.name, uid, projection).catch(() => null)
+      : undefined;
+    if (commandRead === null || stopping) return unavailable();
+
+    const timeoutId = setTimeout(() => cooldowns.delete(cooldownKey), cooldownAmount);
+    cooldowns.set(cooldownKey, { timestamp: Date.now(), spamCount: 0, timeoutId });
+
     const user = await getUser(
       uid,
       message.author.username,
-      { authorizationOnly: commandObj.authorizationOnly?.(message, args) }
+      { projection, commandRead }
     );
-
-    setLangCache(uid, user.lang);
 
     if (
       user.isBanned &&
