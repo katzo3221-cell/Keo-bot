@@ -1,175 +1,855 @@
 {
   "applicationId": "1582344206175830028",
   "species": {
-    "ant": null,
-    "beetle": null,
-    "frog": null,
-    "mouse": null,
-    "chick": null,
-    "duck": null,
-    "bee": null,
-    "butterfly": null,
-    "snail": null,
-    "lizard": null,
-    "fly": null,
-    "mosquito": null,
-    "grasshopper": null,
-    "cricket": null,
-    "worm": null,
-    "ladybug": null,
-    "caterpillar": null,
-    "moth": null,
-    "dragonfly": null,
-    "cockroach": null,
-    "firefly": null,
-    "slug": null,
-    "centipede": null,
-    "millipede": null,
-    "sparrow": null,
-    "pigeon": null,
-    "goldfish": null,
-    "shrimp": null,
-    "crab": null,
-    "clam": null,
-    "rabbit": null,
-    "squirrel": null,
-    "hedgehog": null,
-    "turtle": null,
-    "dove": null,
-    "cat": null,
-    "dog": null,
-    "goat": null,
-    "sheep": null,
-    "pig": null,
-    "cow": null,
-    "horse": null,
-    "donkey": null,
-    "goose": null,
-    "turkey": null,
-    "ferret": null,
-    "guineapig": null,
-    "parrot": null,
-    "chameleon": null,
-    "iguana": null,
-    "mole": null,
-    "rat": null,
-    "raccoondog": null,
-    "koifish": null,
-    "hermitcrab": null,
-    "fox": null,
-    "raccoon": null,
-    "owl": null,
-    "deer": null,
-    "wolf": null,
-    "boar": null,
-    "monkey": null,
-    "bat": null,
-    "swan": null,
-    "penguin": null,
-    "lynx": null,
-    "badger": null,
-    "jackal": null,
-    "coyote": null,
-    "mongoose": null,
-    "meerkat": null,
-    "flamingo": null,
-    "pelican": null,
-    "armadillo": null,
-    "redpanda": null,
-    "kangaroo": null,
-    "koala": null,
-    "hamster": null,
-    "zebra": null,
-    "giraffe": null,
-    "camel": null,
-    "hippo": null,
-    "otter": null,
-    "beaver": null,
-    "peacock": null,
-    "capybara": null,
-    "sloth": null,
-    "alpaca": null,
-    "llama": null,
-    "tapir": null,
-    "anteater": null,
-    "ostrich": null,
-    "axolotl": null,
-    "eagle": null,
-    "crocodile": null,
-    "bear": null,
-    "panda": null,
-    "leopard": null,
-    "gorilla": null,
-    "buffalo": null,
-    "bison": null,
-    "dolphin": null,
-    "seal": null,
-    "cheetah": null,
-    "jaguar": null,
-    "hyena": null,
-    "komododragon": null,
-    "mantaray": null,
-    "polarbear": null,
-    "shark": null,
-    "whale": null,
-    "octopus": null,
-    "cobra": null,
-    "scorpion": null,
-    "spider": null,
-    "falcon": null,
-    "moose": null,
-    "orangutan": null,
-    "orca": null,
-    "giantsquid": null,
-    "lion": null,
-    "tiger": null,
-    "elephant": null,
-    "rhino": null,
-    "panther": null,
-    "whitewolf": null,
-    "bluewhale": null,
-    "mammoth": null,
-    "trex": null,
-    "bronto": null,
-    "unicorn": null,
-    "dragon": null,
-    "phoenix": null,
-    "pegasus": null,
-    "mermaid": null,
-    "spiritfox": null,
-    "icedragon": null,
-    "jadeturtle": null,
-    "thunderlion": null,
-    "suntiger": null,
-    "moonwolf": null,
-    "seadragon": null,
-    "lavadragon": null,
-    "stormbird": null,
-    "darkdragon": null,
-    "stardragon": null,
-    "galaxyphoenix": null,
-    "cosmiclion": null,
-    "infinitedragon": null,
-    "solarwhale": null,
-    "fairy": null,
-    "goldeagle": null,
-    "goldunicorn": null,
-    "divineelephant": null,
-    "rainbowphoenix": null,
-    "timegod": null,
-    "heavenlord": null,
-    "godking": null,
-    "primordialdragon": null,
-    "celestiallord": null,
-    "voiddragon": null,
-    "eternalfox": null,
-    "genesisphoenix": null,
-    "eclipselion": null,
-    "chronosturtle": null,
-    "astralleviathan": null,
-    "phantomwolf": null,
-    "aurorastag": null,
-    "tempesteagle": null,
-    "infinityserpent": null
+    "ant": {
+      "id": "1582580562789408951",
+      "name": "zoo_ant_62e10d5f1d9065f7",
+      "animated": false
+    },
+    "beetle": {
+      "id": "1582580564458741941",
+      "name": "zoo_beetle_9f76382646dbc445",
+      "animated": false
+    },
+    "frog": {
+      "id": "1582580565599854676",
+      "name": "zoo_frog_5246d728fb62b2c4",
+      "animated": false
+    },
+    "mouse": {
+      "id": "1582580567453470862",
+      "name": "zoo_mouse_e470df3294dfebc1",
+      "animated": false
+    },
+    "chick": {
+      "id": "1582580568904966214",
+      "name": "zoo_chick_fc8af87fb64d7c0a",
+      "animated": false
+    },
+    "duck": {
+      "id": "1582580571329142915",
+      "name": "zoo_duck_36090191b6266abc",
+      "animated": false
+    },
+    "bee": {
+      "id": "1582580573090877644",
+      "name": "zoo_bee_c3995b9cd3e4cafb",
+      "animated": false
+    },
+    "butterfly": {
+      "id": "1582580574734782474",
+      "name": "zoo_butterfly_7bb0ad0b18075b6e",
+      "animated": false
+    },
+    "snail": {
+      "id": "1582580575993331795",
+      "name": "zoo_snail_c850d44445a57d5a",
+      "animated": false
+    },
+    "lizard": {
+      "id": "1582580577528324188",
+      "name": "zoo_lizard_a659e39944f5e1fd",
+      "animated": false
+    },
+    "fly": {
+      "id": "1582580579159908423",
+      "name": "zoo_fly_7174679de9bc17f9",
+      "animated": false
+    },
+    "mosquito": {
+      "id": "1582580580674183338",
+      "name": "zoo_mosquito_9d05bbe27efe933b",
+      "animated": false
+    },
+    "grasshopper": {
+      "id": "1582580581991063602",
+      "name": "zoo_grasshopper_53f930afa736d3e3",
+      "animated": false
+    },
+    "cricket": {
+      "id": "1582580583434027162",
+      "name": "zoo_cricket_1f3d26e7f972ac52",
+      "animated": false
+    },
+    "worm": {
+      "id": "1582580584809627678",
+      "name": "zoo_worm_4877c5341a3ae09f",
+      "animated": false
+    },
+    "ladybug": {
+      "id": "1582580586185236620",
+      "name": "zoo_ladybug_b7ba257366224c8b",
+      "animated": false
+    },
+    "caterpillar": {
+      "id": "1582580587611426947",
+      "name": "zoo_caterpillar_b0196372e608bef3",
+      "animated": false
+    },
+    "moth": {
+      "id": "1582580589515640892",
+      "name": "zoo_moth_d73072e2b5fe95d0",
+      "animated": false
+    },
+    "dragonfly": {
+      "id": "1582580591243829340",
+      "name": "zoo_dragonfly_f9d965e91f251977",
+      "animated": false
+    },
+    "cockroach": {
+      "id": "1582580593663938781",
+      "name": "zoo_cockroach_5c876efb5263d600",
+      "animated": false
+    },
+    "firefly": {
+      "id": "1582580595504980060",
+      "name": "zoo_firefly_554b2017a396a3c4",
+      "animated": false
+    },
+    "slug": {
+      "id": "1582580597115846716",
+      "name": "zoo_slug_ff15799b551acbd2",
+      "animated": false
+    },
+    "centipede": {
+      "id": "1582580599657463953",
+      "name": "zoo_centipede_5e33b835269c2c75",
+      "animated": false
+    },
+    "millipede": {
+      "id": "1582580601297444864",
+      "name": "zoo_millipede_ac7e40da95b619d3",
+      "animated": false
+    },
+    "sparrow": {
+      "id": "1582580602622976171",
+      "name": "zoo_sparrow_8a7647a86f7081ad",
+      "animated": false
+    },
+    "pigeon": {
+      "id": "1582580604464140428",
+      "name": "zoo_pigeon_98ca4b67b98289be",
+      "animated": false
+    },
+    "goldfish": {
+      "id": "1582580605835681923",
+      "name": "zoo_goldfish_9bc246eac575d42d",
+      "animated": false
+    },
+    "shrimp": {
+      "id": "1582580607433703424",
+      "name": "zoo_shrimp_7ca041495afabb69",
+      "animated": false
+    },
+    "crab": {
+      "id": "1582580608927006790",
+      "name": "zoo_crab_18d367f79d27e66a",
+      "animated": false
+    },
+    "clam": {
+      "id": "1582580610315067412",
+      "name": "zoo_clam_a4cc9bc2de785469",
+      "animated": false
+    },
+    "rabbit": {
+      "id": "1582580611732738148",
+      "name": "zoo_rabbit_08a75892169384ff",
+      "animated": false
+    },
+    "squirrel": {
+      "id": "1582580613163131041",
+      "name": "zoo_squirrel_3c377bc1daaf7d4d",
+      "animated": false
+    },
+    "hedgehog": {
+      "id": "1582580614912147556",
+      "name": "zoo_hedgehog_78e283536929f9ea",
+      "animated": false
+    },
+    "turtle": {
+      "id": "1582580618057883660",
+      "name": "zoo_turtle_7516e0e17b7d0f78",
+      "animated": false
+    },
+    "dove": {
+      "id": "1582580621841277089",
+      "name": "zoo_dove_88b921be70dd1f87",
+      "animated": false
+    },
+    "cat": {
+      "id": "1582580625955627128",
+      "name": "zoo_cat_c0c31b4dfd9351c7",
+      "animated": false
+    },
+    "dog": {
+      "id": "1582580627491004439",
+      "name": "zoo_dog_7b0460ba01e7df00",
+      "animated": false
+    },
+    "goat": {
+      "id": "1582580628585455638",
+      "name": "zoo_goat_bb8b9c34c920443b",
+      "animated": false
+    },
+    "sheep": {
+      "id": "1582580630334472272",
+      "name": "zoo_sheep_be0d0ceede206f7a",
+      "animated": false
+    },
+    "pig": {
+      "id": "1582580631899082833",
+      "name": "zoo_pig_c30ebdbff6bc3465",
+      "animated": false
+    },
+    "cow": {
+      "id": "1582580633455165480",
+      "name": "zoo_cow_105d31b3633e6ae3",
+      "animated": false
+    },
+    "horse": {
+      "id": "1582580634944143380",
+      "name": "zoo_horse_f1d041b0b56415a4",
+      "animated": false
+    },
+    "donkey": {
+      "id": "1582580639633514516",
+      "name": "zoo_donkey_157e14460d7d82e3",
+      "animated": false
+    },
+    "goose": {
+      "id": "1582580641336266913",
+      "name": "zoo_goose_2b68fe6132aa1d65",
+      "animated": false
+    },
+    "turkey": {
+      "id": "1582580643479429220",
+      "name": "zoo_turkey_2058967cdfc51bff",
+      "animated": false
+    },
+    "ferret": {
+      "id": "1582580644809019463",
+      "name": "zoo_ferret_6ce988cdfa9c3a47",
+      "animated": false
+    },
+    "guineapig": {
+      "id": "1582580646620954664",
+      "name": "zoo_guineapig_8977766a5b84e67f",
+      "animated": false
+    },
+    "parrot": {
+      "id": "1582580648453996554",
+      "name": "zoo_parrot_a87f9d54740845df",
+      "animated": false
+    },
+    "chameleon": {
+      "id": "1582580649951232010",
+      "name": "zoo_chameleon_88361832a12f3421",
+      "animated": false
+    },
+    "iguana": {
+      "id": "1582580651398271016",
+      "name": "zoo_iguana_89084473ae5964ce",
+      "animated": false
+    },
+    "mole": {
+      "id": "1582580652786589796",
+      "name": "zoo_mole_5ae0e1e62a25a8d1",
+      "animated": false
+    },
+    "rat": {
+      "id": "1582580654384877792",
+      "name": "zoo_rat_952527813b3856f7",
+      "animated": false
+    },
+    "raccoondog": {
+      "id": "1582580656112926800",
+      "name": "zoo_raccoondog_a088f6e36a793bdb",
+      "animated": false
+    },
+    "koifish": {
+      "id": "1582580658797150279",
+      "name": "zoo_koifish_eb1171672f9bc201",
+      "animated": false
+    },
+    "hermitcrab": {
+      "id": "1582580661955600474",
+      "name": "zoo_hermitcrab_bb1a7120f7a1eb85",
+      "animated": false
+    },
+    "fox": {
+      "id": "1582580663444578376",
+      "name": "zoo_fox_88a55bacfa640f40",
+      "animated": false
+    },
+    "raccoon": {
+      "id": "1582580665268834505",
+      "name": "zoo_raccoon_4cf32a958d70f40a",
+      "animated": false
+    },
+    "owl": {
+      "id": "1582580666875514880",
+      "name": "zoo_owl_c8297aa5f09445ab",
+      "animated": false
+    },
+    "deer": {
+      "id": "1582580668611821750",
+      "name": "zoo_deer_5264fe057e09bd68",
+      "animated": false
+    },
+    "wolf": {
+      "id": "1582580670214053908",
+      "name": "zoo_wolf_a2017fbab586d78c",
+      "animated": false
+    },
+    "boar": {
+      "id": "1582580671740772423",
+      "name": "zoo_boar_ca05e774916c0e1b",
+      "animated": false
+    },
+    "monkey": {
+      "id": "1582580673489666068",
+      "name": "zoo_monkey_54a8d1bfb69b3852",
+      "animated": false
+    },
+    "bat": {
+      "id": "1582580676765556921",
+      "name": "zoo_bat_b4ad4adf5c6cdc06",
+      "animated": false
+    },
+    "swan": {
+      "id": "1582580678304866394",
+      "name": "zoo_swan_1ebd3fcbdc63c9ff",
+      "animated": false
+    },
+    "penguin": {
+      "id": "1582580679961616485",
+      "name": "zoo_penguin_18d5542eb0092c00",
+      "animated": false
+    },
+    "lynx": {
+      "id": "1582580681417170964",
+      "name": "zoo_lynx_53b2d786a45dab27",
+      "animated": false
+    },
+    "badger": {
+      "id": "1582580683837149337",
+      "name": "zoo_badger_77ec2f1c0747726b",
+      "animated": false
+    },
+    "jackal": {
+      "id": "1582580689981804585",
+      "name": "zoo_jackal_82aceea301b86eab",
+      "animated": false
+    },
+    "coyote": {
+      "id": "1582580691244159058",
+      "name": "zoo_coyote_260ad54a734a0e2c",
+      "animated": false
+    },
+    "mongoose": {
+      "id": "1582580692854898778",
+      "name": "zoo_mongoose_ac4cfd4ea409d554",
+      "animated": false
+    },
+    "meerkat": {
+      "id": "1582580694679556146",
+      "name": "zoo_meerkat_999ae9ba947ac217",
+      "animated": false
+    },
+    "flamingo": {
+      "id": "1582580695954366495",
+      "name": "zoo_flamingo_14eeae3305c1fcc8",
+      "animated": false
+    },
+    "pelican": {
+      "id": "1582580697376235552",
+      "name": "zoo_pelican_6404d938fdc2eb22",
+      "animated": false
+    },
+    "armadillo": {
+      "id": "1582580699079385259",
+      "name": "zoo_armadillo_47b50a7e5ee70c87",
+      "animated": false
+    },
+    "redpanda": {
+      "id": "1582580701398835241",
+      "name": "zoo_redpanda_8b67666979537078",
+      "animated": false
+    },
+    "kangaroo": {
+      "id": "1582580703022022818",
+      "name": "zoo_kangaroo_418e9dda2528bd4a",
+      "animated": false
+    },
+    "koala": {
+      "id": "1582580704913661962",
+      "name": "zoo_koala_ec92defa41fac48e",
+      "animated": false
+    },
+    "hamster": {
+      "id": "1582580706427535400",
+      "name": "zoo_hamster_b124bef1fa48bf3e",
+      "animated": false
+    },
+    "zebra": {
+      "id": "1582580708319432755",
+      "name": "zoo_zebra_d63928e3c483d4a5",
+      "animated": false
+    },
+    "giraffe": {
+      "id": "1582580710068461639",
+      "name": "zoo_giraffe_3ae8109200d1b24e",
+      "animated": false
+    },
+    "camel": {
+      "id": "1582580711414562826",
+      "name": "zoo_camel_4efc923e424da6d5",
+      "animated": false
+    },
+    "hippo": {
+      "id": "1582580712840761374",
+      "name": "zoo_hippo_71527c18bc8364e3",
+      "animated": false
+    },
+    "otter": {
+      "id": "1582580714132734060",
+      "name": "zoo_otter_0c297d3cc31455bb",
+      "animated": false
+    },
+    "beaver": {
+      "id": "1582580715768250369",
+      "name": "zoo_beaver_26385f4527d95e85",
+      "animated": false
+    },
+    "peacock": {
+      "id": "1582580717433520209",
+      "name": "zoo_peacock_694e5550a030051d",
+      "animated": false
+    },
+    "capybara": {
+      "id": "1582580720096907374",
+      "name": "zoo_capybara_411d8915ee56da60",
+      "animated": false
+    },
+    "sloth": {
+      "id": "1582580721170780354",
+      "name": "zoo_sloth_52aa2faa8ade44aa",
+      "animated": false
+    },
+    "alpaca": {
+      "id": "1582580722978521202",
+      "name": "zoo_alpaca_26c3f6d7b594b3f0",
+      "animated": false
+    },
+    "llama": {
+      "id": "1582580724479819838",
+      "name": "zoo_llama_43b37311580efcbf",
+      "animated": false
+    },
+    "tapir": {
+      "id": "1582580725683720294",
+      "name": "zoo_tapir_f23aff71f3ec21c4",
+      "animated": false
+    },
+    "anteater": {
+      "id": "1582580733053116476",
+      "name": "zoo_anteater_6cc44dc6f11e8199",
+      "animated": false
+    },
+    "ostrich": {
+      "id": "1582580734583898305",
+      "name": "zoo_ostrich_5f5db9a44359277a",
+      "animated": false
+    },
+    "axolotl": {
+      "id": "1582580735955566612",
+      "name": "zoo_axolotl_0f91ad6a5f1b72f9",
+      "animated": false
+    },
+    "eagle": {
+      "id": "1582580737276903455",
+      "name": "zoo_eagle_f61a02e7a9d45ae4",
+      "animated": false
+    },
+    "crocodile": {
+      "id": "1582580738962755664",
+      "name": "zoo_crocodile_149f09e24f88e4ac",
+      "animated": false
+    },
+    "bear": {
+      "id": "1582580740367978667",
+      "name": "zoo_bear_c48126fb33536bac",
+      "animated": false
+    },
+    "panda": {
+      "id": "1582580741634531478",
+      "name": "zoo_panda_280a6b13cc3205b2",
+      "animated": false
+    },
+    "leopard": {
+      "id": "1582580742959931414",
+      "name": "zoo_leopard_648d32425dd131aa",
+      "animated": false
+    },
+    "gorilla": {
+      "id": "1582580746294403093",
+      "name": "zoo_gorilla_6a19d2fa3cc30e78",
+      "animated": false
+    },
+    "buffalo": {
+      "id": "1582580748215656478",
+      "name": "zoo_buffalo_6e14a387ef951d5f",
+      "animated": false
+    },
+    "bison": {
+      "id": "1582580749540921426",
+      "name": "zoo_bison_006a9918934d7bf5",
+      "animated": false
+    },
+    "dolphin": {
+      "id": "1582580750828568708",
+      "name": "zoo_dolphin_6f69ce6332dc88da",
+      "animated": false
+    },
+    "seal": {
+      "id": "1582580752149913771",
+      "name": "zoo_seal_f39f0b4fa9e1ae64",
+      "animated": false
+    },
+    "cheetah": {
+      "id": "1582580753928036384",
+      "name": "zoo_cheetah_07df8d272f7f2c3c",
+      "animated": false
+    },
+    "jaguar": {
+      "id": "1582580755618599014",
+      "name": "zoo_jaguar_7ff7bf3a44e64024",
+      "animated": false
+    },
+    "hyena": {
+      "id": "1582580757191463003",
+      "name": "zoo_hyena_5a92b7dabc82f24e",
+      "animated": false
+    },
+    "komododragon": {
+      "id": "1582580758932103319",
+      "name": "zoo_komododrago_1c78f89b222e1bea",
+      "animated": false
+    },
+    "mantaray": {
+      "id": "1582580760462762074",
+      "name": "zoo_mantaray_371e25700e2cb022",
+      "animated": false
+    },
+    "polarbear": {
+      "id": "1582580763558420540",
+      "name": "zoo_polarbear_ccc35fdf0d2ddd6c",
+      "animated": false
+    },
+    "shark": {
+      "id": "1582580765424881895",
+      "name": "zoo_shark_d7f1cdc559f67fc9",
+      "animated": false
+    },
+    "whale": {
+      "id": "1582580766767055031",
+      "name": "zoo_whale_c6f6d9d582c6c2ac",
+      "animated": false
+    },
+    "octopus": {
+      "id": "1582580767962173555",
+      "name": "zoo_octopus_ced7f87e5bc91fed",
+      "animated": false
+    },
+    "cobra": {
+      "id": "1582580769627447537",
+      "name": "zoo_cobra_1bcf88d14d7d473d",
+      "animated": false
+    },
+    "scorpion": {
+      "id": "1582580771032539287",
+      "name": "zoo_scorpion_6997743db9cb3b01",
+      "animated": false
+    },
+    "spider": {
+      "id": "1582580772173381766",
+      "name": "zoo_spider_8f091284bb8dd2c3",
+      "animated": false
+    },
+    "falcon": {
+      "id": "1582580773918347314",
+      "name": "zoo_falcon_6caa5b33b22aad45",
+      "animated": false
+    },
+    "moose": {
+      "id": "1582580776380137532",
+      "name": "zoo_moose_dcdec5c3b1ec2161",
+      "animated": false
+    },
+    "orangutan": {
+      "id": "1582580777642623078",
+      "name": "zoo_orangutan_6e64249e11b8d82c",
+      "animated": false
+    },
+    "orca": {
+      "id": "1582580779165417522",
+      "name": "zoo_orca_8a23f06ec4cc7384",
+      "animated": false
+    },
+    "giantsquid": {
+      "id": "1582580780717310112",
+      "name": "zoo_giantsquid_a7c429f23a12aebd",
+      "animated": false
+    },
+    "lion": {
+      "id": "1582580782680248379",
+      "name": "zoo_lion_1426fa401896f7f4",
+      "animated": false
+    },
+    "tiger": {
+      "id": "1582580783934079037",
+      "name": "zoo_tiger_a19c115b4cc8a8ec",
+      "animated": false
+    },
+    "elephant": {
+      "id": "1582580785578254336",
+      "name": "zoo_elephant_370a61194c2ae649",
+      "animated": false
+    },
+    "rhino": {
+      "id": "1582580787969261568",
+      "name": "zoo_rhino_75b3484df0a14b74",
+      "animated": false
+    },
+    "panther": {
+      "id": "1582580790640910476",
+      "name": "zoo_panther_7f58c22c2e03ac4e",
+      "animated": false
+    },
+    "whitewolf": {
+      "id": "1582580792616558745",
+      "name": "zoo_whitewolf_6321956207cba670",
+      "animated": false
+    },
+    "bluewhale": {
+      "id": "1582580794264658151",
+      "name": "zoo_bluewhale_b45a11140ba0ec9a",
+      "animated": false
+    },
+    "mammoth": {
+      "id": "1582580795757953145",
+      "name": "zoo_mammoth_e84ffc6440f2f067",
+      "animated": false
+    },
+    "trex": {
+      "id": "1582580799163728073",
+      "name": "zoo_trex_bf21753b887a9fda",
+      "animated": false
+    },
+    "bronto": {
+      "id": "1582580800535134310",
+      "name": "zoo_bronto_db75a4bf7833445b",
+      "animated": false
+    },
+    "unicorn": {
+      "id": "1582580802422841384",
+      "name": "zoo_unicorn_6f2e3a038ff865ff",
+      "animated": false
+    },
+    "dragon": {
+      "id": "1582580803886653440",
+      "name": "zoo_dragon_76fa6cfa8dec4ff7",
+      "animated": false
+    },
+    "phoenix": {
+      "id": "1582580805593464945",
+      "name": "zoo_phoenix_2a4536d4abac702a",
+      "animated": false
+    },
+    "pegasus": {
+      "id": "1582580807237767269",
+      "name": "zoo_pegasus_7b3f362a77130624",
+      "animated": false
+    },
+    "mermaid": {
+      "id": "1582580808722677812",
+      "name": "zoo_mermaid_223dbb2c10bfa759",
+      "animated": false
+    },
+    "spiritfox": {
+      "id": "1582580810199076977",
+      "name": "zoo_spiritfox_e044a176c68971f2",
+      "animated": false
+    },
+    "icedragon": {
+      "id": "1582580811893309621",
+      "name": "zoo_icedragon_2dfc6603e8bd7004",
+      "animated": false
+    },
+    "jadeturtle": {
+      "id": "1582580813537484910",
+      "name": "zoo_jadeturtle_e74eaf3e0a1a3585",
+      "animated": false
+    },
+    "thunderlion": {
+      "id": "1582580815379038241",
+      "name": "zoo_thunderlion_b8971bb2545806ca",
+      "animated": true
+    },
+    "suntiger": {
+      "id": "1582580816725414019",
+      "name": "zoo_suntiger_e9ab6b6fd8b83407",
+      "animated": true
+    },
+    "moonwolf": {
+      "id": "1582580818633822300",
+      "name": "zoo_moonwolf_6ae75b6a2e9d2754",
+      "animated": true
+    },
+    "seadragon": {
+      "id": "1582580820340772875",
+      "name": "zoo_seadragon_0376aaaa03c86f9d",
+      "animated": true
+    },
+    "lavadragon": {
+      "id": "1582580822240927866",
+      "name": "zoo_lavadragon_725bf3a582395851",
+      "animated": true
+    },
+    "stormbird": {
+      "id": "1582580823595548674",
+      "name": "zoo_stormbird_13dbd81796bb71e3",
+      "animated": true
+    },
+    "darkdragon": {
+      "id": "1582580825260687491",
+      "name": "zoo_darkdragon_6d00ca4d1cf22511",
+      "animated": true
+    },
+    "stardragon": {
+      "id": "1582580826481365147",
+      "name": "zoo_stardragon_ced006d124fc870a",
+      "animated": true
+    },
+    "galaxyphoenix": {
+      "id": "1582580828276264960",
+      "name": "zoo_galaxyphoen_509575d5559131a3",
+      "animated": true
+    },
+    "cosmiclion": {
+      "id": "1582580829681360968",
+      "name": "zoo_cosmiclion_bfe69d5b96a2fd7b",
+      "animated": true
+    },
+    "infinitedragon": {
+      "id": "1582580831250284686",
+      "name": "zoo_infinitedra_c431094677c12505",
+      "animated": true
+    },
+    "solarwhale": {
+      "id": "1582580832659570688",
+      "name": "zoo_solarwhale_3787d18c4d5932aa",
+      "animated": true
+    },
+    "fairy": {
+      "id": "1582580834148290580",
+      "name": "zoo_fairy_fc4cc604f917fb36",
+      "animated": false
+    },
+    "goldeagle": {
+      "id": "1582580836123803658",
+      "name": "zoo_goldeagle_7b745c6b1150f776",
+      "animated": false
+    },
+    "goldunicorn": {
+      "id": "1582580837692739614",
+      "name": "zoo_goldunicorn_8e2d43daa5dea187",
+      "animated": true
+    },
+    "divineelephant": {
+      "id": "1582580842809790474",
+      "name": "zoo_divineeleph_04be0eb8b71e60ee",
+      "animated": true
+    },
+    "rainbowphoenix": {
+      "id": "1582580844940492883",
+      "name": "zoo_rainbowphoe_f7a31578369b2e4e",
+      "animated": true
+    },
+    "timegod": {
+      "id": "1582580846454378526",
+      "name": "zoo_timegod_d07926af709af8f9",
+      "animated": true
+    },
+    "heavenlord": {
+      "id": "1582580848023310356",
+      "name": "zoo_heavenlord_6e0d5a59a94abd5f",
+      "animated": true
+    },
+    "godking": {
+      "id": "1582580849428398091",
+      "name": "zoo_godking_8b10d5e268b2c14c",
+      "animated": true
+    },
+    "primordialdragon": {
+      "id": "1582580851605110864",
+      "name": "zoo_primordiald_52a6b799a1bf2f06",
+      "animated": true
+    },
+    "celestiallord": {
+      "id": "1582580853203148890",
+      "name": "zoo_celestiallo_6c8cf2c23024e035",
+      "animated": true
+    },
+    "voiddragon": {
+      "id": "1582580856084635738",
+      "name": "zoo_voiddragon_a91c9b2a58e1be63",
+      "animated": true
+    },
+    "eternalfox": {
+      "id": "1582580858240507954",
+      "name": "zoo_eternalfox_bfa21a5423126747",
+      "animated": true
+    },
+    "genesisphoenix": {
+      "id": "1582580860106969310",
+      "name": "zoo_genesisphoe_c5716fa7fe6eefd5",
+      "animated": true
+    },
+    "eclipselion": {
+      "id": "1582580861474177146",
+      "name": "zoo_eclipselion_6b51bc952068d34c",
+      "animated": true
+    },
+    "chronosturtle": {
+      "id": "1582580864867377223",
+      "name": "zoo_chronosturt_78faafdbe203b331",
+      "animated": true
+    },
+    "astralleviathan": {
+      "id": "1582580865945575496",
+      "name": "zoo_astrallevia_b513e2e63121ab96",
+      "animated": true
+    },
+    "phantomwolf": {
+      "id": "1582580867778482187",
+      "name": "zoo_phantomwolf_0f50b798f7ad2a3f",
+      "animated": true
+    },
+    "aurorastag": {
+      "id": "1582580869216866456",
+      "name": "zoo_aurorastag_7f968f100b291445",
+      "animated": true
+    },
+    "tempesteagle": {
+      "id": "1582580870827606126",
+      "name": "zoo_tempesteagl_0603efbdf4511b4c",
+      "animated": true
+    },
+    "infinityserpent": {
+      "id": "1582580872312393759",
+      "name": "zoo_infinityser_dd29a3cfaf6b4c86",
+      "animated": true
+    }
   }
 }

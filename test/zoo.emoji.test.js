@@ -27,12 +27,13 @@ function applicationFor(emoji, id = applicationId) {
   } } };
 }
 
-test('the staged manifest lists all 170 catalog IDs without fabricating Discord IDs', () => {
+test('the staging application manifest covers all 170 catalog species', () => {
   assert.equal(stagingManifest.applicationId, '1582344206175830028');
   assert.deepEqual(Object.keys(stagingManifest.species), species.map(animal => animal.id));
-  assert.ok(Object.values(stagingManifest.species).every(value => value === null));
   const result = parseEmojiManifest(stagingManifest);
-  assert.equal(result.entries.size, 0);
+  assert.equal(result.entries.size, 170);
+  assert.equal(result.invalid.size, 0);
+  assert.equal([...result.entries.values()].filter(entry => entry.animated).length, 30);
   assert.deepEqual(result.errors, []);
 });
 
@@ -40,14 +41,14 @@ test('all 170 species render an application-verified static or animated emoji', 
   let fetches = 0;
   const application = applicationFor(() => {
     fetches++;
-    return new Map(Object.values(manifest.species).map(emoji => [emoji.id, emoji]));
-  });
-  const resolver = createEmojiResolver(application, { read: async () => manifest });
+    return new Map(Object.values(stagingManifest.species).map(emoji => [emoji.id, emoji]));
+  }, stagingManifest.applicationId);
+  const resolver = createEmojiResolver(application, { read: async () => stagingManifest });
   assert.equal(resolver.get('ant'), byId.ant.emoji);
   await resolver.refresh();
   assert.equal(fetches, 1);
   for (const animal of species) {
-    const entry = manifest.species[animal.id];
+    const entry = stagingManifest.species[animal.id];
     assert.equal(resolver.get(animal.id), `<${entry.animated ? 'a' : ''}:${entry.name}:${entry.id}>`);
   }
   assert.equal(resolver.get('zoo-boss'), '🐲');
@@ -84,7 +85,8 @@ test('unavailable, deleted, wrong-application, and unverified emojis fall back w
   await wrong.refresh();
   assert.equal(wrong.get('ant'), byId.ant.emoji);
 
-  const omitted = createEmojiResolver(applicationFor(unexpected, stagingManifest.applicationId), { read: async () => stagingManifest });
+  const pendingManifest = { applicationId, species: { ant: null } };
+  const omitted = createEmojiResolver(applicationFor(unexpected), { read: async () => pendingManifest });
   await omitted.refresh();
   assert.equal(omitted.get('ant'), byId.ant.emoji);
   assert.equal(unownedFetches, 0);
