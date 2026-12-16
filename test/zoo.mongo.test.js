@@ -225,14 +225,30 @@ testing('crate opening and shard claims are bounded and idempotent on a real rep
   assert.equal((await read(id)).zooV2.shards, 20);
 });
 
-testing('real battle settlement survives rendering failure without reissuing rewards', async t => {
+testing('real battle settlement survives rendering and attachment failures without reissuing rewards', async t => {
   const id = await player({}, { owned: { ant: 1, tiger: 1, snail: 1 }, team: ['ant','tiger','snail'] });
-  const run = action(id);
+  const run = { ...action(id), id: `zoo:${randomUUID()}` };
   const outcome = await battle.pve(run, 'easy');
   const before = await read(id);
+  const { replacements } = require('../commands/zoo/v2');
+  const command = replacements.find(entry => entry.names[0] === 'battle');
+  const replies = [];
+  const message = { id: run.id.slice(4), author: { id }, mentions: { users: { first: () => null } },
+    async reply(payload) {
+      replies.push(payload);
+      if (payload.files) throw Object.assign(new Error('fixture attachment failure'), { code: 50013 });
+    },
+  };
   const canvas = require('@napi-rs/canvas');
-  t.mock.method(canvas, 'createCanvas', () => { throw new Error('render failed'); });
-  assert.equal(await require('../utils/zoo/render').render(outcome.outcome), null);
+  const failedCanvas = t.mock.method(canvas, 'createCanvas', () => { throw new Error('fixture render failure'); });
+  await command.execute(message, ['solo', 'easy'], before);
+  failedCanvas.mock.restore();
+  await command.execute(message, ['solo', 'easy'], before);
+  assert.equal(replies.length, 3);
+  assert.equal(replies[0].files, undefined);
+  assert.equal(replies[1].files[0].name, 'battle.png');
+  assert.deepEqual(replies[2], replies[0]);
+  assert.equal(replies[1].content, replies[0].content);
   assert.deepEqual(await battle.pve(run, 'easy'), outcome);
   assert.equal((await read(id)).balance, before.balance);
   assert.equal(await battle.BattleRecord.countDocuments({ _id: run.id }), 1);

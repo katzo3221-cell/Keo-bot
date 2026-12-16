@@ -21,7 +21,7 @@ const { stats, teamPower } = require('../../utils/zoo/battle');
 const { CutoverError } = require('../../utils/zoo/cutover');
 const { Operation, stateOf, requireZoo, ZooError } = require('../../utils/zoo/store');
 const { generator, seed } = require('../../utils/zoo/random');
-const { render } = require('../../utils/zoo/render');
+const { render, reportBattleRender } = require('../../utils/zoo/render');
 const { animalEmoji } = require('../../utils/zoo/discord-emoji');
 const { getLuck } = require('../../utils/luck');
 const { L } = require('../../utils/i18n');
@@ -95,6 +95,19 @@ function skills(animal, user) {
 
 function title(animal, user) {
   return L(user, animal.nameMm ?? animal.name, animal.name);
+}
+
+function displayTeam(client, team = [], separator) {
+  return team.map(entry => {
+    if (Object.hasOwn(catalog.byId, entry)) return `${animalEmoji(client, entry)} \`${entry}\``;
+    const match = /^\d+:([a-z0-9]+):\d+$/.exec(entry);
+    if (match && catalog.byId[match[1]]?.kind === 'unique') {
+      const id = match[1];
+      return `${animalEmoji(client, id)} \`${id}\` (\`${entry}\`)`;
+    }
+    const label = /^[a-z0-9:_-]+$/i.test(entry) ? entry : '?';
+    return `${animalEmoji(client, null)} \`${label}\``;
+  }).join(separator);
 }
 
 function zooPages(lines) {
@@ -365,11 +378,17 @@ const replacements = [
       ...Object.entries(user.rings ?? {}).filter(([, count]) => count > 0).map(([id, count]) => `💍 ${id} ×${count}`),
     ]);
   }),
-  command(['team','select'], async ({ args, user, action, tell, t }) => {
+  command(['team','select'], async ({ args, user, action, message, tell, t }) => {
     const zoo = stateOf(user);
-    if (!args.length) return tell(zoo.team.join(' · ') || '`kteam <id> <id> <id>`');
-    const result = await battle.setTeam(action, args[0] === 'clear' ? [] : args);
-    return tell(t('အသင်း သိမ်းဆည်းပြီးပါပြီ။', 'Team saved.') + ' ' + result.team.join(' · '));
+    const empty = t('အသင်း မရှိသေးပါ။', 'No team selected.');
+    if (!args.length) return tell(displayTeam(message.client, zoo.team, ' · ') || `${empty} \`kteam <id> <id> <id>\``);
+    const subcommand = args[0].toLowerCase();
+    const picks = ['add', 'set'].includes(subcommand) ? args.slice(1) : args;
+    requireZoo(picks.length > 0, 'invalid-team');
+    const result = await battle.setTeam(action, subcommand === 'clear' ? [] : picks);
+    const selected = displayTeam(message.client, result.team, ' · ');
+    return tell(selected ? `${t('အသင်း သိမ်းဆည်းပြီးပါပြီ။', 'Team saved.')} ${selected}` :
+      t('အသင်းကို ဖျက်လိုက်ပါပြီ။', 'Team cleared.'));
   }),
 ];
 
@@ -385,10 +404,15 @@ async function showBattle(ctx, result) {
   const content = `${result.label ? result.label + '\n' : ''}${status}\n${summary}${reward}${result.levelUpText ?? ''}`;
   const png = await render(outcome);
   if (png) {
+    const started = performance.now();
     try {
-      return await message.reply({ content, files: [{ attachment: png, name: 'battle.png' }], allowedMentions: mentions });
+      const reply = await message.reply({ content, files: [{ attachment: png, name: 'battle.png' }], allowedMentions: mentions });
+      reportBattleRender('attachment-sent', { durationMs: Math.round(performance.now() - started), pngBytes: png.length });
+      return reply;
     } catch (error) {
-      if (![50013, 50035].includes(error?.code)) throw error;
+      reportBattleRender('attachment-failed', { durationMs: Math.round(performance.now() - started),
+        discordCode: Number.isSafeInteger(error?.code) ? error.code : undefined,
+        httpStatus: Number.isSafeInteger(error?.status) ? error.status : undefined });
     }
   }
   return ctx.tell(content);
@@ -609,12 +633,17 @@ const commands = [
       ...offers.map(row => `\`${row._id}\` · ${row.terms.asset.id ?? row.terms.asset.serial} ×${row.terms.remaining} · ${format(row.terms.bid?.coins ?? row.terms.unit)} coins`),
     ]);
   })),
-  command(['formation'], async ({ action, user, args, tell }) => {
+  command(['formation'], async ({ action, user, args, message, tell, t }) => {
     const zoo = stateOf(user);
-    if (!args.length) return tell(`Front / Back / Back · ${zoo.team.join(' / ')}`);
-    requireZoo(args.length === 3 && new Set(args).size === 3 && args.every(x => /^(1|2|3)$/.test(x)), 'invalid-team');
+    if (!args.length) {
+      const team = displayTeam(message.client, zoo.team, ' / ');
+      return tell(team ? `${t('ရှေ့ / နောက် / နောက်', 'Front / Back / Back')} · ${team}` :
+        t('အသင်း မရှိသေးပါ။', 'No team selected.'));
+    }
+    requireZoo(zoo.team?.length === 3 && args.length === 3 && new Set(args).size === 3 &&
+      args.every(x => /^(1|2|3)$/.test(x)), 'invalid-team');
     const result = await battle.setTeam(action, args.map(position => zoo.team[Number(position)-1]));
-    return tell(result.team.join(' / '));
+    return tell(displayTeam(message.client, result.team, ' / '));
   }),
   command(['strategy'], async ({ args, action, user, tell }) => {
     if (!args[0]) return tell(`${stateOf(user).strategy} · \`kstrategy balanced|aggressive|defensive|assassin|counter\``);

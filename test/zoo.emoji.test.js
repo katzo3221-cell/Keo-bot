@@ -8,7 +8,8 @@ const { test } = require('node:test');
 const { species, byId } = require('../data/zoo/catalog');
 const { isAnimated, parseEmojiManifest } = require('../data/zoo/emoji-manifest');
 const { createEmojiResolver, warmZooEmojis } = require('../utils/zoo/discord-emoji');
-const { replacements, zooPages } = require('../commands/zoo/v2');
+const { commands, replacements, zooPages } = require('../commands/zoo/v2');
+const battle = require('../utils/zoo/battleService');
 const stagingManifest = require('../staging/zoo-v2/discord-emoji.staging.json');
 
 const applicationId = '1900000000000000000';
@@ -52,6 +53,44 @@ test('all 170 species render an application-verified static or animated emoji', 
     assert.equal(resolver.get(animal.id), `<${entry.animated ? 'a' : ''}:${entry.name}:${entry.id}>`);
   }
   assert.equal(resolver.get('zoo-boss'), '🐲');
+});
+
+test('team, select and formation replies use verified emojis and keep Unique serials and fallbacks', async t => {
+  const oldGate = process.env.ZOO_V2_ENABLED;
+  const oldFile = process.env.ZOO_DISCORD_EMOJI_MANIFEST;
+  t.after(() => {
+    if (oldGate === undefined) delete process.env.ZOO_V2_ENABLED;
+    else process.env.ZOO_V2_ENABLED = oldGate;
+    if (oldFile === undefined) delete process.env.ZOO_DISCORD_EMOJI_MANIFEST;
+    else process.env.ZOO_DISCORD_EMOJI_MANIFEST = oldFile;
+  });
+  process.env.ZOO_V2_ENABLED = '1';
+  process.env.ZOO_DISCORD_EMOJI_MANIFEST = join(__dirname, '../staging/zoo-v2/discord-emoji.staging.json');
+  const { ant, voiddragon } = stagingManifest.species;
+  const client = { application: applicationFor(() => new Map([[ant.id, ant], [voiddragon.id, voiddragon]]), stagingManifest.applicationId) };
+  await warmZooEmojis(client);
+  const english = { lang: 'en', zooV2: { version: 2, team: ['ant', 'bee', '1:voiddragon:001'] } };
+  const burmese = { ...english, lang: 'mm' };
+  const message = { id: 'test-team', author: { id: 'fixture' }, client, async reply(payload) { return payload.content; } };
+  const team = replacements.find(entry => entry.names.includes('team'));
+  const select = replacements.find(entry => entry.names.includes('select'));
+  const formation = commands.find(entry => entry.names.includes('formation'));
+  const labels = [`<:${ant.name}:${ant.id}> \`ant\``, `${byId.bee.emoji} \`bee\``,
+    `<a:${voiddragon.name}:${voiddragon.id}> \`voiddragon\` (\`1:voiddragon:001\`)`];
+  assert.equal(await team.execute(message, [], english), labels.join(' · '));
+  assert.equal(await select.execute(message, [], burmese), labels.join(' · '));
+  const save = t.mock.method(battle, 'setTeam', async (_action, picks) => ({ team: picks }));
+  assert.equal(await team.execute(message, ['set', ...english.zooV2.team], english), `Team saved. ${labels.join(' · ')}`);
+  assert.equal(await select.execute(message, ['add', ...english.zooV2.team], burmese), `အသင်း သိမ်းဆည်းပြီးပါပြီ။ ${labels.join(' · ')}`);
+  assert.equal(await formation.execute(message, [], burmese), `ရှေ့ / နောက် / နောက် · ${labels.join(' / ')}`);
+  assert.equal(await formation.execute(message, ['3','1','2'], english), [labels[2], labels[0], labels[1]].join(' / '));
+  assert.deepEqual(save.mock.calls.map(call => call.arguments[1]), [english.zooV2.team, english.zooV2.team,
+    ['1:voiddragon:001', 'ant', 'bee']]);
+  assert.equal(await team.execute(message, ['clear'], english), 'Team cleared.');
+  const empty = { ...english, zooV2: { version: 2, team: [] } };
+  assert.match(await team.execute(message, [], empty), /No team selected/);
+  assert.equal(await formation.execute(message, [], empty), 'No team selected.');
+  assert.equal(await team.execute(message, [], { ...english, zooV2: { version: 2, team: ['1:unknown:001'] } }), '🐲 \`1:unknown:001\`');
 });
 
 test('unavailable, deleted, wrong-application, and unverified emojis fall back without blocking replies', async () => {

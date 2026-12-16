@@ -2,6 +2,7 @@
 
 const { test } = require('node:test');
 const assert = require('node:assert/strict');
+const { setTimeout: delay } = require('node:timers/promises');
 const { config, validateWeights } = require('../data/zoo/config');
 const catalog = require('../data/zoo/catalog');
 const original = require('../data/animals');
@@ -240,6 +241,105 @@ test('final Canvas uses one surface and one encode at a time during a burst', as
   assert.equal(surfaces, 1);
   assert.equal(maximum, 1);
   for (const png of pngs) assert.deepEqual([png.readUInt32BE(16), png.readUInt32BE(20)], [720, 480]);
+});
+
+test('a running render can still attach after a queued battle times out', async t => {
+  const canvas = require('@napi-rs/canvas');
+  const create = canvas.createCanvas;
+  const encoding = Promise.withResolvers();
+  const resume = Promise.withResolvers();
+  const logs = t.mock.method(console, 'info', () => {});
+  let encodes = 0;
+  t.mock.method(canvas, 'createCanvas', (...args) => {
+    const surface = create(...args);
+    return {
+      getContext: (...options) => surface.getContext(...options),
+      async encode(...options) {
+        encodes++;
+        encoding.resolve();
+        await resume.promise;
+        return surface.encode(...options);
+      },
+    };
+  });
+  const outcome = { winner: 0, rounds: 1, teams: [[{ id: 'ant', hp: 50, maxHp: 100 }]] };
+  const first = render(outcome);
+  await encoding.promise;
+  const waiting = render(outcome);
+  try {
+    await delay(1450);
+    assert.equal(await waiting, null);
+    assert.equal(encodes, 1);
+    assert.ok(logs.mock.calls.some(({ arguments: [, metadata] }) => metadata?.event === 'queue-timeout'));
+  } finally {
+    resume.resolve();
+  }
+  assert.equal((await first).readUInt32BE(16), 720);
+});
+
+test('a settled battle reply attaches the PNG or falls back to the same text when Discord rejects it', async t => {
+  const battle = require('../utils/zoo/battleService');
+  const { replacements } = require('../commands/zoo/v2');
+  const command = replacements.find(entry => entry.names[0] === 'battle');
+  const result = { coins: 80, battleExp: 7, outcome: { winner: 0, rounds: 4,
+    teams: [[{ id: 'ant', hp: 10, maxHp: 20 }], [{ id: 'bee', hp: 0, maxHp: 20 }]] } };
+  const settled = structuredClone(result);
+  const settlement = t.mock.method(battle, 'pve', async () => result);
+  const logs = t.mock.method(console, 'info', () => {});
+  const replies = [];
+  let rejectAttachment = false;
+  const message = { id: 'fixture-battle', author: { id: 'fixture' }, mentions: { users: { first: () => null } },
+    async reply(payload) {
+      replies.push(payload);
+      if (rejectAttachment && payload.files) {
+        throw Object.assign(new Error('sensitive fixture payload'), { code: 40005, status: 413 });
+      }
+    },
+  };
+  const user = { lang: 'en' };
+  await command.execute(message, ['solo','easy'], user);
+  assert.equal(replies[0].files[0].name, 'battle.png');
+  assert.deepEqual([replies[0].files[0].attachment.readUInt32BE(16), replies[0].files[0].attachment.readUInt32BE(20)], [720, 480]);
+  assert.match(replies[0].content, /Team 1 wins.*\n.*\n.*\n\+80 coins/);
+  assert.equal(settlement.mock.callCount(), 1);
+
+  rejectAttachment = true;
+  await command.execute({ ...message, id: 'fixture-battle-2' }, ['solo','easy'], user);
+  assert.ok(replies[1].files);
+  assert.deepEqual(replies[2], { content: replies[0].content, allowedMentions: replies[0].allowedMentions });
+  assert.equal(settlement.mock.callCount(), 2);
+  assert.deepEqual(result, settled);
+  const failure = logs.mock.calls.map(call => call.arguments[1]).find(metadata => metadata?.event === 'attachment-failed');
+  assert.deepEqual(failure, { event: 'attachment-failed', durationMs: failure?.durationMs, discordCode: 40005, httpStatus: 413 });
+});
+
+test('the renderer classifies native, sprite and encoding failures without logging error payloads', async t => {
+  const native = require('@napi-rs/canvas');
+  const loader = require('node:module');
+  const load = loader._load;
+  const create = native.createCanvas;
+  const logs = t.mock.method(console, 'info', () => {});
+  const outcome = { winner: 0, rounds: 1, teams: [[{ id: 'astralleviathan', hp: 50, maxHp: 100 }]] };
+  const privateError = new Error('private fixture text');
+  const failLoad = t.mock.method(loader, '_load', function (request, ...args) {
+    if (request === '@napi-rs/canvas') throw privateError;
+    return load.call(this, request, ...args);
+  });
+  assert.equal(await render(outcome), null);
+  failLoad.mock.restore();
+
+  t.mock.method(native, 'loadImage', async () => { throw privateError; });
+  assert.ok(await render(outcome), 'a failed sprite decode should still produce a PNG');
+  t.mock.method(native, 'createCanvas', (...args) => {
+    const surface = create(...args);
+    return { getContext: (...options) => surface.getContext(...options), async encode() { throw privateError; } };
+  });
+  assert.equal(await render(outcome), null);
+  const events = logs.mock.calls.map(call => call.arguments[1]);
+  for (const event of ['native-canvas-load', 'sprite-fallback', 'png-encode']) {
+    assert.ok(events.some(details => details?.event === event), `missing ${event}`);
+  }
+  assert.ok(!JSON.stringify(events).includes(privateError.message));
 });
 
 test('ranked configuration and rating arithmetic preserve the approved checkpoints', () => {
