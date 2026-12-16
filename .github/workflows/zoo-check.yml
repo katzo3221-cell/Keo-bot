@@ -58,7 +58,7 @@ jobs:
               PRIOR_SHA="$(git merge-base HEAD origin/main)"
             fi
             paths="$(git diff --name-only "$PRIOR_SHA" HEAD)"
-            if grep -Eq '^(index\.js$|package(-lock)?\.json$|models/|utils/zoo/|utils/authorization\.js$|utils/quizStore\.js$|test/quiz\.mongo\.test\.js$|commands/zoo/|data/(animals\.js$|zoo/)|scripts/staging/zoo-(stage|hosted-db)\.js$|scripts/zoo-(cutover|migrate|perf)\.js$|scripts/test-support/zoo-perf-|test/zoo\.(mongo|hosted\.mongo|final\.mongo|process|rollback)\.test\.js$)' <<< "$paths"; then
+            if grep -Eq '^(index\.js$|package(-lock)?\.json$|models/|utils/zoo/|utils/authorization\.js$|utils/quizStore\.js$|test/quiz\.mongo\.test\.js$|commands/zoo/|data/(animals\.js$|zoo/)|scripts/staging/zoo-(stage|hosted-db)\.js$|scripts/zoo-(cutover|migrate|perf)\.js$|\.github/workflows/zoo-check\.yml$|scripts/test-support/zoo-perf-|test/zoo\.test\.js$|test/zoo\.(perf|mongo|hosted\.mongo|final\.mongo|process|rollback)\.test\.js$)' <<< "$paths"; then
               database=true
             fi
           fi
