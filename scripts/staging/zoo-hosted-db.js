@@ -1,5 +1,6 @@
 'use strict';
 
+const { mongo: { MongoServerError } } = require('mongoose');
 const cutover = require('../../utils/zoo/cutover');
 
 class StagingError extends Error {}
@@ -13,6 +14,41 @@ const hosted = Object.freeze({
 });
 const stamp = 'synthetic-zoo-staging-v1';
 const cutoverId = /^[0-9a-f]{8}(?:-[0-9a-f]{4}){3}-[0-9a-f]{12}$/;
+const mongoSteps = new WeakMap();
+// Server responses can contain arbitrary text. Only emit known public code names.
+const mongoCodeNames = new Set([
+  'AtlasError', 'AuthenticationFailed', 'BadValue', 'CommandNotFound', 'CommandNotSupported',
+  'DuplicateKey', 'ExceededTimeLimit', 'HostUnreachable', 'IllegalOperation', 'Interrupted',
+  'InvalidNamespace', 'InvalidOptions', 'LockTimeout', 'MaxTimeMSExpired', 'NamespaceExists',
+  'NamespaceNotFound', 'NoSuchTransaction', 'NotWritablePrimary', 'OperationNotSupportedInTransaction',
+  'PrimarySteppedDown', 'ReadConcernMajorityNotAvailableYet', 'SnapshotTooOld', 'SnapshotUnavailable',
+  'TransactionExceededLifetimeLimitSeconds', 'TransactionTooLargeForCache', 'Unauthorized',
+  'WriteConcernFailed', 'WriteConflict',
+]);
+
+async function hostedMongoStep(step, run) {
+  try {
+    return await run();
+  } catch (error) {
+    // Keep the original error for MongoDB transaction retries and concurrent-prepare recovery.
+    if (error instanceof Error && !mongoSteps.has(error)) mongoSteps.set(error, step);
+    throw error;
+  }
+}
+
+function hostedMongoDiagnostic(error) {
+  const step = mongoSteps.get(error);
+  if (!step) return null;
+  const visited = new Set();
+  for (let cause = error; cause instanceof Error && !visited.has(cause); cause = cause.cause) {
+    visited.add(cause);
+    if (cause instanceof MongoServerError) {
+      return { step, code: Number.isSafeInteger(cause.code) ? cause.code : null,
+        codeName: mongoCodeNames.has(cause.codeName) ? cause.codeName : null };
+    }
+  }
+  return { step, code: null, codeName: null };
+}
 
 function hostedTarget(environment) {
   if (environment.ZOO_STAGE_HOSTED_APPROVED !== '1') throw new StagingError('Hosted staging approval gate is closed');
@@ -72,25 +108,26 @@ function hostedApproval(action, environment) {
 }
 
 async function hostedState(db, session) {
-  const proof = await db.collection('zoo_stage_provenance').findOne({ _id: stamp }, { session });
-  const marker = await cutover.control(db, session);
+  const proof = await hostedMongoStep('read-synthetic-provenance', () =>
+    db.collection('zoo_stage_provenance').findOne({ _id: stamp }, { session }));
+  const marker = await hostedMongoStep('read-cutover-marker', () => cutover.control(db, session));
   if (!proof && !marker) return null;
   if (!proof || !marker || marker.id !== proof.cutoverId || !cutoverId.test(marker.id) || marker.protocol !== 1 ||
       !['active', 'paused'].includes(marker.phase) || !Number.isSafeInteger(marker.generation) || marker.generation < 1) {
     throw new StagingError('Unrecognized synthetic staging provenance or cutover marker');
   }
-  await cutover.assertWriterFences(db, marker, session);
+  await hostedMongoStep('read-writer-fences', () => cutover.assertWriterFences(db, marker, session));
   return marker;
 }
 
 function readState(db) {
-  return cutover.sessionTransaction(db, session => hostedState(db, session));
+  return hostedMongoStep('read-staging-transaction', () => cutover.sessionTransaction(db, session => hostedState(db, session)));
 }
 
 async function initialize(db) {
   const existing = await readState(db);
   if (existing) return existing;
-  if (await db.listCollections({}, { nameOnly: true }).hasNext()) {
+  if (await hostedMongoStep('list-staging-collections', () => db.listCollections({}, { nameOnly: true }).hasNext())) {
     // Another initializer may have committed since the first read.
     const initialized = await readState(db);
     if (initialized) return initialized;
@@ -98,13 +135,14 @@ async function initialize(db) {
   }
 
   try {
-    return await cutover.sessionTransaction(db, async session => {
+    return await hostedMongoStep('initialize-staging-transaction', () => cutover.sessionTransaction(db, async session => {
       const initialized = await hostedState(db, session);
       if (initialized) return initialized;
-      const marker = await cutover.prepare(db, session);
-      await db.collection('zoo_stage_provenance').insertOne({ _id: stamp, cutoverId: marker.id, createdAt: new Date() }, { session });
+      const marker = await hostedMongoStep('insert-cutover-and-fences', () => cutover.prepare(db, session));
+      await hostedMongoStep('insert-synthetic-provenance', () => db.collection('zoo_stage_provenance')
+        .insertOne({ _id: stamp, cutoverId: marker.id, createdAt: new Date() }, { session }));
       return marker;
-    });
+    }));
   } catch (error) {
     // Concurrent collection creation can report a name or unique-key conflict.
     if (![48, 11000].includes(error.code)) throw error;
@@ -135,12 +173,16 @@ async function activate(db, marker, approval) {
 }
 
 async function runHostedDatabase(client, target, action, approval) {
-  const hello = await client.db('admin').command({ hello: 1 });
-  if (hello.setName !== target.setName || !hello.isWritablePrimary) {
-    throw new StagingError('Expected the pinned hosted staging replica-set primary');
-  }
+  await hostedMongoStep('replica-hello', async () => {
+    const hello = await client.db('admin').command({ hello: 1 });
+    if (hello.setName !== target.setName || !hello.isWritablePrimary) {
+      throw new StagingError('Expected the pinned hosted staging replica-set primary');
+    }
+  });
   const db = client.db(target.database);
-  verifyHostedRoles(await db.command({ connectionStatus: 1 }), target.database);
+  await hostedMongoStep('connection-status', async () => {
+    verifyHostedRoles(await db.command({ connectionStatus: 1 }), target.database);
+  });
   if (action === 'prepare-hosted') return initialize(db);
   const marker = await readState(db);
   if (!marker || marker.id !== approval.id) throw new StagingError('Hosted cutover ID does not match recognized staging provenance');
@@ -149,4 +191,5 @@ async function runHostedDatabase(client, target, action, approval) {
   return marker;
 }
 
-module.exports = { StagingError, hostedTarget, verifyHostedRoles, hostedApproval, runHostedDatabase };
+module.exports = { StagingError, hostedTarget, verifyHostedRoles, hostedApproval, runHostedDatabase,
+  hostedMongoStep, hostedMongoDiagnostic };

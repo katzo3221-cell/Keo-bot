@@ -3,8 +3,8 @@
 const assert = require('node:assert/strict');
 const { randomUUID } = require('node:crypto');
 const { test } = require('node:test');
-const { mongo: { MongoClient } } = require('mongoose');
-const { runHostedDatabase } = require('../scripts/staging/zoo-hosted-db');
+const { mongo: { MongoClient, MongoServerError } } = require('mongoose');
+const { runHostedDatabase, hostedMongoDiagnostic } = require('../scripts/staging/zoo-hosted-db');
 const cutover = require('../utils/zoo/cutover');
 
 const uri = process.env.ZOO_TEST_MONGO_URI;
@@ -38,7 +38,9 @@ test('hosted initialization, explicit activation and an intentional pause surviv
           const collection = selected.collection.bind(selected);
           selected.collection = (name, options) => {
             const handle = collection(name, options);
-            if (name === 'zoo_stage_provenance') handle.insertOne = async () => { throw Error('fixture interrupted'); };
+            if (name === 'zoo_stage_provenance') handle.insertOne = async () => {
+              throw new MongoServerError({ code: 263, codeName: 'OperationNotSupportedInTransaction', errmsg: 'fixture response' });
+            };
             return handle;
           };
           return selected;
@@ -55,7 +57,11 @@ test('hosted initialization, explicit activation and an intentional pause surviv
   assert.deepEqual((await db.listCollections().toArray()).map(entry => entry.name), ['unknown']);
   await db.dropCollection('unknown');
 
-  await assert.rejects(run('prepare-hosted', {}, { failProvenance: true }), /fixture interrupted/);
+  await assert.rejects(run('prepare-hosted', {}, { failProvenance: true }), error => {
+    assert.deepEqual(hostedMongoDiagnostic(error), { step: 'insert-synthetic-provenance', code: 263,
+      codeName: 'OperationNotSupportedInTransaction' });
+    return true;
+  });
   assert.equal(await cutover.control(db), null);
   assert.equal(await db.listCollections().hasNext(), false);
   const [prepared, concurrent] = await Promise.all([run('prepare-hosted'), run('prepare-hosted')]);

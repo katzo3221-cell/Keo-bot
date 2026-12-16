@@ -100,6 +100,20 @@ mongodb+srv://zoo_stage_user:<URL_ENCODED_STAGING_PASSWORD>@keozoostage.cd24wr2.
 | `ZOO_DISCORD_EMOJI_MANIFEST` | `staging/zoo-v2/discord-emoji.staging.json` |
 | `ZOO_STAGE_BOT_TOKEN` | Dedicated test bot token in Render's secret environment |
 
+### Diagnosing hosted initialization
+
+The failure log reports `step`, numeric `code`, and a recognized MongoDB `codeName`. Missing or unrecognized identifiers appear as `null`. The log omits the URI, passwords, raw driver and server messages, stacks, and command payloads. A failed initialization transaction can leave the database with zero collections.
+
+| Logged step | What it checks |
+| --- | --- |
+| `connect-and-authenticate` | SRV/TLS connection and SCRAM authentication against `admin`. Code `18` is `AuthenticationFailed`. |
+| `replica-hello` | The selected server must be the expected writable staging primary. |
+| `connection-status` | The driver reads `connectionStatus` and verifies the pinned user and the single database-scoped `readWrite` role. Code `13` is `Unauthorized`. |
+| `read-synthetic-provenance`, `read-cutover-marker`, `read-writer-fences`, `list-staging-collections` | State and emptiness checks before any initialization write. |
+| `insert-cutover-and-fences`, `insert-synthetic-provenance`, `initialize-staging-transaction` | The writes that implicitly create both collections in one transaction, or the surrounding transaction lifecycle, including commit. |
+
+Atlas documents `connectionStatus` on all tiers, SCRAM authentication against `admin`, and implicit collection creation in non-cross-shard transactions. Atlas Free runs MongoDB 8.0 on a replica set. Keep the role check and the atomic transaction in place when investigating a rejected command. [Atlas Free limits](https://www.mongodb.com/docs/atlas/reference/free-shared-limitations/) · [Atlas authentication](https://www.mongodb.com/docs/atlas/security-add-mongodb-users/) · [connectionStatus](https://www.mongodb.com/docs/manual/reference/command/connectionStatus/) · [Transactions and operations](https://www.mongodb.com/docs/manual/core/transactions-operations/)
+
 ## Longer soak under actual Render limits
 
 1. Pin the commit, Node version, asset checksum and emoji manifest. Confirm the new staging instance's actual CPU and RAM allocation. The previous production measurement used 0.15 vCPU and 512 MiB. Render's current Free plan reference lists 0.1 CPU and 512 MB, so capture the stage service's actual limits before interpreting results. A hard-limited loopback run uses `node scripts/zoo-load.js strict 1800 128 8` with `ZOO_LOAD_CPU_VCPU` set to the confirmed CPU quota and `ZOO_DISCORD_EMOJI_MANIFEST` set to the approved manifest. It refuses approximate quotas, memory other than 512 MiB, or missing assets. The hosted test measures actual Render separately.

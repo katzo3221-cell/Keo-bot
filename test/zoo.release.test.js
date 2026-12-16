@@ -1,14 +1,18 @@
 'use strict';
 
 const assert = require('node:assert/strict');
+const { execFile } = require('node:child_process');
 const { mkdir, mkdtemp, readdir, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
 const { once } = require('node:events');
 const { test } = require('node:test');
+const { promisify } = require('node:util');
+const { mongo: { MongoServerError } } = require('mongoose');
 const { inventory, gifDimensions } = require('../scripts/staging/zoo-assets');
 const { permitsGuildEvent, stageTarget, verifyBot, serveHostedHealth } = require('../scripts/staging/zoo-stage');
-const { hostedTarget, hostedApproval, verifyHostedRoles, runHostedDatabase } = require('../scripts/staging/zoo-hosted-db');
+const { hostedTarget, hostedApproval, verifyHostedRoles, runHostedDatabase,
+  hostedMongoStep, hostedMongoDiagnostic } = require('../scripts/staging/zoo-hosted-db');
 
 test('asset inventory distinguishes 140 static and 30 animated files from 170 battle sprites', async t => {
   const root = await mkdtemp(join(tmpdir(), 'zoo-unfilled-assets-'));
@@ -120,6 +124,7 @@ test('hosted database operations cannot touch collections before replica and rol
             return { setName, isWritablePrimary };
           }
           assert.deepEqual(command, { connectionStatus: 1 });
+          if (roleResult instanceof Error) throw roleResult;
           return roleResult;
         },
         collection() { assert.fail('collection accessed before preflight was verified'); },
@@ -132,6 +137,45 @@ test('hosted database operations cannot touch collections before replica and rol
     await assert.rejects(runHostedDatabase(fakeClient(target.setName, { authInfo }, false), target, action, {}), /primary/);
     await assert.rejects(runHostedDatabase(fakeClient(target.setName, {}), target, action, {}), /one readWrite role/);
   }
+  const rejected = new MongoServerError({ code: 8000, codeName: 'AtlasError', errmsg: 'fixture private response' });
+  await assert.rejects(runHostedDatabase(fakeClient(target.setName, rejected), target, 'prepare-hosted', {}), error => {
+    assert.equal(error, rejected);
+    assert.deepEqual(hostedMongoDiagnostic(error), { step: 'connection-status', code: 8000, codeName: 'AtlasError' });
+    return true;
+  });
+});
+
+test('hosted diagnostics keep the deepest step and suppress unrecognized server text', async () => {
+  const error = new MongoServerError({ code: 13, codeName: 'CredentialLikeText', errmsg: 'private message' });
+  await assert.rejects(hostedMongoStep('initialize-staging-transaction', () =>
+    hostedMongoStep('insert-synthetic-provenance', () => { throw error; })), failure => {
+    assert.equal(failure, error);
+    assert.deepEqual(hostedMongoDiagnostic(failure), { step: 'insert-synthetic-provenance', code: 13, codeName: null });
+    return true;
+  });
+});
+
+test('the hosted CLI logs only safe metadata for an authentication failure', async t => {
+  const root = await mkdtemp(join(tmpdir(), 'zoo-hosted-diagnostic-'));
+  t.after(() => rm(root, { recursive: true, force: true }));
+  const preload = join(root, 'reject-connect.cjs');
+  await writeFile(preload, `
+    const { mongo: { MongoClient, MongoServerError } } = require(${JSON.stringify(require.resolve('mongoose'))});
+    MongoClient.prototype.connect = async function () {
+      const cause = new MongoServerError({ code: 18, codeName: 'AuthenticationFailed',
+        errmsg: process.env.ZOO_STAGE_MONGO_URI, detail: 'private fixture field' });
+      throw new Error('private wrapper message', { cause });
+    };
+  `);
+  const launcher = join(__dirname, '../scripts/staging/zoo-stage.js');
+  await assert.rejects(promisify(execFile)(process.execPath, ['--require', preload, launcher, 'prepare-hosted'], {
+    env: { ...configuration, ZOO_STAGE_HOSTED_INIT: '1' }, timeout: 5000,
+  }), error => {
+    assert.equal(error.code, 1);
+    assert.equal(error.stdout, '');
+    assert.equal(error.stderr, 'Staging operation stopped {"step":"connect-and-authenticate","code":18,"codeName":"AuthenticationFailed"}\n');
+    return true;
+  });
 });
 
 test('database-only hosted health listens on all interfaces and exposes no staging identifiers', async t => {

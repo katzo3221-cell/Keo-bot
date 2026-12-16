@@ -7,7 +7,8 @@ const { join } = require('node:path');
 const { mongo: { MongoClient } } = require('mongoose');
 const cutover = require('../../utils/zoo/cutover');
 
-const { StagingError, hostedTarget, verifyHostedRoles, hostedApproval, runHostedDatabase } = require('./zoo-hosted-db');
+const { StagingError, hostedTarget, verifyHostedRoles, hostedApproval, runHostedDatabase,
+  hostedMongoStep, hostedMongoDiagnostic } = require('./zoo-hosted-db');
 
 const snowflake = /^[0-9]{17,20}$/;
 const databaseName = /^zoo_stage_[a-z0-9_]{1,32}$/;
@@ -91,7 +92,8 @@ async function main() {
   const { database, uri, setName, port } = target;
   const starts = action === 'start-core' || action === 'start-hosted-core';
   if (starts && !process.env.ZOO_STAGE_BOT_TOKEN) throw new StagingError('Dedicated test bot token is required');
-  const client = await new MongoClient(uri, { serverSelectionTimeoutMS: 5000 }).connect();
+  const connect = () => new MongoClient(uri, { serverSelectionTimeoutMS: 5000 }).connect();
+  const client = await (hosted ? hostedMongoStep('connect-and-authenticate', connect) : connect());
   let marker;
   try {
     marker = hosted ? await runHostedDatabase(client, target, action, approval) :
@@ -129,8 +131,11 @@ async function main() {
 
 if (require.main === module) main().catch(error => {
   // Diagnostics for MongoDB and Discord must not echo credentials or URIs.
-  console.error('Staging operation stopped', error instanceof cutover.CutoverError ? error.code :
-    error instanceof StagingError ? error.message : error.name);
+  const diagnostic = hostedMongoDiagnostic(error);
+  const safeReason = error instanceof cutover.CutoverError ? error.code :
+    error instanceof StagingError ? error.message : null;
+  console.error('Staging operation stopped', diagnostic ? JSON.stringify({ ...diagnostic, ...(safeReason ? { reason: safeReason } : {}) }) :
+    safeReason ?? 'Unexpected error');
   process.exitCode = 1;
 });
 module.exports = { stageTarget, hostedTarget, verifyHostedRoles, permitsGuildEvent, verifyBot, serveHostedHealth };
