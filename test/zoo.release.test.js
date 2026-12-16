@@ -4,9 +4,11 @@ const assert = require('node:assert/strict');
 const { mkdir, mkdtemp, readdir, rm, writeFile } = require('node:fs/promises');
 const { tmpdir } = require('node:os');
 const { join } = require('node:path');
+const { once } = require('node:events');
 const { test } = require('node:test');
 const { inventory, gifDimensions } = require('../scripts/staging/zoo-assets');
-const { permitsGuildEvent, stageTarget, hostedTarget, verifyHostedRoles, verifyBot } = require('../scripts/staging/zoo-stage');
+const { permitsGuildEvent, stageTarget, verifyBot, serveHostedHealth } = require('../scripts/staging/zoo-stage');
+const { hostedTarget, hostedApproval, verifyHostedRoles, runHostedDatabase } = require('../scripts/staging/zoo-hosted-db');
 
 test('asset inventory distinguishes 140 static and 30 animated files from 170 battle sprites', async t => {
   const root = await mkdtemp(join(tmpdir(), 'zoo-unfilled-assets-'));
@@ -58,25 +60,93 @@ test('the staging Discord preflight rejects the production identity and extra gu
     fixture.ZOO_STAGE_GUILD_ID);
 });
 
-test('hosted stage preflight requires a distinct pinned host and staging-only role', () => {
-  const fixture = { ZOO_STAGE_HOSTED_APPROVED: '1', ZOO_STAGE_DB: 'zoo_stage_live',
-    ZOO_STAGE_MONGO_HOST: 'staging.example.test', ZOO_PRODUCTION_MONGO_HOST: 'production.example.test',
-    ZOO_STAGE_REPLICA: 'stagingReplica', PORT: '10000',
-    ZOO_STAGE_MONGO_URI: 'mongodb+srv://fixture:example@staging.example.test/zoo_stage_live?retryWrites=true&w=majority' };
-  assert.equal(hostedTarget(fixture).setName, 'stagingReplica');
-  assert.throws(() => hostedTarget({ ...fixture, ZOO_STAGE_HOSTED_APPROVED: '0' }), /approval gate is closed/);
-  assert.throws(() => hostedTarget({ ...fixture, ZOO_PRODUCTION_MONGO_HOST: fixture.ZOO_STAGE_MONGO_HOST }), /separate MongoDB hostname/);
-  for (const bad of ['mongodb+srv://fixture:example@production.example.test/zoo_stage_live',
-    'mongodb+srv://fixture:example@staging.example.test/production',
-    'mongodb+srv://fixture:example@staging.example.test/zoo_stage_live?tls=false',
-    'mongodb+srv://fixture:example@staging.example.test/zoo_stage_live?srvServiceName=other']) {
-    assert.throws(() => hostedTarget({ ...fixture, ZOO_STAGE_MONGO_URI: bad }), /pinned TLS SRV host and staging database/);
+const stageUri = 'mongodb+srv://zoo_stage_user:fixture@keozoostage.cd24wr2.mongodb.net/zoo_stage_live';
+const configuration = { ZOO_STAGE_HOSTED_APPROVED: '1', ZOO_STAGE_DB: 'zoo_stage_live',
+  ZOO_STAGE_MONGO_HOST: 'keozoostage.cd24wr2.mongodb.net', ZOO_PRODUCTION_MONGO_HOST: 'keo.jckuhe6.mongodb.net',
+  ZOO_STAGE_REPLICA: 'atlas-xgd7yk-shard-0', PORT: '10000', ZOO_STAGE_MONGO_URI: stageUri };
+const authInfo = { authenticatedUsers: [{ user: 'zoo_stage_user', db: 'admin' }],
+  authenticatedUserRoles: [{ db: 'zoo_stage_live', role: 'readWrite' }] };
+
+test('hosted staging pins Atlas identity and prevents TLS and replica overrides before connecting', () => {
+  const target = hostedTarget(configuration);
+  const uri = new URL(target.uri);
+  assert.equal(target.setName, 'atlas-xgd7yk-shard-0');
+  assert.equal(uri.searchParams.get('tls'), 'true');
+  assert.equal(uri.searchParams.get('replicaset'), target.setName);
+  assert.equal(uri.searchParams.get('authsource'), 'admin');
+  const { mongo: { MongoClient } } = require('mongoose');
+  const driverOptions = new MongoClient(target.uri).options;
+  assert.equal(driverOptions.tls, true);
+  assert.equal(driverOptions.replicaSet, target.setName);
+  assert.equal(driverOptions.credentials.source, 'admin');
+  assert.throws(() => hostedTarget({ ...configuration, ZOO_STAGE_HOSTED_APPROVED: '0' }), /approval gate is closed/);
+  assert.throws(() => hostedTarget({ ...configuration, ZOO_STAGE_MONGO_HOST: configuration.ZOO_PRODUCTION_MONGO_HOST,
+    ZOO_PRODUCTION_MONGO_HOST: 'different.example.test' }), /pinned separate Atlas host/);
+  for (const bad of [stageUri.replace('keozoostage.cd24wr2', 'keo.jckuhe6'), stageUri.replace('zoo_stage_live', 'production'),
+    stageUri.replace('zoo_stage_user', 'other_user'), stageUri.replace('mongodb+srv', 'mongodb'), stageUri + '?tls=false',
+    stageUri + '?tls=true&TLS=true', stageUri + '?tlsAllowInvalidCertificates=true',
+    stageUri + '?srvServiceName=other', stageUri + '?replicaSet=rs0', stageUri + '?authSource=zoo_stage_live']) {
+    assert.throws(() => hostedTarget({ ...configuration, ZOO_STAGE_MONGO_URI: bad }), /pinned TLS SRV/);
   }
-  const authInfo = { authenticatedUsers: [{ user: 'fixture' }], authenticatedUserRoles: [{ db: 'zoo_stage_live', role: 'readWrite' }] };
   assert.doesNotThrow(() => verifyHostedRoles({ authInfo }, 'zoo_stage_live'));
-  assert.throws(() => verifyHostedRoles({ authInfo }, 'another_db'), /single readWrite role/);
-  authInfo.authenticatedUserRoles.push({ db: 'admin', role: 'readAnyDatabase' });
-  assert.throws(() => verifyHostedRoles({ authInfo }, 'zoo_stage_live'), /single readWrite role/);
+  assert.throws(() => verifyHostedRoles({ authInfo }, 'other_db'), /one readWrite role/);
+  assert.throws(() => verifyHostedRoles({ authInfo: { ...authInfo, authenticatedUsers: [{ user: 'other_user', db: 'admin' }] } },
+    'zoo_stage_live'), /pinned Atlas user/);
+  const excessiveRoles = [...authInfo.authenticatedUserRoles, { db: 'admin', role: 'readAnyDatabase' }];
+  assert.throws(() => verifyHostedRoles({ authInfo: { ...authInfo, authenticatedUserRoles: excessiveRoles } },
+    'zoo_stage_live'), /one readWrite role/);
+});
+
+test('hosted initialization and activation have separate explicit approvals', () => {
+  const id = '00000000-0000-4000-8000-000000000000';
+  const binding = { ZOO_STAGE_CUTOVER_ID: id, ZOO_STAGE_HOSTED_ACTIVATE_GENERATION: '1' };
+  assert.throws(() => hostedApproval('prepare-hosted', binding), /initialization gate is closed/);
+  assert.deepEqual(hostedApproval('prepare-hosted', { ZOO_STAGE_HOSTED_INIT: '1' }), {});
+  assert.throws(() => hostedApproval('start-hosted-core', {}), /recorded cutover ID/);
+  assert.throws(() => hostedApproval('activate-hosted-core', { ZOO_STAGE_CUTOVER_ID: id }), /approved paused generation/);
+  assert.deepEqual(hostedApproval('activate-hosted-core', binding), { id, generation: 1 });
+  assert.deepEqual(hostedApproval('start-hosted-core', binding), { id });
+});
+
+test('hosted database operations cannot touch collections before replica and role checks pass', async () => {
+  const target = hostedTarget(configuration);
+  const fakeClient = (setName, roleResult, isWritablePrimary = true) => ({
+    db(name) {
+      assert.ok(name === 'admin' || name === target.database);
+      return {
+        async command(command) {
+          if (name === 'admin') {
+            assert.deepEqual(command, { hello: 1 });
+            return { setName, isWritablePrimary };
+          }
+          assert.deepEqual(command, { connectionStatus: 1 });
+          return roleResult;
+        },
+        collection() { assert.fail('collection accessed before preflight was verified'); },
+        listCollections() { assert.fail('collections listed before preflight was verified'); },
+      };
+    },
+  });
+  for (const action of ['prepare-hosted', 'activate-hosted-core', 'start-hosted-core']) {
+    await assert.rejects(runHostedDatabase(fakeClient('rs0', { authInfo }), target, action, {}), /pinned hosted staging/);
+    await assert.rejects(runHostedDatabase(fakeClient(target.setName, { authInfo }, false), target, action, {}), /primary/);
+    await assert.rejects(runHostedDatabase(fakeClient(target.setName, {}), target, action, {}), /one readWrite role/);
+  }
+});
+
+test('database-only hosted health listens on all interfaces and exposes no staging identifiers', async t => {
+  const server = await serveHostedHealth(0);
+  t.after(async () => {
+    server.close();
+    await once(server, 'close');
+  });
+  const { address, port } = server.address();
+  assert.equal(address, '0.0.0.0');
+  const response = await fetch(`http://127.0.0.1:${port}/`);
+  assert.equal(response.status, 200);
+  assert.equal(await response.text(), 'Staging database ready\n');
+  const unrelated = await fetch(`http://127.0.0.1:${port}/other`);
+  assert.equal(unrelated.status, 404);
 });
 
 test('an independently supplied app manifest and valid battle PNG are recognized', async t => {

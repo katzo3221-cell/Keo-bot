@@ -10,13 +10,15 @@ services:
     autoDeployTrigger: "off"
     healthCheckPath: /
     buildCommand: npm ci
-    startCommand: node scripts/staging/zoo-stage.js start-hosted-core
+    startCommand: node scripts/staging/zoo-stage.js prepare-hosted
     envVars:
       - key: NODE_VERSION
         value: "24.22.3"
       - key: ZOO_STAGE_DB
         value: zoo_stage_live
       - key: ZOO_STAGE_HOSTED_APPROVED
+        value: "0"
+      - key: ZOO_STAGE_HOSTED_INIT
         value: "0"
       - key: ZOO_STAGE_BOT_ID
         value: "1582344206175830028"
@@ -30,16 +32,14 @@ services:
         value: "1111607867192131694"
       - key: ZOO_DISCORD_EMOJI_MANIFEST
         value: staging/zoo-v2/discord-emoji.staging.json
-      - key: ZOO_STAGE_BOT_TOKEN
-        sync: false
       - key: ZOO_STAGE_MONGO_URI
         sync: false
       - key: ZOO_STAGE_MONGO_HOST
-        sync: false
+        value: keozoostage.cd24wr2.mongodb.net
       - key: ZOO_PRODUCTION_MONGO_HOST
-        sync: false
+        value: keo.jckuhe6.mongodb.net
       - key: ZOO_STAGE_REPLICA
-        sync: false
+        value: atlas-xgd7yk-shard-0
       - key: ZOO_V2_ENABLED
         value: "0"
       - key: ZOO_V2_FINAL

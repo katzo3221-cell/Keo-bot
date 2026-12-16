@@ -63,9 +63,44 @@ Two distinct consenting human Discord IDs are needed for the authorization and t
 | Quiz and legacy paths | Play bilingual Math and non-Math rounds, wallet and daily rewards. Verify quiz answer handling, exhausted Math behavior and reward idempotency. |
 | Final stage only | With a synthetic schedule, cover ranked matching/timeout, bosses, tournament progression and rewards, crate caps, shards and Unique eligibility. Check one championship PNG. Test missing sprite/unavailable emoji and saturated-render fallback. |
 
-## Longer soak under actual Render limits
+## Hosted synthetic initialization on Render Free
 
-`staging/zoo-v2/render.staging.example.yaml` describes a **separate** Render Free staging service. The template sits outside the root Blueprint, uses the feature branch, and disables Auto-Deploy, previews and the hosted startup gate. Importing or creating the service requires approval. Supply the test token and staging-only MongoDB SRV credential through Render's secret store. The operator must verify the stage host and replica and confirm the production hostname is distinct. The hosted launcher checks the pinned TLS host, stage database namespace, replica, single scoped `readWrite` role, synthetic provenance and active cutover marker before Discord login. Bot identity and guild checks are shared with local staging. Keep production credentials and data outside the service. The production hostname is used only for comparison and is never contacted.
+Use the separate `keo-zoo-v2-staging` Node Web Service only after staging service approval. The [inert Blueprint example](../staging/zoo-v2/render.staging.example.yaml) is outside the root Blueprint and leaves both hosted gates closed. Use branch `feature/zoo-v2`, the reviewed commit, build command `npm ci`, Auto-Deploy Off, previews Off and health check path `/`. Use Render's assigned `PORT` (default `10000`). The database-only start commands bind an HTTP health listener after success. Encrypted Atlas credentials belong in Render's environment settings. The startup procedure uses the service start command, so it works without Shell, SSH or a pre-deploy command.
+
+| Environment variable | Value for approved initialization |
+| --- | --- |
+| `NODE_VERSION` | `24.22.3` |
+| `ZOO_STAGE_DB` | `zoo_stage_live` |
+| `ZOO_STAGE_MONGO_HOST` | `keozoostage.cd24wr2.mongodb.net` |
+| `ZOO_PRODUCTION_MONGO_HOST` | `keo.jckuhe6.mongodb.net` (comparison only) |
+| `ZOO_STAGE_REPLICA` | `atlas-xgd7yk-shard-0` |
+| `ZOO_STAGE_MONGO_URI` | Secret staging SRV URI. Template below. |
+| `ZOO_STAGE_HOSTED_APPROVED` | `1` |
+| `ZOO_STAGE_HOSTED_INIT` | `1` |
+| `ZOO_STAGE_CUTOVER_ID`, `ZOO_STAGE_HOSTED_ACTIVATE_GENERATION`, `ZOO_STAGE_BOT_TOKEN` | Unset during initialization |
+| `ZOO_V2_ENABLED`, `ZOO_V2_FINAL`, `ZOO_V2_RANKED`, `ZOO_V2_BOSS`, `ZOO_V2_TOURNAMENT` | `0` |
+
+Use the `zoo_stage_user` database user on the `KeoZooStage` cluster. It must authenticate against `admin` and have exactly `readWrite` on `zoo_stage_live`. Atlas network access must allow the staging service's outbound addresses. Replace the password placeholder with the URL-encoded staging password only in Render's secret setting.
+
+```text
+mongodb+srv://zoo_stage_user:<URL_ENCODED_STAGING_PASSWORD>@keozoostage.cd24wr2.mongodb.net/zoo_stage_live?retryWrites=true&w=majority&authSource=admin&tls=true&replicaSet=atlas-xgd7yk-shard-0
+```
+
+1. **Prepare the empty database.** Set the start command to `node scripts/staging/zoo-stage.js prepare-hosted` and manually deploy the reviewed commit. Use a database with no collections and keep other database writers stopped during initialization. The launcher checks the pinned TLS SRV endpoint, authenticated user and sole database-scoped role, and replica primary before accessing collections. It creates synthetic provenance, the paused cutover marker and all 32 paused writer fences in one transaction. Verify the logs show `phase:"paused"` and `generation:1` on first initialization. Record the logged cutover `id` and generation. A restart reads the recognized state without resetting the marker or fences. An unrecognized database with collections or an inconsistent fence set fails closed. Remove `ZOO_STAGE_HOSTED_INIT` from the next configuration.
+2. **Activate the staged database only after separate approval.** Set `ZOO_STAGE_CUTOVER_ID` to the recorded ID and `ZOO_STAGE_HOSTED_ACTIVATE_GENERATION` to the explicitly approved paused generation. Change the start command to `node scripts/staging/zoo-stage.js activate-hosted-core` and deploy manually. The existing cutover checks validate the checkpoint and escrow before activation. Confirm the log reports `phase:"active"` and generation incremented by one. This command starts only its health listener. Repeating it for the same completed generation leaves it unchanged. A later intentional pause increments the generation and invalidates the earlier approval.
+3. **Start the dedicated bot only after its own approval.** Remove `ZOO_STAGE_HOSTED_ACTIVATE_GENERATION`, retain the recorded `ZOO_STAGE_CUTOVER_ID`, and change the start command to `node scripts/staging/zoo-stage.js start-hosted-core`. Use the following staging values and the dedicated test bot's Gateway-capable token in Render's secret environment. The launcher requires an already-active marker and validates bot identity and private guild membership before spawning. It sets only core Zoo V2 in the child. Final, ranked, boss and tournament flags stay off. Leave season dates unset.
+
+| Environment variable | Value for the separately approved bot start |
+| --- | --- |
+| `ZOO_STAGE_BOT_ID` | `1582344206175830028` |
+| `ZOO_PRODUCTION_BOT_ID` | `1571891286548414574` (comparison only) |
+| `ZOO_STAGE_GUILD_ID` | `1582379724221714453` |
+| `ZOO_STAGE_OWNER_ID` | `1168888997758640244` |
+| `ZOO_STAGE_SECOND_TESTER_ID` | `1111607867192131694` |
+| `ZOO_DISCORD_EMOJI_MANIFEST` | `staging/zoo-v2/discord-emoji.staging.json` |
+| `ZOO_STAGE_BOT_TOKEN` | Dedicated test bot token in Render's secret environment |
+
+## Longer soak under actual Render limits
 
 1. Pin the commit, Node version, asset checksum and emoji manifest. Confirm the new staging instance's actual CPU and RAM allocation. The previous production measurement used 0.15 vCPU and 512 MiB. Render's current Free plan reference lists 0.1 CPU and 512 MB, so capture the stage service's actual limits before interpreting results. A hard-limited loopback run uses `node scripts/zoo-load.js strict 1800 128 8` with `ZOO_LOAD_CPU_VCPU` set to the confirmed CPU quota and `ZOO_DISCORD_EMOJI_MANIFEST` set to the approved manifest. It refuses approximate quotas, memory other than 512 MiB, or missing assets. The hosted test measures actual Render separately.
 2. Run 10 minutes of normal traffic, 30 minutes at about 4–5 mixed commands per second, a 24-command burst, then 10 minutes of drain. Cover hunts, both bosses, PvE, marketplace and Quiz while the tournament worker is active. Measure cold and warm rendering. Inject load with the isolated harness and capture real Discord timing with human testers. Do not automate user accounts.

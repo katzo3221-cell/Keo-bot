@@ -45,9 +45,9 @@ async function sessionTransaction(db, run) {
   }
 }
 
-async function prepare(db) {
+async function prepare(db, session) {
   const gates = db.collection(collectionName);
-  return sessionTransaction(db, async session => {
+  const run = async session => {
     const existing = await control(db, session);
     if (existing) {
       check(existing.protocol === protocol && existing.phase === 'paused', 'zoo-pause-required');
@@ -57,7 +57,15 @@ async function prepare(db) {
     await gates.insertMany([marker, ...Array.from({ length: slots }, (_, i) =>
       ({ _id: slotId(i), id: marker.id, phase: 'paused', writes: 0 }))], { session });
     return marker;
-  });
+  };
+  return session ? run(session) : sessionTransaction(db, run);
+}
+
+async function assertWriterFences(db, marker, session) {
+  const rows = await db.collection(collectionName).find({ _id: /^writer:/ }, { session }).toArray();
+  const expected = new Set(Array.from({ length: slots }, (_, index) => slotId(index)));
+  check(rows.length === slots && rows.every(row => expected.delete(row._id) && row.id === marker.id &&
+    row.phase === marker.phase && Number.isSafeInteger(row.writes) && row.writes >= 0), 'zoo-fence-incomplete');
 }
 
 async function fenceWrite(db, actor, session, phase = 'active') {
@@ -266,5 +274,5 @@ async function activateRestored(source, candidate, expected) {
   });
 }
 
-module.exports = { CutoverError, assertStartup, control, prepare, fenceWrite, sessionTransaction, checkpoint,
+module.exports = { CutoverError, assertStartup, assertWriterFences, control, prepare, fenceWrite, sessionTransaction, checkpoint,
   pause: (db, id) => transition(db, id, 'paused'), verifyRestore, verifyEscrowReferences, activate, activateRestored };
