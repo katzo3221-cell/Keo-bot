@@ -1,0 +1,241 @@
+'use strict';
+
+const { EventEmitter } = require('node:events');
+const { AsyncLocalStorage } = require('node:async_hooks');
+const { createHistogram, monitorEventLoopDelay } = require('node:perf_hooks');
+const { join } = require('node:path');
+const { channel } = require('node:diagnostics_channel');
+const { fromEnvironment, verifyTarget } = require('./zoo-perf-target.cjs');
+
+const target = fromEnvironment(process.env);
+if (!process.send || process.env.DISCORD_TOKEN !== 'isolated-zoo-performance' ||
+    process.env.MONGO_URI !== target.uri || process.env.ZOO_V2_FINAL !== '0') {
+  throw new Error('Synthetic transport is isolated to the verified performance target');
+}
+
+const load = name => require(join(process.env.KEO_PERF_APP, 'node_modules', name));
+const mongoose = load('mongoose');
+load('dotenv').config = () => ({ parsed: {} });
+const { Client, REST } = load('discord.js');
+const scope = new AsyncLocalStorage();
+let simulatedServiceBytes = 0;
+const memoryPath = join(process.env.KEO_PERF_APP, 'utils/zoo/memory.js');
+if (['local', 'budget'].includes(target.mode) && require('node:fs').existsSync(memoryPath)) {
+  const memory = require(memoryPath);
+  memory.memoryPressure = memory.createMemoryGuard({ read: () => Math.max(simulatedServiceBytes, process.memoryUsage.rss()),
+    onChange: (state, bytes) => console.warn('[Zoo] Simulated memory pressure', { state, bytes }) });
+}
+const loop = monitorEventLoopDelay({ resolution: 20 });
+const pendingCollectors = new Set();
+const pool = { open: 0, checkedOut: 0, maxCheckedOut: 0, commands: 0, inFlight: 0, maxInFlight: 0,
+  conflicts: 0, duplicateKeys: 0, aborts: 0, failed: 0 };
+const dbTimes = createHistogram();
+const txTimes = createHistogram();
+const simTimes = createHistogram();
+const encodeTimes = createHistogram();
+const queueTimes = createHistogram();
+const nativeTimes = createHistogram();
+const pngSizes = createHistogram();
+const renders = { requested: 0, png: 0, cacheHits: 0, fallback: 0, maxQueue: 0, maxActive: 0, maxSprites: 0, causes: {} };
+const transactions = { attempts: 0, retries: 0, rejected: 0 };
+let client;
+let faults;
+let unhandled = 0;
+let connecting = true;
+
+function push(histogram, number) {
+  if (Number.isFinite(number) && number >= 0) histogram.record(Math.max(1, Math.round(number * 1000)));
+}
+function histogram(stats) {
+  if (!stats.count) return { count: 0 };
+  return { count: stats.count, p50: stats.percentile(50) / 1000, p95: stats.percentile(95) / 1000,
+    p99: stats.percentile(99) / 1000, max: stats.max / 1000 };
+}
+function observePool(db) {
+  for (const [event, field, delta] of [
+    ['connectionCreated', 'open', 1], ['connectionClosed', 'open', -1],
+    ['connectionCheckedOut', 'checkedOut', 1], ['connectionCheckedIn', 'checkedOut', -1],
+  ]) db.on(event, () => {
+    pool[field] = Math.max(0, pool[field] + delta);
+    pool.maxCheckedOut = Math.max(pool.maxCheckedOut, pool.checkedOut);
+  });
+  db.on('commandStarted', ({ commandName }) => {
+    if (commandName === 'abortTransaction') pool.aborts++;
+    pool.inFlight++;
+    pool.maxInFlight = Math.max(pool.maxInFlight, pool.inFlight);
+  });
+  db.on('commandSucceeded', ({ duration }) => {
+    pool.inFlight--;
+    pool.commands++;
+    push(dbTimes, duration);
+  });
+  db.on('commandFailed', ({ duration, failure }) => {
+    pool.inFlight--;
+    pool.commands++;
+    pool.failed++;
+    if (failure?.code === 112) pool.conflicts++;
+    if (failure?.code === 11000) pool.duplicateKeys++;
+    push(dbTimes, duration);
+  });
+}
+
+const nativeConnect = mongoose.mongo.MongoClient.prototype.connect;
+mongoose.mongo.MongoClient.prototype.connect = function (...args) {
+  observePool(this);
+  return nativeConnect.apply(this, args);
+};
+const mongooseConnect = mongoose.connect.bind(mongoose);
+mongoose.connect = async (uri, options) => {
+  if (uri !== target.uri) throw Error('Synthetic transport blocked a different database target');
+  const before = performance.now();
+  // Mongoose may create model collections as soon as a connection opens.
+  // Validate provenance using a read-only driver session before opening it.
+  const preflight = new mongoose.mongo.MongoClient(uri, { maxPoolSize: 1, serverSelectionTimeoutMS: 5000 });
+  try {
+    await preflight.connect();
+    const db = preflight.db(target.database);
+    await verifyTarget(db, target);
+    const marker = await db.collection('zoo_cutover').findOne({ _id: 'control' });
+    if (marker?.id !== process.env.ZOO_CUTOVER_ID || marker.phase !== 'active') throw Error('Performance cutover mismatch');
+  } finally { await preflight.close(); }
+  await mongooseConnect(uri, { ...options, monitorCommands: true });
+  if (connecting) performance.measure('perf.verified-db-connect', { start: before, end: performance.now() });
+  return mongoose;
+};
+
+globalThis.fetch = async () => { throw Error('External HTTP is disabled during performance testing'); };
+REST.prototype.request = async () => { throw Error('Live Discord requests are disabled during performance testing'); };
+Client.prototype.login = async function (token) {
+  if (token !== 'isolated-zoo-performance') throw Error('Real bot identities are disabled');
+  client = this;
+  this.user = { id: '0', tag: 'Synthetic workload' };
+  this.emit('clientReady', this);
+  loop.enable();
+  connecting = false;
+  process.send({ phase: 'ready', startupMs: process.uptime() * 1000,
+    timings: Object.fromEntries(performance.getEntriesByType('measure').map(row => [row.name, row.duration])) });
+  return 'isolated-zoo-performance';
+};
+Client.prototype.isReady = () => Boolean(client);
+process.on('unhandledRejection', () => { unhandled++; });
+channel('keo.command').subscribe(status => {
+  const running = scope.getStore();
+  if (running) running.status = status;
+});
+channel('keo.zoo.transaction').subscribe(row => {
+  if ('simulationMs' in row) return push(simTimes, row.simulationMs);
+  transactions.retries += row.retries;
+  transactions.attempts += 1 + row.retries;
+  transactions.rejected += Number(row.rejected);
+  push(txTimes, row.durationMs);
+});
+channel('keo.zoo.render').subscribe(row => {
+  const { event, elapsedMs, activeRenders, spriteCount, queueLength } = row;
+  renders.maxActive = Math.max(renders.maxActive, activeRenders);
+  renders.maxQueue = Math.max(renders.maxQueue, queueLength);
+  renders.maxSprites = Math.max(renders.maxSprites, spriteCount);
+  if (event.startsWith('attachment') || event === 'sprite-fallback') return;
+  renders.requested++;
+  if (event === 'rendered') {
+    renders.png++;
+    renders.cacheHits += Number(row.cacheHit);
+    push(pngSizes, row.pngBytes);
+    push(encodeTimes, row.encodeMs);
+  } else {
+    renders.fallback++;
+    renders.causes[event] = (renders.causes[event] ?? 0) + 1;
+  }
+  push(queueTimes, row.queueMs);
+  if (elapsedMs !== undefined) push(nativeTimes, row.nativeLoadMs);
+});
+
+function collector(lifetime) {
+  const instance = new EventEmitter();
+  const timer = setTimeout(() => instance.stop(), Math.min(lifetime, 120000)).unref();
+  instance.ended = false;
+  instance.stop = () => {
+    if (instance.ended) return;
+    instance.ended = true;
+    pendingCollectors.delete(instance);
+    clearTimeout(timer);
+    instance.emit('end');
+    instance.removeAllListeners();
+  };
+  pendingCollectors.add(instance);
+  return instance;
+}
+
+async function run(command) {
+  const { id, actor, content, fault } = command;
+  const state = { status: 'accepted' };
+  const start = performance.now();
+  let first;
+  let pngBytes = 0;
+  let settlement;
+  const user = { id: actor, username: 'Synthetic', bot: false, displayAvatarURL: () => 'https://example.invalid/fixture.png' };
+  const reply = async payload => {
+    if (fault === 'attachment' && payload.files?.length) throw Object.assign(Error('synthetic'), { code: 50013 });
+    first ??= performance.now() - start;
+    pngBytes += payload.files?.[0]?.attachment?.length ?? 0;
+    // Baseline commits do not publish command outcomes.
+    if (typeof payload === 'string' && (/slow down|please wait|ဖြည်းဖြည်းရိုက်ပါ|ခဏစောင့်ပါဦး/i.test(payload))) {
+      state.status = 'cooldown';
+    }
+    return { edit: async () => {}, createMessageComponentCollector: options => collector(options.time ?? 60000) };
+  };
+
+  if (fault === 'disconnect') await mongoose.disconnect();
+  if (fault === 'canvas') {
+    const canvas = load('@napi-rs/canvas');
+    settlement = canvas.createCanvas;
+    canvas.createCanvas = () => { throw Error('synthetic native failure'); };
+  }
+  try {
+    await scope.run(state, () => Promise.all(client.listeners('messageCreate').map(listener =>
+      listener({ author: user, id, content, client, guildId: 'synthetic', reply, channel: { send: reply },
+        mentions: { users: { first: () => null } } }))));
+  } finally {
+    if (settlement) load('@napi-rs/canvas').createCanvas = settlement;
+    if (fault === 'disconnect') await mongoose.connect(target.uri, { maxPoolSize: 16, serverSelectionTimeoutMS: 5000 });
+  }
+  return { status: state.status, firstMs: first ?? null, latencyMs: performance.now() - start, pngBytes };
+}
+
+process.on('message', async packet => {
+  const { request, type } = packet;
+  if (type === 'memory') {
+    if (Number.isSafeInteger(packet.bytes) && packet.bytes >= 0) simulatedServiceBytes = packet.bytes;
+    return;
+  }
+  try {
+    let result;
+    if (type === 'sample') {
+      result = { heap: process.memoryUsage(), resources: process.getActiveResourcesInfo(),
+        activePlayers: require(join(process.env.KEO_PERF_APP, 'utils/gamblingState')).processingUsers.size, collectors: pendingCollectors.size,
+        unhandled, pool, renders, transactions, db: histogram(dbTimes), tx: histogram(txTimes),
+        simulation: histogram(simTimes), encode: histogram(encodeTimes), queue: histogram(queueTimes),
+        nativeLoad: histogram(nativeTimes), pngSize: histogram(pngSizes), loop: { p95Ms: loop.percentile(95) / 1e6, maxMs: loop.max / 1e6 } };
+    } else if (type === 'stop') {
+      for (const menu of pendingCollectors) menu.stop();
+      loop.disable();
+      if (process.listenerCount('SIGTERM')) process.kill(process.pid, 'SIGTERM');
+      else { await mongoose.disconnect(); process.exit(0); }
+      process.disconnect();
+      return;
+    } else if (type === 'faultpoint') {
+      if (target.mode === 'hosted') throw Error('Server failpoints are local-only');
+      const timeout = packet.fault === 'timeout';
+      await mongoose.connection.db.admin().command({ configureFailPoint: 'failCommand', mode: { times: 1 },
+        data: timeout ? { failCommands: ['find'], errorCode: 50 } :
+          { failCommands: ['update'], errorCode: 112, errorLabels: ['TransientTransactionError'] } });
+      result = { armed: true };
+    } else if (type === 'command' && client) {
+      if (faults) throw Error('Another diagnostic fault is active');
+      faults = packet.fault;
+      try { result = await run(packet); } finally { faults = undefined; }
+    }
+    if (process.connected) process.send({ request, result });
+  } catch (error) {
+    if (process.connected) process.send({ request, error: Number.isSafeInteger(error.code) ? error.code : 'synthetic-command-failed' });
+  }
+});

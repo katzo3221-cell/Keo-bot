@@ -43,10 +43,11 @@ function rollRank(pity, luck, rng) {
   return catalog.rankOrder[index];
 }
 
+const rankPools = Object.fromEntries(config.zones.map(({ id }) => [id, Object.fromEntries(catalog.rankOrder.map(rank => [rank,
+  { global: catalog.byRank[rank], local: catalog.byZone[id].filter(animal => animal.rank === rank) }]))]));
+
 function rankPool(rank, zone) {
-  const global = catalog.byRank[rank];
-  const local = catalog.byZone[zone]?.filter(animal => animal.rank === rank) ?? [];
-  return { global, local };
+  return rankPools[zone]?.[rank] ?? { global: catalog.byRank[rank], local: [] };
 }
 
 function speciesForRank(rank, zone, target, rng) {

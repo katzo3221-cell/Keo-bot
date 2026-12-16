@@ -3,34 +3,57 @@
 const { readFile, stat } = require('node:fs/promises');
 const { join } = require('node:path');
 const { byId } = require('../../data/zoo/catalog');
+const memory = require('./memory');
+const { renderTelemetry } = require('./telemetry');
 
 const queue = [];
 const maxQueue = 6;
 const maxSprites = 48;
 const maxQueueWaitMs = 1400;
-// Native Canvas initialization and font discovery can exceed the queue budget
-// on a cold instance. Only running jobs get the longer render deadline.
 const maxRenderMs = 4000;
+// The constrained soak observed first native Canvas work over four seconds.
+// Keep the longer deadline exclusive to the first native load.
+const coldRenderMs = 6500;
 let busy = false;
 const sprites = new Map();
 const lastReport = new Map();
 let surface;
+let lastPng;
+let activeRenders = 0;
+let nativeLoaded = false;
+
+function trimSprites(limit) {
+  while (sprites.size > limit) sprites.delete(sprites.keys().next().value);
+}
+
+function pressureLimits() {
+  const state = memory.memoryPressure();
+  if (state === 'normal') return { sprites: maxSprites, queue: maxQueue };
+  lastPng = undefined;
+  const elevated = state === 'elevated';
+  trimSprites(elevated ? 12 : 0);
+  if (!elevated && !activeRenders) surface = undefined;
+  return { sprites: elevated ? 12 : 0, queue: elevated ? 2 : 0 };
+}
 
 function reportBattleRender(event, fields) {
+  if (renderTelemetry.hasSubscribers) {
+    renderTelemetry.publish({ event, ...fields, activeRenders, queueLength: queue.length, spriteCount: sprites.size });
+  }
   const now = performance.now();
   if (now - (lastReport.get(event) ?? -Infinity) < 30000) return;
   lastReport.set(event, now);
   console.info('[Zoo] Battle render', { event, ...fields });
 }
 
-function sprite(id, loadImage) {
+function sprite(id, loadImage, limit) {
   if (sprites.has(id)) {
     const cached = sprites.get(id);
     sprites.delete(id);
     sprites.set(id, cached);
     return cached;
   }
-  if (sprites.size >= maxSprites) sprites.delete(sprites.keys().next().value);
+  trimSprites(limit - 1);
   const path = join(__dirname, '..', '..', 'assets', 'zoo', 'battle', `${id}.png`);
   const decoded = (async () => {
     if ((await stat(path)).size > 1024 * 1024) return null;
@@ -52,10 +75,17 @@ async function draw(job) {
   let native;
   try {
     native = require('@napi-rs/canvas');
+    nativeLoaded = true;
   } finally {
     job.nativeLoadMs = Math.round(performance.now() - nativeStarted);
   }
   const { createCanvas, loadImage, PngFilter } = native;
+  const key = JSON.stringify([outcome.winner, outcome.rounds, outcome.teams.map(team =>
+    team.map(({ id, hp, maxHp }) => [id, hp, maxHp]))]);
+  if (lastPng?.factory === createCanvas && lastPng.key === key && performance.now() < lastPng.expiresAt) {
+    job.cacheHit = true;
+    return lastPng.png;
+  }
   job.stage = 'canvas-draw';
   // The single renderer never paints a second scene until encoding completes.
   if (surface?.factory !== createCanvas) surface = { factory: createCanvas, canvas: createCanvas(720, 480) };
@@ -77,7 +107,7 @@ async function draw(job) {
       ctx.font = 'bold 20px sans-serif';
       job.stage = 'sprite-decode';
       const spriteStarted = performance.now();
-      const image = await sprite(animal.id, loadImage);
+      const image = await sprite(animal.id, loadImage, job.spriteLimit);
       job.spriteMs += performance.now() - spriteStarted;
       job.stage = 'canvas-draw';
       if (image && image.width <= 128 && image.height <= 128) {
@@ -96,10 +126,15 @@ async function draw(job) {
       ctx.fillText(`${unit.hp} / ${unit.maxHp} HP`, x, y + 51);
     }
   }
+  if (memory.memoryPressure() === 'emergency') return null;
   job.stage = 'png-encode';
   const encodeStarted = performance.now();
   try {
-    return await canvas.encode('png', { compressionLevel: 1, filters: PngFilter.Sub });
+    const png = await canvas.encode('png', { compressionLevel: 1, filters: PngFilter.Sub });
+    if (png.length <= 131072 && memory.memoryPressure() === 'normal') {
+      lastPng = { key, png, factory: createCanvas, expiresAt: performance.now() + 10000 };
+    }
+    return png;
   } finally {
     job.encodeMs = Math.round(performance.now() - encodeStarted);
   }
@@ -114,7 +149,7 @@ function finish(job, event, png = null) {
   const metrics = { elapsedMs, queueMs: job.queueMs ?? elapsedMs, stage: job.stage,
     renderMs: job.startedAt === undefined ? 0 : Math.round(now - job.startedAt),
     nativeLoadMs: job.nativeLoadMs, spriteMs: Math.round(job.spriteMs), spriteFallbacks: job.spriteFallbacks,
-    encodeMs: job.encodeMs, pngBytes: png?.length ?? 0 };
+    encodeMs: job.encodeMs, cacheHit: Boolean(job.cacheHit), pngBytes: png?.length ?? 0 };
   reportBattleRender(event, metrics);
   if (job.spriteFallbacks) reportBattleRender('sprite-fallback', metrics);
   job.resolve(png);
@@ -133,16 +168,27 @@ async function drain() {
         finish(job, 'queue-timeout');
         continue;
       }
+      const { sprites: spriteLimit } = pressureLimits();
+      if (!spriteLimit) {
+        finish(job, 'memory-backpressure');
+        continue;
+      }
+      job.spriteLimit = spriteLimit;
+      activeRenders++;
       job.startedAt = startedAt;
       job.queueMs = Math.round(waited);
-      job.timer = setTimeout(() => finish(job, 'render-timeout'), maxRenderMs).unref();
+      const deadline = nativeLoaded ? maxRenderMs : coldRenderMs;
+      job.timer = setTimeout(() => finish(job, 'render-timeout'), deadline).unref();
       try {
         const png = await draw(job);
-        if (performance.now() - startedAt >= maxRenderMs) finish(job, 'render-timeout');
-        else finish(job, 'rendered', png);
+        if (performance.now() - startedAt >= deadline) finish(job, 'render-timeout');
+        else finish(job, png ? 'rendered' : 'memory-backpressure', png);
       } catch {
         surface = undefined;
         finish(job, job.stage);
+      } finally {
+        activeRenders--;
+        pressureLimits();
       }
     }
   } finally {
@@ -151,7 +197,12 @@ async function drain() {
 }
 
 function render(outcome) {
-  if (queue.length >= maxQueue) {
+  const limit = pressureLimits().queue;
+  if (!limit) {
+    reportBattleRender('memory-backpressure', { queued: queue.length });
+    return Promise.resolve(null);
+  }
+  if (queue.length >= limit) {
     reportBattleRender('queue-full', { queued: queue.length });
     return Promise.resolve(null);
   }

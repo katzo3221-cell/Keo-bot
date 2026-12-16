@@ -10,6 +10,8 @@ const {
   GatewayIntentBits,
 } = require('discord.js');
 
+const { commandTelemetry } = require('./utils/zoo/telemetry');
+const { memoryPressure } = require('./utils/zoo/memory');
 const zooCutover = require('./utils/zoo/cutover');
 const { enabled: zooV2Enabled } = require('./utils/zoo/migration');
 const { User, getUser } = require('./models/User');
@@ -61,6 +63,12 @@ const client = new Client({
 // ==========================================
 
 const cooldowns = new Map();
+const zooTimers = [];
+let stopping = false;
+let connecting;
+const commandStatus = status => {
+  if (commandTelemetry.hasSubscribers) commandTelemetry.publish(status);
+};
 
 const DURING_GAME = new Set([
   'cash',
@@ -154,8 +162,10 @@ function loadCommandsFromDir(dirPath) {
   }
 }
 
+const commandsStarted = performance.now();
 loadCommandsFromDir(commandsPath);
 if (zooV2Enabled()) require('./commands/zoo/v2').install(commandMap);
+performance.measure('keo.command-loading', { start: commandsStarted, end: performance.now() });
 
 // ==========================================
 // CLIENT READY
@@ -208,6 +218,11 @@ client.on('messageCreate', async message => {
   const reply = text =>
     message.reply(text).catch(() => {});
 
+  if (stopping) {
+    commandStatus('shutdown');
+    return reply(L(uid, 'စနစ် ခဏပိတ်နေပါသည်။', 'The bot is shutting down. Please retry shortly.'));
+  }
+
   // ========================================
   // DATABASE CHECK
   // ========================================
@@ -215,6 +230,7 @@ client.on('messageCreate', async message => {
   if (
     mongoose.connection.readyState !== 1
   ) {
+    commandStatus('database-unavailable');
     return reply(
       L(
         uid,
@@ -224,7 +240,8 @@ client.on('messageCreate', async message => {
     );
   }
 
-  if (!await zooAllowsCommands().catch(() => false)) {
+  if (stopping || !await zooAllowsCommands().catch(() => false) || stopping) {
+    commandStatus('maintenance');
     return reply(L(uid, 'Zoo ပြုပြင်ထိန်းသိမ်းနေပါသည်။', 'Zoo maintenance is in progress.'));
   }
 
@@ -250,6 +267,7 @@ client.on('messageCreate', async message => {
   // ========================================
 
   if (processingUsers.has(uid)) {
+    commandStatus('player-busy');
     return reply(
       L(
         uid,
@@ -267,6 +285,15 @@ client.on('messageCreate', async message => {
 
   const baseName =
     commandObj.names[0].toLowerCase();
+
+  if (zooV2Enabled()) {
+    const pressure = memoryPressure();
+    const admissionLimit = pressure === 'normal' ? 8 : pressure === 'elevated' ? 5 : 2;
+    if (processingUsers.size >= admissionLimit) {
+      commandStatus('overload');
+      return reply(L(uid, 'စနစ် အလုပ်များနေပါသည်။ ခဏနေမှ ထပ်စမ်းပါ။', 'The bot is busy. Please retry shortly.'));
+    }
+  }
 
   const cooldownAmount =
     typeof commandObj.cooldown === 'number'
@@ -287,6 +314,7 @@ client.on('messageCreate', async message => {
       previous.timestamp + cooldownAmount;
 
     if (nowTime < expiration) {
+      commandStatus('cooldown');
       previous.spamCount += 1;
 
       const remaining = (
@@ -339,7 +367,8 @@ client.on('messageCreate', async message => {
   try {
     const user = await getUser(
       uid,
-      message.author.username
+      message.author.username,
+      { authorizationOnly: commandObj.authorizationOnly?.(message, args) }
     );
 
     setLangCache(uid, user.lang);
@@ -385,6 +414,7 @@ client.on('messageCreate', async message => {
     );
 
   } catch (err) {
+    commandStatus('failed');
     console.error(
       `Command Error (${commandName}):`,
       logMetadata(err)
@@ -435,9 +465,9 @@ process.on(
 // HEALTH CHECK
 // ==========================================
 
-http.createServer((req, res) => {
+const healthServer = http.createServer((req, res) => {
   const ready =
-    client.isReady() &&
+    !stopping && client.isReady() &&
     mongoose.connection.readyState === 1;
 
   res.writeHead(
@@ -471,6 +501,7 @@ async function start() {
     );
   }
 
+  const connectionStarted = performance.now();
   await mongoose.connect(
     process.env.MONGO_URI,
     {
@@ -479,6 +510,8 @@ async function start() {
     }
   );
 
+  performance.measure('keo.database-connect', { start: connectionStarted, end: performance.now() });
+  if (stopping) return;
   await zooCutover.assertStartup(mongoose.connection.db, zooV2Enabled(), process.env.ZOO_CUTOVER_ID);
   await User.init();
   const LuckEvent = require('./models/LuckEvent');
@@ -489,17 +522,18 @@ async function start() {
   if (zooV2Enabled()) {
     const { initZoo, startRecovery, startRankedWorker, startFinalWorkers } = require('./utils/zoo/startup');
     await initZoo();
-    startRecovery();
-    startRankedWorker();
-    startFinalWorkers();
+    if (stopping) return;
+    zooTimers.push(startRecovery(), startRankedWorker(), startFinalWorkers());
   }
 
+  if (stopping) return;
   await client.login(
     process.env.DISCORD_TOKEN
   );
 }
 
-start().catch(err => {
+connecting = start().catch(err => {
+  if (stopping) return;
   console.error(
     'Bot Startup Failed:',
     logMetadata(err)
@@ -507,3 +541,25 @@ start().catch(err => {
 
   process.exit(1);
 });
+async function shutdown() {
+  if (stopping) return;
+  stopping = true;
+  healthServer.close();
+  for (const timer of zooTimers) clearInterval(timer);
+  for (const entry of cooldowns.values()) clearTimeout(entry.timeoutId);
+  cooldowns.clear();
+  await connecting;
+  const deadline = performance.now() + 15000;
+  const { setTimeout: wait } = require('node:timers/promises');
+  while (processingUsers.size && performance.now() < deadline) await wait(25);
+  if (processingUsers.size) process.exitCode = 1;
+  await client.destroy();
+  await mongoose.disconnect();
+}
+
+for (const signal of ['SIGTERM', 'SIGINT']) {
+  process.once(signal, () => void shutdown().catch(error => {
+    console.error('Bot shutdown failed', logMetadata(error));
+    process.exitCode = 1;
+  }));
+}

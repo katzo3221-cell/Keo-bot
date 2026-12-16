@@ -109,14 +109,15 @@ async function main() {
   }
 
   const { token, guild, owner } = await verifyBot(process.env);
-  const bot = spawn(process.execPath, ['--require', join(__dirname, 'zoo-stage-scope.cjs'),
-    join(__dirname, '..', '..', 'index.js')], {
-    stdio: 'inherit',
-    env: { PATH: process.env.PATH, PORT: String(port), DISCORD_TOKEN: token, OWNER_ID: owner, MONGO_URI: uri,
-      ZOO_DISCORD_EMOJI_MANIFEST: process.env.ZOO_DISCORD_EMOJI_MANIFEST ?? '',
-      ZOO_STAGE_DB: database, ZOO_STAGE_GUILD_ID: guild, ZOO_CUTOVER_ID: marker.id, ZOO_V2_ENABLED: '1',
-      ZOO_V2_FINAL: '0', ZOO_V2_RANKED: '0', ZOO_V2_BOSS: '0', ZOO_V2_TOURNAMENT: '0' },
-  });
+  const args = ['--require', join(__dirname, 'zoo-stage-scope.cjs'), join(__dirname, '..', '..', 'index.js')];
+  const env = { PATH: process.env.PATH, PORT: String(port), DISCORD_TOKEN: token, OWNER_ID: owner, MONGO_URI: uri,
+    ZOO_DISCORD_EMOJI_MANIFEST: process.env.ZOO_DISCORD_EMOJI_MANIFEST ?? '',
+    ZOO_STAGE_DB: database, ZOO_STAGE_GUILD_ID: guild, ZOO_CUTOVER_ID: marker.id, ZOO_V2_ENABLED: '1',
+    ZOO_V2_FINAL: '0', ZOO_V2_RANKED: '0', ZOO_V2_BOSS: '0', ZOO_V2_TOURNAMENT: '0' };
+  // Render's Node runtime can replace the preflight process after it closes its
+  // MongoDB client. The isolated child environment and startup checks are identical.
+  if (hosted && typeof process.execve === 'function') return process.execve(process.execPath, [process.execPath, ...args], env);
+  const bot = spawn(process.execPath, args, { stdio: 'inherit', env });
   const stop = signal => bot.kill(signal);
   process.once('SIGINT', stop);
   process.once('SIGTERM', stop);

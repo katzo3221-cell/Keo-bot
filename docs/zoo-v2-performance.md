@@ -1,0 +1,71 @@
+# Zoo V2 performance and stability harness
+
+The harness uses the normal bot entry point and MongoDB writes with a synthetic Discord transport. It never logs in to Discord or sends external HTTP requests. It uses core Zoo V2 with the final, ranked, boss, and tournament gates off. Trading and Quiz manual acceptance are **SKIPPED**. The existing automated suites still exercise both systems.
+
+## Local fixture and execution
+
+Use Node 24 and an isolated Linux MongoDB 7 or 8 replica set on loopback port `27029`. The harness checks replica name `rsZooPerfLoad`, the single advertised member `localhost:27029`, a fresh `zoo_perf_<12 lowercase hex digits>` database, and synthetic provenance. It verifies the provenance and active cutover ID again before the application initializes. It generates only synthetic players. Local test data is removed after a completed audit unless `--retain-local` is supplied.
+
+For example, provision a disposable replica in a separate terminal or sandbox:
+
+```sh
+docker run -d --name keo-zoo-perf -p 127.0.0.1:27029:27029 mongo:8.0 \
+  --port 27029 --replSet rsZooPerfLoad --bind_ip_all --setParameter enableTestCommands=1
+docker exec keo-zoo-perf mongosh --quiet 'mongodb://127.0.0.1:27029/admin?directConnection=true' \
+  --eval 'rs.initiate({_id:"rsZooPerfLoad",members:[{_id:0,host:"localhost:27029"}]})'
+```
+
+Wait for `db.hello().isWritablePrimary`. Use a fresh fixture with no other callers if server failpoints are enabled. The MongoDB process is outside the service's resource limit, matching managed Atlas.
+
+```sh
+npm ci
+node scripts/zoo-perf.js --mode budget --seed keo-zoo-perf-v1 --faults \
+  --out /tmp/keo-zoo-perf-local
+```
+
+The default phases are cold startup and first battle, 5 minutes idle, 10 minutes normal at 0.5 commands/s, 30 minutes sustained at 4.5 commands/s, one 24-request burst, and 10 minutes of drain. The schedule is seeded with randomized intervals. The default 192 players rotate through the workload with normal game cooldowns. The final audit replays synthetic receipts against inventory, coins, equipment, hunt/pity/discovery counters, team state, battle records and replays, and all 32 writer fences. Fault mode is local-only and exercises native/attachment errors, a disconnect, transaction retry, a server timeout, same-ID replay and orderly restart. Server failpoints require MongoDB test commands. The existing integration suite complements this with competing-player transactions, process termination before and after commit, escrow recovery, and rollback.
+
+| Option | Behavior |
+| --- | --- |
+| `--mode local` | Native scheduling, combined process RSS. Useful for short smoke tests. |
+| `--mode budget` | Approximates 0.15 vCPU with a process CPU governor. The controller and application RSS are both counted. |
+| `--mode kernel` | Requires a dedicated cgroup with exactly 0.15 vCPU and 512 MiB memory. Uses cgroup accounting. |
+| `--idle`, `--normal`, `--sustained`, `--drain` | Duration in seconds for an individual phase. A short run cannot earn acceptance. |
+| `--rate`, `--normal-rate`, `--players`, `--seed` | Schedule settings. Rate 4–5 commands/s and 7,200–9,000 scheduled sustained requests are required for acceptance. |
+| `--weights` | JSON object of percentages totaling 100 with keys `hunt,zoo,gear,account,battle,animal,team`. Defaults are 35,15,10,10,20,5,5. |
+| `--app` | Local-only checkout path for baseline comparisons. Install that checkout's locked dependencies. |
+
+A short comparison example uses the same flags on the two checkouts:
+
+```sh
+node scripts/zoo-perf.js --mode budget --idle 12 --normal 20 --sustained 60 --drain 12 \
+  --normal-rate 1 --rate 4.5 --players 192 --seed keo-zoo-perf-v1 --out /tmp/keo-zoo-perf-short
+```
+
+Exit `0` means the configured full test met its automated acceptance checks. Exit `1` means a threshold, integrity check, or required test phase failed or a shortened profile was used. Exit `2` means configuration or report generation failed. The controller stops workload generation at **300,000,000 bytes**, resumes any throttled worker for drain, then bounds shutdown time. A shortened local pass never grants hosted or release acceptance.
+
+## Hosted command after explicit approval
+
+Use a temporary, manually launched **benchmark-only** Render service. Keep Auto-Deploy off and use an approved commit, Node 24, health check `/`, and a **separate** Atlas cluster and database for the performance run. Do not use the existing Zoo staging service or its database. The launch gate requires all of the following:
+
+- `KEO_PERF_HOST` and `KEO_PERF_REPLICA` pin the dedicated performance cluster.
+- `KEO_PERF_ATLAS_URI` is supplied through Render's secret environment, using an SRV URI with no options, the dedicated `zoo_perf_*` user, and the named synthetic database. The harness enforces TLS, replica identity, `admin` authentication source, and one `readWrite` role scoped to the synthetic database. The known staging and production hosts and users are rejected.
+- `KEO_PERF_CONFIRM` equals the selected `zoo_perf_<12 lowercase hex digits>` name. A reviewed infrastructure operator precreates the sole `zoo_perf_provenance` collection with one document having `_id: "zoo-perf-synthetic-v1"`, `purpose: "synthetic-only"`, `database: "<selected name>"`, and `state: "empty"`. The initializer refuses any other pre-existing collections and claims the marker before writing fixtures. Repeated service launches cannot reuse the database.
+- The actual service cgroup must report the exact CPU/RAM settings and kernel peak accounting. A mismatch stops before the first database connection.
+
+Use `npm ci` as the build command and the following start command only after approval:
+
+```sh
+node scripts/zoo-perf.js --mode hosted --database "$KEO_PERF_CONFIRM" \
+  --seed keo-zoo-perf-v1 --out /tmp/keo-perf-results
+```
+
+The command finishes after its audit and emits machine-readable `KEO_PERF_REPORT <byte-offset> <base64>` chunks to Render logs for retrieval from a Shell-free plan. Decode and concatenate the chunks in offset order. The Markdown result is written next to the JSON report. A supervisor restart cannot claim the used marker. Plan for at least 55 minutes plus startup/audit, a dedicated 0.15-vCPU/512-MiB service, and enough Atlas capacity for a few hundred synthetic accounts and up to several thousand receipts and battle records. Existing hosted staging users and all release flags are outside the run.
+
+## Measurement and rollback
+
+Kernel mode uses `memory.current` and `memory.peak` for the entire service. Local modes sample controller and bot RSS approximately every 20 ms and separately report their peaks. Summed RSS can count shared pages more than once. A sampled peak cannot exclude a larger transient peak between samples. CPU totals include controller overhead; the bot-only CPU estimate is listed separately. Database command timing is measured on the client and can include event-loop scheduling. Simulated attachment delivery does not measure Discord latency. Reports include application heap, external buffers, RSS, resource types, pool use, query/transaction timings, event-loop delay, render metrics, and the receipt/state audit. A stable short drain is not proof of the absence of a long-lived leak.
+
+The renderer retains one surface, a bounded sprite cache and one recent PNG. At elevated pressure it trims sprite retention and optional menu row caching and narrows render admission. In emergency pressure it returns text for new rendering work and protects existing settlements. Runtime memory protection is preventive. The harness's absolute limit remains independently enforced. There were no schema, index, transaction, reward, probability or season changes.
+
+If the changes need to be removed, revert the performance change on `feature/zoo-v2` and rerun CI. Keep the test fixture detached from any player database. No data migration or cutover rollback is required. Changing a running service still requires separate deployment authorization.

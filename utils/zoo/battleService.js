@@ -1,12 +1,13 @@
 'use strict';
 
 const { config } = require('../../data/zoo/config');
-const { species, byId } = require('../../data/zoo/catalog');
+const { active, byRank, byId } = require('../../data/zoo/catalog');
 const { addProfileExp, addBattleExpReward, updateQuestProgress } = require('../../models/User');
 const { UniqueInstance } = require('../../models/ZooUnique');
 const { BattleRecord, BattleReplay, BattleChallenge } = require('../../models/ZooBattle');
 const { transact, playerOperation, loadPlayer, savePlayer, requireZoo } = require('./store');
 const { progress, myanmarDay } = require('./unique');
+const { transactionTelemetry } = require('./telemetry');
 const { simulate, STRATEGIES } = require('./battle');
 const { integer } = require('./random');
 const { safeAdd } = require('./rules');
@@ -77,10 +78,8 @@ function opponent(playerIds, scale, rng) {
   const source = playerIds.map(id => byId[id]);
   const rivals = [];
   for (const animal of source) {
-    const pool = species.filter(candidate => candidate.kind === 'active' &&
-      candidate.rank === animal.rank && !rivals.includes(candidate.id));
-    const available = pool.length ? pool : species.filter(candidate => candidate.kind === 'active' &&
-      !rivals.includes(candidate.id));
+    const pool = (byRank[animal.rank] ?? []).filter(candidate => !rivals.includes(candidate.id));
+    const available = pool.length ? pool : active.filter(candidate => !rivals.includes(candidate.id));
     rivals.push(available[integer(0, available.length - 1, rng)].id);
   }
   return { ids: rivals, scale, level: 1 };
@@ -97,7 +96,9 @@ async function pve(action, mode, training = false) {
     const player = { ids, level: user.battleLevel, strategy: zoo.strategy };
     const inputs = [player, opponent(ids, scale, rng)];
     const canQualify = require('./unique').eligible(user, zoo);
+    const started = performance.now();
     const simulation = simulate(...inputs, { seed: entropy, trace: true });
+    if (transactionTelemetry.hasSubscribers) transactionTelemetry.publish({ simulationMs: performance.now() - started });
     zoo.nextPveAt = +at + battle.pveCooldown;
     const before = user.balance;
     const result = { id: action.id, coins: 0, battleExp: 0, profileExp: 0 };

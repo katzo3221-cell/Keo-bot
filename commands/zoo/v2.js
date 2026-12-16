@@ -21,6 +21,8 @@ const { stats, teamPower } = require('../../utils/zoo/battle');
 const { CutoverError } = require('../../utils/zoo/cutover');
 const { Operation, stateOf, requireZoo, ZooError } = require('../../utils/zoo/store');
 const { generator, seed } = require('../../utils/zoo/random');
+const { commandTelemetry } = require('../../utils/zoo/telemetry');
+const { memoryPressure } = require('../../utils/zoo/memory');
 const { render, reportBattleRender } = require('../../utils/zoo/render');
 const { animalEmoji } = require('../../utils/zoo/discord-emoji');
 const { getLuck } = require('../../utils/luck');
@@ -64,9 +66,9 @@ const errors = {
   'disabled': ['ဤစနစ်ကို ဖွင့်မထားသေးပါ။', 'This mode is pending release approval.'],
 };
 
-function command(names, execute, cooldown = 3000) {
+function command(names, execute, cooldown = 3000, authorizationOnly) {
   return {
-    names, cooldown,
+    names, cooldown, authorizationOnly,
     async execute(message, args, user, alias) {
       const action = { actor: message.author.id, id: `zoo:${message.id}` };
       const tell = content => message.reply({ content, allowedMentions: mentions });
@@ -75,10 +77,12 @@ function command(names, execute, cooldown = 3000) {
         return await execute({ message, args, user, alias, action, tell, t });
       } catch (error) {
         if (error instanceof ZooError || error instanceof CutoverError) {
+          if (commandTelemetry.hasSubscribers) commandTelemetry.publish(error.code);
           const label = errors[error.code] ?? ['လုပ်ဆောင်၍ မရပါ။', `Cannot complete this action (${error.code}).`];
           return tell(t(...label));
         }
         if (error instanceof RangeError) return tell(t('ထည့်သွင်းထားသော အရေအတွက် မမှန်ပါ။', 'Use valid inputs and positive whole-number quantities within safe limits.'));
+        if (commandTelemetry.hasSubscribers) commandTelemetry.publish('failed');
         if (Date.now() - lastUnexpectedLog >= 30000) {
           lastUnexpectedLog = Date.now();
           console.error('[Zoo] Command failed', names[0], typeof error.code === 'number' ? error.code : error.name);
@@ -146,8 +150,12 @@ async function viewMenu(message, user, key, heading, defaultView, views, loadRow
   const memo = new Map();
   async function rows(state) {
     const id = `${state.view}:${state.ids}`;
-    if (!memo.has(id)) memo.set(id, await loadRows(state.view, state.ids));
-    return memo.get(id);
+    if (memoryPressure() !== 'normal') memo.clear();
+    if (memo.has(id)) return memo.get(id);
+    if (memo.size >= 4) memo.delete(memo.keys().next().value);
+    const result = await loadRows(state.view, state.ids);
+    memo.set(id, result);
+    return result;
   }
   return openMenu(message, user, initial, async state => {
     const pages = zooPages(await rows(state));
@@ -254,7 +262,7 @@ const replacements = [
     const result = await hunting.hunt(action);
     await message.reply(huntPayload(result, t, message.client));
     if (result.verification) return verifyPrompt(ctx);
-  }, 6000),
+  }, 6000, () => true),
   command(['zoo', 'z', 'zooid'], async ({ message, args, user, t }) => {
     const target = message.mentions.users.first();
     const account = target ? await User.findOne({ userId: target.id }).lean() : user;
@@ -449,7 +457,8 @@ replacements.push(command(['battle','b'], async ctx => {
     return tell(t('တိုက်ပွဲ ဖိတ်ခေါ်ချက် ပို့ပြီး။', 'Battle challenge created.') + ` \`kbattle accept ${result.id}\``);
   }
   return showBattle(ctx, await battle.pve(action, mode === 'solo' ? args[1] ?? 'easy' : mode ?? 'easy'));
-}));
+}, 3000, (message, args) => !message.mentions.users.first() &&
+  (!args[0] || args[0] === 'solo' || Object.hasOwn(config.battle.pve, args[0]))));
 
 const statsCache = new Map();
 async function queryGlobalStats(animal) {

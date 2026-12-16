@@ -41,7 +41,7 @@ jobs:
       - name: Check syntax and run focused regressions
         run: |
           git ls-files -z '*.js' '*.cjs' | xargs -0 -r -n 1 node --check
-          node --test --test-isolation=none test/authorization.test.js test/quiz.test.js test/zoo.test.js test/zoo.release.test.js test/zoo.emoji.test.js test/zoo.upload.test.js
+          node --test --test-isolation=none test/authorization.test.js test/quiz.test.js test/zoo.test.js test/zoo.release.test.js test/zoo.emoji.test.js test/zoo.upload.test.js test/zoo.perf.test.js
       - name: Check for database-sensitive changes
         id: scope
         env:
@@ -58,7 +58,7 @@ jobs:
               PRIOR_SHA="$(git merge-base HEAD origin/main)"
             fi
             paths="$(git diff --name-only "$PRIOR_SHA" HEAD)"
-            if grep -Eq '^(index\.js$|package(-lock)?\.json$|models/|utils/zoo/|utils/authorization\.js$|utils/quizStore\.js$|test/quiz\.mongo\.test\.js$|commands/zoo/|data/(animals\.js$|zoo/)|scripts/staging/zoo-(stage|hosted-db)\.js$|scripts/zoo-(cutover|migrate)\.js$|test/zoo\.(mongo|hosted\.mongo|final\.mongo|process|rollback)\.test\.js$)' <<< "$paths"; then
+            if grep -Eq '^(index\.js$|package(-lock)?\.json$|models/|utils/zoo/|utils/authorization\.js$|utils/quizStore\.js$|test/quiz\.mongo\.test\.js$|commands/zoo/|data/(animals\.js$|zoo/)|scripts/staging/zoo-(stage|hosted-db)\.js$|scripts/zoo-(cutover|migrate|perf)\.js$|scripts/test-support/zoo-perf-|test/zoo\.(mongo|hosted\.mongo|final\.mongo|process|rollback)\.test\.js$)' <<< "$paths"; then
               database=true
             fi
           fi
@@ -104,6 +104,35 @@ jobs:
           ZOO_TEST_MONGO_URI: mongodb://127.0.0.1:27017/zoo_v2_test?replicaSet=rs0&directConnection=true
           ZOO_TEST_ROLLBACK_CONTAINER: keo-zoo-remediation-mongo
         run: npm test -- --test-isolation=process
+      - name: Exercise the synthetic performance harness and recovery
+        run: |
+          set -euo pipefail
+          fixture=keo-zoo-perf-ci
+          docker run -d --name "$fixture" -p 127.0.0.1:27029:27029 mongo:7.0 --port 27029 --replSet rsZooPerfLoad --bind_ip_all --setParameter enableTestCommands=1
+          trap 'docker rm -fv "$fixture" >/dev/null || true' EXIT
+          address='mongodb://127.0.0.1:27029/admin?directConnection=true'
+          for attempt in {1..30}; do
+            if docker exec "$fixture" mongosh --quiet "$address" --eval 'db.adminCommand({ping:1})' >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec "$fixture" mongosh --quiet "$address" --eval 'rs.initiate({_id:"rsZooPerfLoad",members:[{_id:0,host:"localhost:27029"}]})'
+          for attempt in {1..30}; do
+            if docker exec "$fixture" mongosh --quiet "$address" --eval 'if (!db.hello().isWritablePrimary) quit(1)' >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          output=$(mktemp -d)
+          status=0
+          node scripts/zoo-perf.js --mode local --idle 2 --normal 4 --normal-rate 2 --sustained 8 --drain 2 --players 64 --faults --out "$output" || status=$?
+          test "$status" = 1
+          node - "$output/report.json" <<'NODE'
+          const assert = require('node:assert/strict');
+          const result = require(process.argv[2]);
+          assert.ok(!result.failure && result.gracefulShutdown && result.peakBytes > 0 && result.peakBytes < 300000000);
+          assert.deepEqual(result.integrity.violations, {});
+          assert.equal(result.phases.burst.commands.responded, 24);
+          assert.equal(result.latest.renders.maxActive, 1);
+          assert.ok(result.faults.checks && Object.values(result.faults.checks).every(Boolean), JSON.stringify(result.faults.checks));
+          NODE
       - name: Remove the disposable replica set
         if: always()
         run: docker rm -fv keo-zoo-remediation-mongo || true

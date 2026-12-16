@@ -9,6 +9,7 @@ const { fenceWrite } = require('./cutover');
 const { seed, generator } = require('./random');
 const { safeAdd } = require('./rules');
 const { byId } = require('../../data/zoo/catalog');
+const { transactionTelemetry } = require('./telemetry');
 
 const reportableRejections = new Set(['invalid-counterparty', 'serial-unavailable', 'stale-offer', 'operation-conflict']);
 const lastRejection = new Map();
@@ -79,8 +80,13 @@ async function transact({ id, actor, kind, at, clock = Date.now, entropy = seed(
   at ??= new Date(clock());
   const now = () => new Date(Math.max(+at, clock()));
   requireZoo(typeof id === 'string' && id.length > 0 && id.length <= 160, 'invalid-operation');
+  const measured = transactionTelemetry.hasSubscribers;
+  const started = measured ? performance.now() : 0;
+  let attempts = 0;
+  let rejected = false;
   try {
     return await User.db.transaction(async session => {
+      attempts++;
       const prior = await Operation.findById(id).session(session).lean();
       if (prior) return recordMatches(prior, actor, kind);
       await fenceWrite(User.db.db, actor, session);
@@ -97,11 +103,15 @@ async function transact({ id, actor, kind, at, clock = Date.now, entropy = seed(
       return result;
     });
   } catch (error) {
+    rejected = true;
     recordRejection(error?.code);
     if (error?.code !== 11000) throw error;
     const prior = await Operation.findById(id).lean();
     if (!prior) throw error;
     return recordMatches(prior, actor, kind);
+  } finally {
+    if (measured) transactionTelemetry.publish({ durationMs: performance.now() - started,
+      retries: Math.max(0, attempts - 1), rejected });
   }
 }
 

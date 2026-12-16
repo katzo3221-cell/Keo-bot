@@ -439,11 +439,14 @@ const User = mongoose.model(
 
 async function getUser(
   userId,
-  username = 'Unknown'
+  username = 'Unknown',
+  { authorizationOnly = false } = {}
 ) {
-  let user = await User.findOne({
-    userId,
-  });
+  const findUser = () => {
+    const query = User.findOne({ userId });
+    return authorizationOnly ? query.select('userId username lang rulesAcceptedVersion isBanned amvLocked zooV2.version').lean() : query;
+  };
+  let user = await findUser();
 
   if (!user) {
     user = new User({
@@ -459,7 +462,7 @@ async function getUser(
     } catch (err) {
       // A simultaneous mention / command can create the same account.
       if (err?.code !== 11000) throw err;
-      user = await User.findOne({ userId });
+      user = await findUser();
       if (!user) throw err;
     }
 
