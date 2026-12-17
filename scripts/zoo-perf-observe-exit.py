@@ -108,9 +108,13 @@ def main():
         container=run(*options,args.image,"python3","-B","scripts/zoo-perf-lean-probe.py",*workload,
                       "--expected-commit",args.expected_commit,"--rate",str(args.rate),"--faults","--out","/results")
         child=parent/("docker-"+container+".scope" if driver=="systemd" else container)
-        e["containerId"]=container
+        e.update(containerId=container,cgroupDriver=driver,parentPath=relative,childPath="/"+str(child.relative_to(CG)))
         e["observerStartMonotonic"]=time.monotonic()
         run("docker","start",container)
+        controller_pid=int(run("docker","inspect","--format","{{.State.Pid}}",container))
+        if controller_pid<=0 or Path(f"/proc/{controller_pid}/cgroup").read_text().strip()!="0::/"+str(child.relative_to(CG)):
+            raise RuntimeError("controller PID not in exact observed child scope")
+        e.update(controllerHostPid=controller_pid,controllerMembershipVerified=True)
         wait=subprocess.Popen(["docker","wait",container],stdout=subprocess.PIPE,stderr=subprocess.PIPE,text=True)
         last=None
         child_inode=None
@@ -126,6 +130,12 @@ def main():
                 raise RuntimeError("parent identity/membership/limits changed")
             dirs=[q for q in parent.iterdir() if q.is_dir()]
             if any(q!=child for q in dirs): raise RuntimeError("foreign child cgroup")
+            stat=fields(parent,"cgroup.stat")
+            populated=fields(parent,"cgroup.events")["populated"]
+            e.update(lastPopulated=populated,lastMembers=len(read(parent,"cgroup.procs").split()),
+                     lastDescendants=stat["nr_descendants"],lastDyingDescendants=stat["nr_dying_descendants"])
+            if stat["nr_descendants"]>1 or stat["nr_dying_descendants"]>1 or (stat["nr_dying_descendants"] and (populated or dirs or child_inode is None)):
+                raise RuntimeError("unexpected live or retired scope")
             if child in dirs:
                 try:
                     inode=child.stat().st_ino
@@ -165,7 +175,11 @@ def main():
         while True:
             sample()
             stat=fields(parent,"cgroup.stat")
-            if fields(parent,"cgroup.events")["populated"]==0 and not read(parent,"cgroup.procs") and stat["nr_descendants"]==0 and stat["nr_dying_descendants"]==0:
+            # Linux may retain the removed cgroup object while its charged pages
+            # or RCU references drain. A dying descendant is not a live group.
+            # Require no live directory, no processes, no populated subtree and
+            # at most the one previously observed, now-removed child object.
+            if fields(parent,"cgroup.events")["populated"]==0 and not read(parent,"cgroup.procs") and stat["nr_descendants"]==0 and not child.exists() and not any(q.is_dir() for q in parent.iterdir()) and stat["nr_dying_descendants"] in (0,1):
                 break
             if time.monotonic()>cleanup_deadline: raise RuntimeError("scope not empty after controller exit")
             time.sleep(.1)
@@ -178,7 +192,8 @@ def main():
         e.update(finalParentInode=parent.stat().st_ino,finalPeakBytes=counter(parent,"memory.peak"),
             finalCpuUsec=fields(parent,"cpu.stat")["usage_usec"],finalPopulated=fields(parent,"cgroup.events")["populated"],
             finalMembers=len(read(parent,"cgroup.procs").split()),finalDescendants=stat["nr_descendants"],
-            finalDyingDescendants=stat["nr_dying_descendants"],reportSha256=hashlib.sha256(report_bytes).hexdigest(),
+            finalDyingDescendants=stat["nr_dying_descendants"],finalChildAbsent=True,finalLiveDirectories=0,
+            retiredChildOnly=True,reportSha256=hashlib.sha256(report_bytes).hexdigest(),
             observerEndMonotonic=time.monotonic(),complete=True)
         print("EXIT_EVIDENCE",json.dumps(e),flush=True)
         return 0 if exit_code==(0 if args.full_acceptance else 1) else 2

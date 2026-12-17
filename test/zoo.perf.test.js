@@ -386,10 +386,12 @@ function fullFixture(){
   ctx.reportDigest='b'.repeat(64);
   ctx.exitEvidence={schema:1,complete:true,observerOutside:true,controllerExited:true,exitCode:0,reportSha256:ctx.reportDigest,
     commit,nonce:r.exitScope.nonce,bootId:r.exitScope.bootId,childInode:1234,parentInode:2345,finalParentInode:2345,
-    childVerified:true,scopeChecks:200000,maxGapMs:100,observerStartMonotonic:999,observerEndMonotonic:clock+1,
+    childVerified:true,controllerMembershipVerified:true,controllerHostPid:123,containerId:'d'.repeat(64),
+    cgroupDriver:'cgroupfs',parentPath:'/keoobserve0123456789abcdef',childPath:'/keoobserve0123456789abcdef/'+'d'.repeat(64),
+    scopeChecks:200000,maxGapMs:100,observerStartMonotonic:999,observerEndMonotonic:clock+1,
     cpuMax:r.kernelCpu,memoryMax:String(r.kernelMemoryBytes),initialPeakBytes:0,observedPeakBytes:r.peakBytes,
     finalPeakBytes:r.peakBytes,initialCpuUsec:0,observedCpuUsec:r.kernelEvidence.cpuUsec,finalCpuUsec:r.kernelEvidence.cpuUsec,
-    finalPopulated:0,finalMembers:0,finalDescendants:0,finalDyingDescendants:0};
+    finalPopulated:0,finalMembers:0,finalDescendants:0,finalDyingDescendants:0,finalLiveDirectories:0,finalChildAbsent:true,retiredChildOnly:true};
   return {r,ctx};
 }
 test('full controller requires external validation and an exact approved profile',()=>{
@@ -445,13 +447,19 @@ test('full controller requires independently retained scope peak through process
   for(const mutate of [
     c=>delete c.exitEvidence,c=>c.exitEvidence.finalPeakBytes=300000000,c=>c.exitEvidence.finalPeakBytes--,
     c=>c.exitEvidence.reportSha256='c'.repeat(64),c=>c.exitEvidence.finalMembers=1,c=>c.exitEvidence.finalPopulated=1,
-    c=>c.exitEvidence.finalDyingDescendants=1,c=>c.exitEvidence.childInode++,c=>c.exitEvidence.finalParentInode++,
+    c=>c.exitEvidence.finalDyingDescendants=2,c=>c.exitEvidence.finalChildAbsent=false,c=>c.exitEvidence.finalLiveDirectories=1,
+    c=>c.exitEvidence.retiredChildOnly=false,c=>c.exitEvidence.controllerMembershipVerified=false,c=>delete c.exitEvidence.containerId,
+    c=>c.exitEvidence.childPath='/wrong',c=>c.exitEvidence.childInode++,c=>c.exitEvidence.finalParentInode++,
     c=>c.exitEvidence.observerOutside=false,c=>c.exitEvidence.controllerExited=false,c=>c.exitEvidence.exitCode=1,
     c=>c.exitEvidence.finalCpuUsec--,c=>c.exitEvidence.maxGapMs=2001,c=>c.exitEvidence.observerEndMonotonic=0
   ]){
     const {r,ctx}=fullFixture();mutate(ctx);
     const result=fullAcceptance(r,ctx);assert.equal(result.decision,'NOT ACCEPTED');assert.ok(result.failed.includes('post-exit-kernel-evidence'),JSON.stringify(result));
   }
+});
+test('a removed kernel cgroup reference is not a live process or directory',()=>{
+  const {r,ctx}=fullFixture();ctx.exitEvidence.finalDyingDescendants=1;
+  assert.equal(fullAcceptance(r,ctx).decision,'PASSED',JSON.stringify(fullAcceptance(r,ctx)));
 });
 test('receipt reconciliation preserves read-only, cooldown and same-team accepted receipts',()=>{
   const {r,ctx}=fullFixture();
