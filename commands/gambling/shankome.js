@@ -1,3 +1,4 @@
+const { acknowledge, privateReply, editPrivate, editBoard, collectRound } = require('../../utils/cardInteractions');
 const { SkmSession, unknownMessage } = require('../../utils/skmSessions');
 const { isAuthorized, authorizationRequired } = require('../../utils/authorization');
 const {
@@ -218,7 +219,7 @@ function compareSkmHands(
 function logError(context, err) {
   console.error(
     `[SKM] ${context}:`,
-    err
+    { code: err?.code, name: err?.name, stage: err?.stage }
   );
 }
 
@@ -233,100 +234,7 @@ function debugLog(context, data = {}) {
 // PRIVATE REPLY
 // ==========================================
 
-async function privateReply(
-  interaction,
-  content
-) {
-  try {
-    const payload = {
-      content,
-      flags: EPHEMERAL_FLAG,
-    };
 
-    if (
-      interaction.deferred ||
-      interaction.replied
-    ) {
-      await interaction.followUp(payload);
-
-    } else {
-      await interaction.reply(payload);
-    }
-
-    return true;
-
-  } catch (err) {
-    logError(
-      'Private Reply',
-      err
-    );
-
-    return false;
-  }
-}
-
-// ==========================================
-// SAFE ACKNOWLEDGEMENT
-// ==========================================
-
-async function acknowledge(
-  interaction,
-  privateResponse = false
-) {
-  try {
-    if (
-      interaction.deferred ||
-      interaction.replied
-    ) {
-      return true;
-    }
-
-    if (privateResponse) {
-      await interaction.deferReply({
-        flags: EPHEMERAL_FLAG,
-      });
-
-    } else {
-      await interaction.deferUpdate();
-    }
-
-    return true;
-
-  } catch (err) {
-    unknownMessage(err, interaction.message?.id);
-    logError(
-      'Interaction ACK',
-      err
-    );
-
-    return false;
-  }
-}
-
-// ==========================================
-// SAFE PRIVATE EDIT
-// ==========================================
-
-async function editPrivate(
-  interaction,
-  content
-) {
-  try {
-    await interaction.editReply({
-      content,
-    });
-
-    return true;
-
-  } catch (err) {
-    logError(
-      'Private Edit',
-      err
-    );
-
-    return false;
-  }
-}
 
 // ==========================================
 // SAFE MESSAGE EDIT
@@ -339,7 +247,7 @@ async function safeEdit(
   if (!msg) return false;
 
   try {
-    await msg.edit(payload);
+    await editBoard(msg, payload);
     return true;
 
   } catch (err) {
@@ -641,328 +549,7 @@ async function settlePvp(
 // FIXED COMPONENT COLLECTOR
 // ==========================================
 
-async function collectRound(
-  session,
-  msg,
-  timeout,
-  allowedUsers,
-  allowedActions,
-  handler,
-  payload
-) {
-  if (session.phase !== 'playing') return 'cancelled';
-  const collector =
-    msg.createMessageComponentCollector({
-      time: timeout,
-    });
 
-  session.collector = collector;
-  const busyUsers = new Set();
-  const pendingTasks = new Set();
-
-  const validReasons = new Set([
-    'accepted',
-    'rejected',
-    'draw',
-    'stay',
-    'finished',
-  ]);
-
-  const isPvp =
-    allowedActions.includes(
-      'skmpvp_draw'
-    );
-
-  let closing = false;
-  let sharedBusy = false;
-  let failed = false;
-
-  // ========================================
-  // COLLECTOR COMPLETION
-  // ========================================
-
-  const completed =
-    new Promise(resolve => {
-
-      collector.on(
-        'end',
-        async (_, reason) => {
-
-          closing = true;
-          if (session.collector === collector) session.collector = null;
-          if (['messageDelete', 'channelDelete', 'guildDelete', 'threadDelete'].includes(reason)) session.cancel();
-
-          await Promise.allSettled([
-            ...pendingTasks,
-          ]);
-
-          debugLog(
-            'Collector ended',
-            {
-              messageId: msg.id,
-              reason,
-              failed,
-            }
-          );
-
-          resolve(
-            failed ? 'error' : reason
-          );
-        }
-      );
-    });
-
-  // ========================================
-  // INTERACTION HANDLER
-  // ========================================
-
-  collector.on('collect', i => {
-
-    const uid = i.user.id;
-
-    debugLog(
-      'Interaction',
-      {
-        messageId: msg.id,
-        userId: uid,
-        action: i.customId,
-      }
-    );
-
-    // ======================================
-    // PLAYER VALIDATION
-    // ======================================
-
-    if (!allowedUsers.includes(uid)) {
-
-      void privateReply(
-        i,
-
-        L(
-          uid,
-
-          '❌ သင့်ပွဲမဟုတ်ပါ။',
-
-          '❌ This is not your game.'
-        )
-      );
-
-      return;
-    }
-
-    // ======================================
-    // BUTTON VALIDATION
-    // ======================================
-
-    if (
-      !allowedActions.includes(
-        i.customId
-      )
-    ) {
-
-      void privateReply(
-        i,
-
-        L(
-          uid,
-
-          '❌ ဤခလုတ် အသုံးပြု၍မရပါ။',
-
-          '❌ Invalid action.'
-        )
-      );
-
-      return;
-    }
-
-    // ======================================
-    // GAME CLOSED
-    // ======================================
-
-    if (
-      session.phase !== 'playing' || closing ||
-      collector.ended
-    ) {
-
-      void privateReply(
-        i,
-
-        L(
-          uid,
-
-          '⏳ ပွဲပြီးဆုံးသွားပါပြီ။',
-
-          '⏳ The game has ended.'
-        )
-      );
-
-      return;
-    }
-
-    // ======================================
-    // INDEPENDENT VIEW HAND
-    // ======================================
-
-    const isView =
-      i.customId === 'skmpvp_view';
-
-    // ======================================
-    // PER PLAYER LOCK
-    // ======================================
-
-    if (
-      !isView &&
-      (
-        busyUsers.has(uid) ||
-        (!isPvp && sharedBusy)
-      )
-    ) {
-
-      void privateReply(
-        i,
-
-        L(
-          uid,
-
-          '⏳ လုပ်ဆောင်နေဆဲ ဖြစ်ပါသည်။',
-
-          '⏳ Processing your action.'
-        )
-      );
-
-      return;
-    }
-
-    if (!isView) {
-
-      busyUsers.add(uid);
-
-      if (!isPvp) {
-        sharedBusy = true;
-      }
-    }
-
-    // ======================================
-    // PROCESS ACTION
-    // ======================================
-
-    const task = Promise.resolve()
-      .then(async () => {
-
-        if (
-          session.phase !== 'playing' || closing ||
-          collector.ended
-        ) {
-
-          await privateReply(
-            i,
-
-            L(
-              uid,
-
-              '⏳ ပွဲပြီးဆုံးသွားပါပြီ။',
-
-              '⏳ Game has ended.'
-            )
-          );
-
-          return;
-        }
-
-        const reason =
-          await handler(
-            i,
-            collector
-          );
-
-        // Only valid string reasons
-        // may close a game.
-
-        if (
-          typeof reason === 'string' &&
-
-          validReasons.has(reason) &&
-
-          !collector.ended &&
-
-          !closing
-        ) {
-
-          closing = true;
-
-          collector.stop(reason);
-        }
-      })
-
-      .catch(async err => {
-
-        logError(
-          'Interaction',
-          err
-        );
-
-        // Interaction errors do not
-        // automatically cancel the game.
-
-        if (!collector.ended) {
-
-          await privateReply(
-            i,
-
-            L(
-              uid,
-
-              '⚠️ ခလုတ်လုပ်ဆောင်မှု မအောင်မြင်ပါ။ ထပ်စမ်းကြည့်ပါ။',
-
-              '⚠️ Interaction failed. Please try again.'
-            )
-          );
-        }
-      })
-
-      .finally(() => {
-
-        if (!isView) {
-
-          busyUsers.delete(uid);
-
-          if (!isPvp) {
-            sharedBusy = false;
-          }
-        }
-
-        pendingTasks.delete(task);
-      });
-
-    pendingTasks.add(task);
-  });
-
-  // ========================================
-  // ENABLE GAME BUTTONS
-  // ========================================
-
-  try {
-
-    await msg.edit(payload);
-
-  } catch (err) {
-
-    unknownMessage(err, msg.id);
-    failed = true;
-
-    logError(
-      'Enable Buttons',
-      err
-    );
-
-    if (!collector.ended) {
-
-      collector.stop('error');
-    }
-  }
-
-  return completed;
-}
 
 // ==========================================
 // SOLO SHAN KOE MEE
@@ -1658,7 +1245,7 @@ async function playPvp(
             return;
           }
 
-          session.trackPlayer(oid, token);
+          if (!session.trackPlayer(oid, token)) return;
           const acknowledged =
             await acknowledge(i);
 
@@ -1950,7 +1537,7 @@ async function playPvp(
             return;
           }
 
-          await gameMsg.edit({
+          await editBoard(gameMsg, {
             content: '',
 
             embeds: [
@@ -1966,6 +1553,7 @@ async function playPvp(
         .catch(err => {
 
           unknownMessage(err, gameMsg.id);
+          session.cancel('board_failure');
           logError(
             'PvP Board Update',
             err
@@ -2629,7 +2217,7 @@ module.exports = [
         }
       );
 
-      const session = new SkmSession(uid, token);
+      const session = new SkmSession(uid, token, 'skm', user.lang);
       try {
         const game = opponent
           ? playPvp(session, message, user, opponent, bet)

@@ -7,7 +7,9 @@ const registered = new WeakSet();
 const MAX_EARLY_DELETIONS = 256;
 
 class SkmSession {
-  constructor(uid, token) {
+  constructor(uid, token, kind = 'skm', lang = 'mm') {
+    this.kind = kind;
+    this.lang = lang;
     this.phase = 'playing';
     this.tokens = new Map();
     this.earlyDeletes = new Set();
@@ -69,7 +71,7 @@ class SkmSession {
     return true;
   }
 
-  cancel() {
+  cancel(reason = 'cancelled') {
     if (this.phase !== 'playing') return this.phase;
     this.phase = 'cancelled';
     try {
@@ -77,6 +79,11 @@ class SkmSession {
     } finally {
       this.close();
       this.signalCancel();
+      console.info('[CARD] cancelled', { game: this.kind, reason });
+      if (this.message && !['messageDelete', 'channelDelete', 'guildDelete', 'threadDelete'].includes(reason)) {
+        const content = this.lang === 'en' ? '⚠️ Game cancelled. No coins deducted.' : '⚠️ ပွဲပျက်ပြယ်သွားပါပြီ။ Coins ဖြတ်ယူထားခြင်း မရှိပါ။';
+        void Promise.resolve().then(() => this.message.edit({ content, embeds: [], components: [] })).catch(() => {});
+      }
     }
     return 'cancelled';
   }
@@ -93,7 +100,7 @@ class SkmSession {
 
 function deleted(id, channelId) {
   if (!id) return;
-  byMessage.get(id)?.cancel();
+  byMessage.get(id)?.cancel('messageDelete');
   for (const session of sending) session.rememberDeletion(id, channelId);
 }
 
@@ -113,12 +120,7 @@ function unknownMessage(err, id) {
 function recoverPlayer(uid) {
   const session = byPlayer.get(uid);
   if (!session) return 'absent';
-  const result = session.cancel();
-  if (result === 'cancelled' && session.message) {
-    // Best effort: never wait for Discord to release a cancelled game.
-    void Promise.resolve().then(() => session.message.edit({ components: [] })).catch(() => {});
-  }
-  return result;
+  return session.cancel('admin_recovery');
 }
 
 module.exports = { SkmSession, registerDeletionHandlers, unknownMessage, recoverPlayer };

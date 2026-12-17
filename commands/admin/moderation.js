@@ -23,9 +23,9 @@ module.exports = [
         return message.reply(L(user, 'ငွေရှင်းနေဆဲ ဖြစ်ပါသည်။ ပြီးဆုံးသည်အထိ စောင့်ပါ။', 'Settlement is in progress. Wait for it to finish.'));
       }
       if (outcome === 'absent') {
-        return message.reply(L(user, 'လက်ရှိ ရှမ်းကိုးမီးပွဲ မရှိပါ။', 'No active SKM session.'));
+        return message.reply(L(user, 'လက်ရှိ SKM သို့မဟုတ် BJ ပွဲ မရှိပါ။', 'No active SKM or Blackjack session.'));
       }
-      return message.reply(L(user, 'ရှမ်းကိုးမီးပွဲကို ပယ်ဖျက်ပြီးပါပြီ။', 'SKM session cancelled.'));
+      return message.reply(L(user, 'ကတ်ပွဲကို ပယ်ဖျက်ပြီးပါပြီ။', 'Card game session cancelled.'));
     },
   },
 
