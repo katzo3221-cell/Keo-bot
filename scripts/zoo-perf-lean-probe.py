@@ -273,6 +273,8 @@ class Probe:
         self.report.update(harnessCommit=self.report["commit"], harnessWorktreeModified=self.report["worktreeModified"])
         if self.full:
             if not args.kernel_qualification: raise ValueError("protected kernel scope required")
+            if args.out.resolve().is_relative_to(ROOT) or (args.out/"report.json").exists():
+                raise ValueError("fresh report directory outside the checkout required")
             self.report.update(approval=self.approval,measurementComplete=False)
         if self.report["worktreeModified"] or (args.expected_commit and self.report["commit"] != args.expected_commit):
             raise ValueError("clean pinned checkout required")
@@ -583,6 +585,7 @@ class Probe:
                 r["scheduleDigest"] = self.schedule.digest.hexdigest()
                 r["renderDigest"] = hashlib.sha256(json.dumps(sorted(self.pngs.items()),separators=(",",":")).encode()).hexdigest()
                 r["renderDigestCount"] = len(self.pngs)
+                if self.full: r["pngEvidence"]=sorted(self.pngs.items())
                 r["scheduledOperations"] = len(self.scheduled)
                 r["expectedReceipts"] = sum(row["accepted"] for row in self.scheduled.values())
                 git = lambda *argv: subprocess.check_output(["git", "-C", str(ROOT), *argv], text=True).strip()
@@ -620,6 +623,27 @@ class Probe:
                         r["failure"]="kernel-accounting-lost"
                         r["measurementComplete"]=False
                 output.write_text(json.dumps(r, indent=2)+"\n")
+                if self.full and r.get("measurementComplete"):
+                    # Verify report serialization did not raise the exact peak.
+                    # If it did, include the new peak and recheck, failing closed
+                    # rather than accepting incomplete peak evidence.
+                    for _ in range(3):
+                        try:
+                            _,peak,_=self.scope.sample()
+                            if peak==r["peakBytes"] and self.scope.evidence["complete"]:
+                                break
+                            if peak>=LIMIT: raise ValueError("absolute memory limit")
+                            r["peakBytes"]=peak
+                            output.write_text(json.dumps(r,indent=2)+"\n")
+                        except Exception:
+                            r["failure"]="kernel-accounting-lost"
+                            r["measurementComplete"]=False
+                            break
+                    else:
+                        r["failure"]="unstable-final-peak"
+                        r["measurementComplete"]=False
+                    if not r["measurementComplete"]:
+                        output.write_text(json.dumps(r,indent=2)+"\n")
 
 
 def main():

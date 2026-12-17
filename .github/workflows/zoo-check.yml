@@ -62,6 +62,7 @@ jobs:
         run: |
           git ls-files -z '*.js' '*.cjs' | xargs -0 -r -n 1 node --check
           python3 -B test/zoo.kernel_qualification_test.py
+          python3 -B test/zoo.full_acceptance_test.py
           node --test --test-isolation=none test/authorization.test.js test/quiz.test.js test/zoo.test.js test/zoo.release.test.js test/zoo.emoji.test.js test/zoo.upload.test.js test/zoo.perf.test.js
           node --test --test-isolation=process test/skm*.test.js
       - name: Check for database-sensitive changes
@@ -706,3 +707,59 @@ jobs:
       - name: Remove disposable replica
         if: always()
         run: docker rm -fv keo-render-parity-mongo || true
+
+
+  full-controller-proof:
+    if: github.ref == 'refs/heads/integration/zoo-v2-production' && contains(github.event.head_commit.message, '[full-controller-proof]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+          cache: npm
+      - run: npm ci
+      - name: Prepare disposable replica
+        run: |
+          set -euo pipefail
+          docker run -d --name keo-full-proof-mongo -p 127.0.0.1:27029:27029 mongo:7.0 --port 27029 --replSet rsZooPerfLoad --bind_ip_all --setParameter enableTestCommands=1
+          address='mongodb://127.0.0.1:27029/admin?directConnection=true'
+          for attempt in {1..30}; do
+            if docker exec keo-full-proof-mongo mongosh --quiet "$address" --eval 'db.adminCommand({ping:1})' >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec keo-full-proof-mongo mongosh --quiet "$address" --eval 'rs.initiate({_id:"rsZooPerfLoad",members:[{_id:0,host:"localhost:27029"}]})'
+          for attempt in {1..30}; do
+            if docker exec keo-full-proof-mongo mongosh --quiet "$address" --eval 'if (!db.hello().isWritablePrimary) quit(1)' >/dev/null 2>&1; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Short diagnostic of receipt-bound replay proof (never full acceptance)
+        run: |
+          set -euo pipefail
+          status=0
+          python3 -B scripts/zoo-perf-lean-probe.py --expected-commit "$(git rev-parse HEAD)" --idle 4 --normal 8 --sustained 12 --drain 125 --players 64 --faults --replay-evidence --out /tmp/keo-full-proof || status=$?
+          test "$status" = 1
+          node - <<'NODE'
+          const assert=require('node:assert/strict');
+          const {validReplayEvidence,fullAcceptance}=require('./scripts/test-support/zoo-full-acceptance.cjs');
+          const r=require('/tmp/keo-full-proof/report.json');
+          assert.equal(r.acceptance.decision,'NOT ACCEPTED');
+          assert.equal(fullAcceptance(r,{}).decision,'NOT ACCEPTED');
+          assert.equal(r.gracefulShutdown,true);
+          assert.deepEqual(r.integrity.violations,{});
+          assert.ok(Object.values(r.faults.checks).every(x=>x===true));
+          assert.ok(validReplayEvidence(r),JSON.stringify({job:r.faults.replayJob,first:r.firstBattle,replay:r.faults.repeatedAfterRestart,receipts:r.integrity.proofReceipts}));
+          console.log('REPLAY_PROOF',JSON.stringify({commit:r.commit,original:r.faults.originalReplay,replay:r.faults.repeatedAfterRestart,receipts:r.integrity.proofReceipts,checks:r.faults.checks,ledger:r.integrity,decision:r.acceptance.decision}));
+          NODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: full-controller-replay-proof
+          path: /tmp/keo-full-proof/
+      - name: Remove disposable replica
+        if: always()
+        run: docker rm -fv keo-full-proof-mongo || true

@@ -318,3 +318,91 @@ test('scope samples reject foreign or escaped processes, changed limits and coun
     values[key]=old;
   }
 });
+
+const {fullAcceptance,expectedSchedule,validReplayEvidence}=require('../scripts/test-support/zoo-full-acceptance.cjs');
+const {hash}=require('../scripts/test-support/zoo-replay-evidence.cjs');
+function fullFixture(){
+  const {report:r,config}=acceptanceFixture();
+  const expected=expectedSchedule(4.5),commit=r.commit;
+  const approval={schema:1,authorized:true,purpose:'zoo-v2-full-duration-local',commit,harnessCommit:commit,
+    phases:config.phases,players:192,normalRate:.5,rate:4.5,seed:'keo-zoo-perf-v1',faults:true,approvalRef:'synthetic-test-only'};
+  const ctx={approval,approvalDigest:'e'.repeat(64),expectedCommit:commit,exitCode:0};
+  const commands=(n,png)=>({attempted:n,accepted:n,rejected:0,completed:n,responded:n,missing:0,failed:0,
+    generatorOverload:0,cooldowns:0,unrespondedCooldowns:0,playerBusy:0,battlePngs:png,battleTextFallbacks:0,p50Ms:10,p95Ms:20,p99Ms:30});
+  for(const [name,kinds] of Object.entries(expected.phases)){
+    r.phases[name].byKind=Object.fromEntries(Object.entries(kinds).map(([k,n])=>[k,commands(n,k==='battle'?n:0)]));
+    r.phases[name].commands=commands(Object.values(kinds).reduce((a,b)=>a+b,0),kinds.battle??0);
+  }
+  const pngs=[...expected.battleIds].sort().map(id=>[id,'1'.repeat(64)]),n=pngs.length;
+  Object.assign(r,{controller:'python-stdlib-full-acceptance',measurementComplete:true,approval:{sha256:ctx.approvalDigest,approvalRef:approval.approvalRef},
+    seed:approval.seed,qualification:{decision:'PASS',failures:[]},acceptance:{decision:'NOT ACCEPTED',failed:['external-validation-required']},
+    botRuntime:{env:{MALLOC_ARENA_MAX:'2'},args:['--max-old-space-size=128','--max-semi-space-size=2']},
+    manualAcceptance:{trading:'SKIPPED',quiz:'SKIPPED'},normalScheduleDigest:expected.normalDigest,scheduleDigest:expected.digest,
+    pngEvidence:pngs,normalRenderDigestCount:n,renderDigestCount:n,normalRenderDigest:hash(pngs),renderDigest:hash(pngs),
+    normalScheduledOperations:expected.normalIds.size,normalExpectedReceipts:expected.normalIds.size,
+    scheduledOperations:expected.normalIds.size+3,expectedReceipts:expected.normalIds.size+2,controlledRestarts:1});
+  r.latest.renders={requested:n,png:n,fallback:0,maxActive:1};
+  const drained={activePlayers:0,collectors:0,unhandled:0,pool:{inFlight:0,checkedOut:0},heap:{rss:100000000}};
+  r.phases.drain.application=drained;
+  const identity=j=>({id:j.id,actor:j.actor,content:j.content});
+  const input=[0,7,[[['ant',1,100]],[['bee',0,100]]]];
+  const first={status:'accepted',firstMs:10,completed:true,pngBytes:1000,pngDigest:'1'.repeat(64),
+    commandIdentity:identity(expected.cold),renderEvidence:{input,inputDigest:hash(input),outcomeDigest:'2'.repeat(64)}};
+  const hunt={status:'accepted',firstMs:10,completed:true,commandIdentity:identity(expected.uncertain)};
+  const fb={status:'accepted',firstMs:10,completed:true,pngBytes:0};
+  r.firstBattle=first;
+  r.faults={replayJob:expected.cold,uncertainJob:expected.uncertain,originalReplay:structuredClone(first),repeatedAfterRestart:structuredClone(first),
+    uncertain:hunt,uncertainReplay:structuredClone(hunt),shutdown:true,attachment:fb,canvas:fb,
+    disconnect:{status:'database-unavailable',firstMs:1},timeout:{status:'maintenance',firstMs:1},retry:{status:'accepted',firstMs:1,completed:true},
+    checks:Object.fromEntries(require('../scripts/test-support/zoo-acceptance.cjs').faultNames.map(k=>[k,true])),
+    beforeFaults:{pool:{},transactions:{retries:0}},beforeRestart:{pool:{uncertainCommitFailures:1},transactions:{retries:1},
+      renders:{requested:n+2,png:n+1,fallback:1,maxActive:1,causes:{'canvas-draw':1}}},
+    afterRestart:{unhandled:0,renders:{requested:1,png:1,fallback:0,maxActive:1}},postFaultDrain:{...drained,renders:{png:1,fallback:0}}};
+  Object.assign(r.integrity,{receipts:r.expectedReceipts,battles:n,scheduledOperations:r.scheduledOperations,expectedReceipts:r.expectedReceipts,
+    matchedReceipts:r.expectedReceipts,normalReceipts:r.normalExpectedReceipts,normalLedgerDigest:'3'.repeat(64),
+    proofReceipts:[{id:'zoo:'+expected.cold.id,actor:expected.cold.actor,kind:'battle-pve',resultDigest:'4'.repeat(64),...first.renderEvidence},
+      {id:'zoo:'+expected.uncertain.id,actor:expected.uncertain.actor,kind:'hunt',resultDigest:'5'.repeat(64)}]});
+  r.kernelEvidence.registeredChildren=r.kernelEvidence.reapedChildren=4;
+  r.kernelEvidence.childLifecycle=['seed','bot','bot','audit'].map((role,i)=>({sequence:i+1,pid:100+i,role,reaped:true,exitCode:0,signal:null}));
+  r.phases.faults={seconds:140,peakBytes:200000000,averageBytes:199999999,samples:100,serviceVcpu:.05};
+  let cpu=100;
+  for(const name of ['fixture','cold','idle','normal','sustained','burst','drain','faults','shutdown','audit']){
+    const phase=r.phases[name];phase.cpuStartUsec=cpu;cpu+=Math.round(phase.seconds*phase.serviceVcpu*1e6);phase.cpuEndUsec=cpu;
+  }
+  r.kernelEvidence.cpuUsec=cpu+100;
+  return {r,ctx};
+}
+test('full controller requires external validation and an exact approved profile',()=>{
+  const {r,ctx}=fullFixture();
+  assert.equal(fullAcceptance(r,ctx).decision,'PASSED',JSON.stringify(fullAcceptance(r,ctx)));
+  assert.equal(acceptance(r,{kernel:true,rate:4.5,normalRate:.5,phases:ctx.approval.phases,faults:true}).decision,'NOT ACCEPTED');
+  for(const mutate of [c=>delete c.approval,c=>c.approval.authorized=false,c=>c.approval.commit='b'.repeat(40),c=>c.approval.rate=4,
+    c=>c.approval.phases.drain=125,c=>c.approvalDigest='bad',c=>c.exitCode=1,c=>delete c.exitCode]){
+    const {r,ctx}=fullFixture();mutate(ctx);assert.equal(fullAcceptance(r,ctx).decision,'NOT ACCEPTED');
+  }
+});
+test('full controller rejects incomplete, contradictory and strict boundary evidence',()=>{
+  const cases=[
+    [r=>delete r.phases.audit,'incomplete-phase-evidence'],[r=>r.phases.idle.seconds=299.999,'measured-phase-duration'],
+    [r=>r.phases.sustained.commands.attempted=7199,'sustained-workload-count'],[r=>r.phases.normal.commands.responded--,'command-reliability'],
+    [r=>r.phases.normal.byKind.hunt.attempted--,'schedule-evidence'],[r=>r.scheduleDigest='b'.repeat(64),'schedule-evidence'],
+    [r=>r.latest.renders.fallback=1,'native-png-evidence'],[r=>r.pngEvidence.pop(),'native-png-evidence'],
+    [r=>r.phases.cold.commands.battlePngs=0,'cold-png'],[r=>r.faults.repeatedAfterRestart.pngDigest='a'.repeat(64),'explicit-replay-evidence'],
+    [r=>delete r.faults.originalReplay.renderEvidence,'explicit-replay-evidence'],[r=>r.faults.replayJob.actor='other','explicit-replay-evidence'],
+    [r=>r.integrity.proofReceipts[0].outcomeDigest='a'.repeat(64),'explicit-replay-evidence'],
+    [r=>delete r.faults.uncertainReplay.commandIdentity,'explicit-replay-evidence'],
+    [r=>r.faults.beforeRestart.pool.uncertainCommitFailures=0,'fault-evidence'],[r=>r.faults.postFaultDrain.collectors=1,'fault-evidence'],
+    [r=>r.faults.checks.canvasFallback=false,'fault-recovery'],[r=>r.faults.beforeRestart.renders.fallback=2,'fault-evidence'],
+    [r=>r.gracefulShutdown=false,'graceful-shutdown'],[r=>r.integrity.missingExpectedReceipts=1,'integrity'],
+    [r=>r.integrity.normalReceipts--,'full-ledger-reconciliation'],[r=>r.phases.idle.peakBytes=160000000,'idle-memory'],
+    [r=>r.phases.normal.peakBytes=200000000,'normal-memory'],[r=>r.phases.sustained.peakBytes=250000000,'sustained-memory'],
+    [r=>{r.peakBytes=300000000;r.kernelEvidence.peakBytes=300000000;},'absolute-memory-limit'],
+    [r=>r.phases.sustained.serviceVcpu=.06,'sustained-cpu'],[r=>r.phases.sustained.commands.p95Ms=2000,'response-p95'],
+    [r=>r.latest.renders.maxActive=2,'canvas-concurrency-evidence'],[r=>delete r.kernelEvidence.cpuUsec,'exact-kernel-peak-required'],
+    [r=>r.kernelEvidence.reapedChildren=3,'exact-kernel-peak-required'],[r=>r.controller='python-stdlib-qualification','full-mode-not-completed'],
+    [r=>r.measurementComplete=false,'full-mode-not-completed'],[r=>r.finalWorktreeModified=true,'unverified-worktree']
+  ];
+  for(const [mutate,code] of cases){const {r,ctx}=fullFixture();mutate(r);const result=fullAcceptance(r,ctx);
+    assert.equal(result.decision,'NOT ACCEPTED',code);assert.ok(result.failed.includes(code),code+': '+JSON.stringify(result));}
+  assert.equal(fullAcceptance(null,{}).decision,'NOT ACCEPTED');
+});
