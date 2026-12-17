@@ -209,6 +209,7 @@ class Probe:
         self.scheduled = {}
         self.child = None
         self.bot = None
+        self.bot_ready = False
         self.phase = None
         self.aborted = False
         self.closed_cpu = 0
@@ -256,17 +257,26 @@ class Probe:
                                ("peakBotRssBytes", bot_rss)):
                 row[key] = max(row[key], value)
             values.append(total)
-        if self.bot and self.bot is self.child and self.bot.proc.returncode is None:
+        if self.bot_ready and self.bot and self.bot is self.child and self.bot.proc.returncode is None:
             klass = 4 if total >= 280_000_000 else 3 if total >= 260_000_000 else 2 if total >= 250_000_000 else 1 if total >= 230_000_000 else 0
             if klass != self.last_class:
                 self.last_class = klass
-                self.bot.send({"type": "memory", "bytes": total})
+                try:
+                    self.bot.send({"type": "memory", "bytes": total})
+                except (ConnectionError, BrokenPipeError):
+                    self.aborted = True
+                    self.report["failure"] = "memory-pressure-ipc-failed"
         return cpu
 
     async def monitor(self):
-        while True:
-            self.sample()
-            await asyncio.sleep(.020)
+        try:
+            while True:
+                self.sample()
+                await asyncio.sleep(.020)
+        except Exception:
+            self.aborted = True
+            self.report["failure"] = "resource-accounting-failed"
+            raise
 
     def begin(self, name):
         cpu = self.sample()
@@ -324,6 +334,7 @@ class Probe:
         ready = await self.bot.receive()
         if ready.get("phase") != "ready":
             raise RuntimeError("bot-startup-failed")
+        self.bot_ready = True
         return ready
 
     async def dispatch(self, job, overloaded=False):
@@ -421,6 +432,7 @@ class Probe:
                 self.end()
             try:
                 if self.bot:
+                    self.bot_ready = False
                     r["gracefulShutdown"] = await self.bot.close(stop=True)
                 if marker and not self.aborted and not r.get("failure"):
                     self.begin("audit")

@@ -375,7 +375,7 @@ jobs:
         run: docker rm -fv keo-runtime-comparison || true
 
   memory-detail:
-    if: github.ref == 'refs/heads/integration/zoo-v2-production' && (inputs.memory_detail || contains(github.event.head_commit.message, '[memory-detail]'))
+    if: github.ref == 'refs/heads/integration/zoo-v2-production' && (inputs.memory_detail || contains(github.event.head_commit.message, '[memory-detail]') || contains(github.event.head_commit.message, '[mapping-retry]'))
     runs-on: ubuntu-latest
     timeout-minutes: 15
     steps:
@@ -404,11 +404,15 @@ jobs:
           done
           exit 1
       - name: Repeated identical workload, controller and cache probes
+        env:
+          MAPPING_ONLY: ${{ contains(github.event.head_commit.message, '[mapping-retry]') }}
         run: |
           set -euo pipefail
-          for item in mapping-profile stat-legacy:1 stat-compact:1 release-cache:1 controller-jitless:1 controller-jitless:2 release-cache:2 stat-compact:2 stat-legacy:2 release-cache-gc; do
+          items=(mapping-profile stat-legacy:1 stat-compact:1 release-cache:1 controller-jitless:1 controller-jitless:2 release-cache:2 stat-compact:2 stat-legacy:2 release-cache-gc)
+          if [[ "$MAPPING_ONLY" == true ]]; then items=(mapping-profile); fi
+          for item in "${items[@]}"; do
             variant="${item%%:*}"
-            output="/tmp/keo-memory-detail/$item"
+            output="/tmp/keo-memory-detail/${item//:/-}"
             flags=()
             nodeflags=()
             if [[ "$variant" == mapping-profile ]]; then flags=(--memory-detail); fi
@@ -471,6 +475,8 @@ jobs:
             sleep 1
           done
           exit 1
+      - name: Validate the Python prototype source without creating bytecode
+        run: python3 -B -c "compile(open('scripts/zoo-perf-lean-probe.py').read(), 'scripts/zoo-perf-lean-probe.py', 'exec')"
       - name: Repeated identical seed and full controller RSS comparison
         run: |
           set -euo pipefail
@@ -493,8 +499,12 @@ jobs:
           assert.ok(!r.failure && r.gracefulShutdown);
           assert.deepEqual(r.integrity.violations,{});
           assert.equal(r.phases.cold.commands.battlePngs,1);
+          assert.equal(r.phases.normal.commands.attempted,20);
           assert.equal(r.phases.sustained.commands.attempted,135);
+          assert.equal(r.phases.burst.commands.attempted,24);
           assert.equal(r.phases.burst.commands.responded,24);
+          assert.equal(r.integrity.checkedPlayers,64);
+          assert.equal(r.integrity.fences,32);
           assert.equal(r.latest.renders.maxActive,1);
           assert.equal(r.latest.renders.fallback,0);
           for(const phase of ['cold','normal','sustained','burst']) {
