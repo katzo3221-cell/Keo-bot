@@ -12,6 +12,14 @@ on:
         description: Run the disposable MongoDB suite for a database regression
         type: boolean
         default: false
+      memory_comparison:
+        description: Repeat the pinned historical memory comparison
+        type: boolean
+        default: false
+      memory_experiments:
+        description: Run isolated allocator, heap and pool diagnostic variants
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -151,7 +159,7 @@ jobs:
         run: docker rm -fv keo-zoo-remediation-mongo || true
 
   performance-comparison:
-    if: github.ref == 'refs/heads/integration/zoo-v2-production'
+    if: github.ref == 'refs/heads/integration/zoo-v2-production' && github.event_name == 'workflow_dispatch' && inputs.memory_comparison
     runs-on: ubuntu-latest
     timeout-minutes: 12
     steps:
@@ -219,3 +227,70 @@ jobs:
       - name: Remove isolated replica
         if: always()
         run: docker rm -fv keo-perf-comparison || true
+
+  memory-experiments:
+    if: github.ref == 'refs/heads/integration/zoo-v2-production' && (inputs.memory_experiments || contains(github.event.head_commit.message, '[memory-probe]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Start isolated diagnostic replica
+        run: |
+          set -euo pipefail
+          fixture=keo-memory-experiments
+          docker run -d --name "$fixture" -p 127.0.0.1:27029:27029 mongo:7.0 --port 27029 --replSet rsZooPerfLoad --bind_ip_all --setParameter enableTestCommands=1
+          address='mongodb://127.0.0.1:27029/admin?directConnection=true'
+          for attempt in {1..30}; do
+            if docker exec "$fixture" mongosh --quiet "$address" --eval 'db.adminCommand({ping:1})' >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec "$fixture" mongosh --quiet "$address" --eval 'rs.initiate({_id:"rsZooPerfLoad",members:[{_id:0,host:"localhost:27029"}]})'
+          for attempt in {1..30}; do
+            if docker exec "$fixture" mongosh --quiet "$address" --eval 'if (!db.hello().isWritablePrimary) quit(1)' >/dev/null 2>&1; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Controlled memory experiments, not acceptance
+        run: |
+          set -euo pipefail
+          for variant in control pool4 arena2 young2 controller-small; do
+            output="/tmp/keo-memory-experiments/$variant"
+            flags=()
+            if [[ "$variant" == controller-small ]]; then flags=(--max-old-space-size=64 --max-semi-space-size=1); fi
+            status=0
+            node "${flags[@]}" scripts/zoo-perf.js --mode local --idle 4 --normal 8 --sustained 12 --drain 4 --normal-rate 1 --rate 4.5 --players 64 --seed keo-zoo-perf-v1 --memory-experiment "$variant" --out "$output" || status=$?
+            test "$status" = 1
+            node - "$output/report.json" "$variant" <<'NODE'
+          const assert = require('node:assert/strict');
+          const r = require(process.argv[2]);
+          assert.equal(r.memoryExperiment, process.argv[3]);
+          assert.equal(r.worktreeModified, false);
+          assert.equal(r.acceptance.decision, 'NOT ACCEPTED');
+          assert.ok(r.acceptance.failed.includes('diagnostic-memory-experiment'));
+          assert.ok(!r.failure && r.gracefulShutdown);
+          assert.deepEqual(r.integrity.violations, {});
+          console.log('MEMORY_EXPERIMENT', JSON.stringify({ variant: r.memoryExperiment, commit: r.commit,
+            initial: { heap: r.initial.heap, resident: r.initial.resident, pool: r.initial.pool },
+            cold: { heap: r.coldApplication.heap, resident: r.coldApplication.resident, pool: r.coldApplication.pool },
+            phases: Object.fromEntries(Object.entries(r.phases).map(([name, phase]) => [name, {
+              peakBytes: phase.peakBytes, peakBotRssBytes: phase.peakBotRssBytes, peakControllerRssBytes: phase.peakControllerRssBytes,
+              serviceVcpu: phase.serviceVcpu, p95Ms: phase.commands?.p95Ms, attempted: phase.commands?.attempted,
+              heap: phase.application?.heap, resident: phase.application?.resident, pool: phase.application?.pool
+            }])), peakBytes: r.peakBytes, renders: r.latest?.renders, acceptance: r.acceptance }));
+          NODE
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: diagnostic-memory-experiments
+          path: /tmp/keo-memory-experiments/
+      - name: Remove isolated diagnostic replica
+        if: always()
+        run: docker rm -fv keo-memory-experiments || true

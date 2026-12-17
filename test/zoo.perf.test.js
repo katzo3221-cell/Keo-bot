@@ -5,7 +5,7 @@ const { test } = require('node:test');
 const { createMemoryGuard } = require('../utils/zoo/memory');
 const memory = require('../utils/zoo/memory');
 const { targetFor, verifyTarget } = require('../scripts/test-support/zoo-perf-target.cjs');
-const { acceptance, random, summarize } = require('../scripts/zoo-perf');
+const { acceptance, options, random, summarize } = require('../scripts/zoo-perf');
 
 test('memory protection uses exact decimal boundaries and hysteresis', () => {
   let bytes = 249_999_999;
@@ -135,6 +135,7 @@ test('acceptance never rounds away the absolute memory failure or promotes a sho
     sustained: { peakBytes: 249_999_999, serviceVcpu: .059, commands }, burst: { commands },
   }, latest: { renders: { maxActive: 1 } }, integrity: { violations: {} } };
   assert.equal(acceptance(report, config).decision, 'PASSED');
+  assert.ok(acceptance(report, { ...config, memoryExperiment: 'pool4' }).failed.includes('diagnostic-memory-experiment'));
   assert.deepEqual(acceptance({ ...report, peakBytes: 300_000_000 }, config).failed, ['absolute-memory-limit']);
   assert.ok(acceptance(report, { ...config, phases: { ...config.phases, idle: 1 } }).failed.includes('short-or-nonstandard-run'));
   const counts = summarize([{ completed: true, status: 'accepted', firstMs: 2, wallMs: 4 },
@@ -143,4 +144,12 @@ test('acceptance never rounds away the absolute memory failure or promotes a sho
   assert.equal(counts.responded, 1);
   assert.equal(counts.missing, 0);
   assert.equal(random('reproducible')(), random('reproducible')());
+});
+
+test('memory experiments cannot be accepted as full or hosted performance runs', () => {
+  const local = ['--mode','local','--idle','4','--normal','8','--sustained','12','--drain','4','--memory-experiment','pool4'];
+  assert.equal(options(local).memoryExperiment, 'pool4');
+  assert.throws(() => options([...local.slice(0,-1), 'unknown']), /short disposable local diagnostic/);
+  assert.throws(() => options(['--mode','budget', ...local.slice(2)]), /short disposable local diagnostic/);
+  assert.throws(() => options(['--mode','local','--memory-experiment','arena2']), /short disposable local diagnostic/);
 });

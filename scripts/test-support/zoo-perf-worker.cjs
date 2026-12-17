@@ -122,7 +122,10 @@ mongoose.connect = async (uri, options) => {
     const marker = await db.collection('zoo_cutover').findOne({ _id: 'control' });
     if (marker?.id !== process.env.ZOO_CUTOVER_ID || marker.phase !== 'active') throw Error('Performance cutover mismatch');
   } finally { await preflight.close(); }
-  await mongooseConnect(uri, { ...options, monitorCommands: true });
+  // This override can only be reached inside the validated synthetic preload.
+  const pool4 = process.env.KEO_PERF_EXPERIMENT_POOL4 === '1';
+  if (pool4 && target.mode !== 'local') throw Error('Memory probe requires local target');
+  await mongooseConnect(uri, { ...options, ...(pool4 ? { maxPoolSize: 4 } : {}), monitorCommands: true });
   if (connecting) performance.measure('perf.verified-db-connect', { start: before, end: performance.now() });
   return mongoose;
 };

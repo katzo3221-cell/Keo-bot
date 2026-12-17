@@ -37,7 +37,7 @@ function readCgroup(key) {
   catch { return ''; }
 }
 function options(argv) {
-  const names = ['mode', 'database', 'seed', 'out', 'app', 'rate', 'normal-rate', 'weights', 'idle', 'normal', 'sustained', 'drain', 'players'];
+  const names = ['mode', 'database', 'seed', 'out', 'app', 'rate', 'normal-rate', 'weights', 'idle', 'normal', 'sustained', 'drain', 'players', 'memory-experiment'];
   const { values } = parseArgs({ args: argv, options: {
     ...Object.fromEntries(names.map(name => [name, { type: 'string' }])),
     faults: { type: 'boolean' }, 'retain-local': { type: 'boolean' }, profile: { type: 'boolean' },
@@ -54,6 +54,13 @@ function options(argv) {
   const phases = Object.fromEntries(Object.entries(defaults).map(([name, seconds]) => [name, Number(values[name] ?? seconds)]));
   assert.ok(Object.values(phases).every(seconds => Number.isInteger(seconds) && seconds >= 1 && seconds <= 1800),
     'Phase durations must be 1–1800 seconds');
+  const memoryExperiment = values['memory-experiment'];
+  if (memoryExperiment !== undefined) {
+    assert.ok(mode === 'local' && Object.values(phases).every(seconds => seconds <= 60) &&
+      !values.profile && !values.faults && !values['retain-local'] &&
+      ['control','pool4','arena2','young2','controller-small'].includes(memoryExperiment),
+      'Memory experiments require a short disposable local diagnostic run');
+  }
   const rate = Number(values.rate ?? 4.5);
   const normalRate = Number(values['normal-rate'] ?? 0.5);
   assert.ok(rate >= 0.1 && rate <= 10 && normalRate >= 0.1 && normalRate <= 5, 'Invalid throughput');
@@ -71,7 +78,7 @@ function options(argv) {
     Number(readCgroup('memory.peak')) > 0, 'Exact kernel CPU and memory limits with peak accounting are required');
   const port = Number(process.env.PORT ?? 10000);
   if (mode === 'hosted') assert.ok(Number.isInteger(port) && port >= 1024 && port <= 65535, 'Invalid Render health port');
-  return { target, app, phases, rate, normalRate, players, weights, kernel, cpu, port, memory: memory || null,
+  return { target, app, phases, rate, normalRate, players, weights, kernel, cpu, port, memory: memory || null, memoryExperiment,
     seed: values.seed ?? 'keo-zoo-perf-v1', out: resolve(values.out ?? join('/tmp', database)),
     faults: values.faults, profile: values.profile, drop: mode !== 'hosted' && !values['retain-local'] };
 }
@@ -263,6 +270,7 @@ function acceptance(report, config) {
   add(config.phases.drain >= defaults.drain && (phases.drain?.application?.activePlayers || phases.drain?.application?.collectors),
     'undrained-operations-or-collectors');
   add(report.failure, 'harness-failure');
+  add(config.memoryExperiment !== undefined, 'diagnostic-memory-experiment');
   add(Object.entries(defaults).some(([phase, seconds]) => config.phases[phase] < seconds) ||
     config.rate < 4 || config.rate > 5, 'short-or-nonstandard-run');
   if (phases.sustained?.commands) add(phases.sustained.commands.attempted < 7200 ||
@@ -313,6 +321,7 @@ async function main() {
     commit: execFileSync('git', ['-C', config.app, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
     worktreeModified: Boolean(execFileSync('git', ['-C', config.app, 'status', '--porcelain'], { encoding: 'utf8' }).trim()),
     kernelEnforced: config.kernel, kernelCpu: config.cpu, kernelMemoryBytes: config.memory, seed: config.seed, players: config.players,
+    memoryExperiment: config.memoryExperiment, controllerExecArgv: process.execArgv,
     allocation, phasesRequested: config.phases, weights: config.weights, targetRates: { normal: config.normalRate, sustained: config.rate },
     phases: {}, faults: {}, manualAcceptance: { trading: 'SKIPPED', quiz: 'SKIPPED' },
     peakBytes: 0, peakBotRssBytes: 0, peakControllerRssBytes: 0, governorPauses: 0,
@@ -357,8 +366,13 @@ async function main() {
   }
 
   function forkScript(file, args, extra = {}, preload) {
-    const child = fork(file, args, { env: { ...env, ...extra }, stdio: ['ignore','ignore','ignore','ipc'],
-      execArgv: [...(preload ? ['--require', preload] : []), '--max-old-space-size=128', '--max-semi-space-size=8'] });
+    const experiment = preload ? config.memoryExperiment : undefined;
+    const child = fork(file, args, { env: { ...env, ...extra,
+      ...(experiment === 'pool4' ? { KEO_PERF_EXPERIMENT_POOL4: '1' } : {}),
+      ...(experiment === 'arena2' ? { MALLOC_ARENA_MAX: '2' } : {}),
+    }, stdio: ['ignore','ignore','ignore','ipc'],
+      execArgv: [...(preload ? ['--require', preload] : []), '--max-old-space-size=128',
+        '--max-semi-space-size=' + (experiment === 'young2' ? '2' : '8')] });
     controls.watch(child);
     return child;
   }
