@@ -28,6 +28,10 @@ on:
         description: Run mapping profiles and repeated lifecycle/controller probes
         type: boolean
         default: false
+      lean_controller:
+        description: Compare isolated low-memory controller prototype with Node controller
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -437,3 +441,89 @@ jobs:
       - name: Remove isolated replica
         if: always()
         run: docker rm -fv keo-memory-detail || true
+
+  lean-controller:
+    if: github.ref == 'refs/heads/integration/zoo-v2-production' && (inputs.lean_controller || contains(github.event.head_commit.message, '[lean-controller]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Start disposable replica
+        run: |
+          set -euo pipefail
+          fixture=keo-lean-controller
+          docker run -d --name "$fixture" -p 127.0.0.1:27029:27029 mongo:7.0 --port 27029 --replSet rsZooPerfLoad --bind_ip_all --setParameter enableTestCommands=1
+          address='mongodb://127.0.0.1:27029/admin?directConnection=true'
+          for attempt in {1..30}; do
+            if docker exec "$fixture" mongosh --quiet "$address" --eval 'db.adminCommand({ping:1})' >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec "$fixture" mongosh --quiet "$address" --eval 'rs.initiate({_id:"rsZooPerfLoad",members:[{_id:0,host:"localhost:27029"}]})'
+          for attempt in {1..30}; do
+            if docker exec "$fixture" mongosh --quiet "$address" --eval 'if (!db.hello().isWritablePrimary) quit(1)' >/dev/null 2>&1; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Repeated identical seed and full controller RSS comparison
+        run: |
+          set -euo pipefail
+          for item in node-1 lean-1 lean-2 node-2; do
+            output="/tmp/keo-lean-controller/$item"
+            status=0
+            flags=(--idle 12 --normal 20 --sustained 30 --drain 12 --normal-rate 1 --rate 4.5 --players 64 --seed keo-zoo-perf-v1 --out "$output")
+            if [[ "$item" == node-* ]]; then
+              node scripts/zoo-perf.js --mode local "${flags[@]}" || status=$?
+            else
+              python3 scripts/zoo-perf-lean-probe.py "${flags[@]}" || status=$?
+            fi
+            test "$status" = 1
+            node - "$output/report.json" "$item" <<'NODE'
+          const assert=require('node:assert/strict');
+          const r=require(process.argv[2]);
+          assert.equal(r.worktreeModified,false);
+          assert.equal(r.acceptance.decision,'NOT ACCEPTED');
+          assert.ok(r.acceptance.failed.includes('exact-kernel-peak-required'));
+          assert.ok(!r.failure && r.gracefulShutdown);
+          assert.deepEqual(r.integrity.violations,{});
+          assert.equal(r.phases.cold.commands.battlePngs,1);
+          assert.equal(r.phases.sustained.commands.attempted,135);
+          assert.equal(r.phases.burst.commands.responded,24);
+          assert.equal(r.latest.renders.maxActive,1);
+          assert.equal(r.latest.renders.fallback,0);
+          for(const phase of ['cold','normal','sustained','burst']) {
+            assert.equal(r.phases[phase].commands.missing,0);
+            assert.equal(r.phases[phase].commands.failed,0);
+          }
+          console.log('LEAN_COMPARISON',JSON.stringify({variant:process.argv[3],commit:r.commit,digest:r.scheduleDigest,
+            peakBytes:r.peakBytes,phases:Object.fromEntries(Object.entries(r.phases).map(([k,v])=>[k,{peak:v.peakBytes,bot:v.peakBotRssBytes,controller:v.peakControllerRssBytes,cpu:v.serviceVcpu,commands:v.commands}])),
+            renders:r.latest.renders,integrity:r.integrity,acceptance:r.acceptance}));
+          NODE
+          done
+          node - <<'NODE'
+          const assert=require('node:assert/strict');
+          const rows=['node-1','lean-1','lean-2','node-2'].map(n=>require('/tmp/keo-lean-controller/'+n+'/report.json'));
+          for(const row of rows) {
+            assert.equal(row.commit,rows[0].commit);
+            assert.equal(row.scheduleDigest,rows[0].scheduleDigest);
+            assert.match(row.scheduleDigest,/^[a-f0-9]{64}$/);
+            assert.deepEqual(row.botRuntime,rows[0].botRuntime);
+            assert.deepEqual(row.phasesRequested,rows[0].phasesRequested);
+            assert.deepEqual(row.targetRates,rows[0].targetRates);
+          }
+          console.log('SCHEDULE_PARITY',rows[0].scheduleDigest);
+          NODE
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: lean-controller-repeated-comparison
+          path: /tmp/keo-lean-controller/
+      - name: Remove isolated replica
+        if: always()
+        run: docker rm -fv keo-lean-controller || true

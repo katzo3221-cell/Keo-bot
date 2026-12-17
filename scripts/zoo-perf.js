@@ -417,6 +417,7 @@ async function main() {
   const inflight = new Set();
   const scheduled = new Map();
   const rand = random(config.seed);
+  const scheduleDigest = createHash('sha256');
   let lastBattle;
   function profileMemory(name) {
     if (!config.memoryDetail) return;
@@ -523,8 +524,10 @@ async function main() {
     const [_, variants, permanent] = commands[kind];
     const id = 'perf-' + String(++sequence).padStart(7,'0');
     const content = extras.content ?? variants[Math.floor(rand() * variants.length)];
-    return { id, actor: roster(sequence % Math.max(config.players - 24, 1)), kind, content,
+    const job = { id, actor: roster(sequence % Math.max(config.players - 24, 1)), kind, content,
       operation: permanent ?? ledgerKind(content), ...extras };
+    scheduleDigest.update(JSON.stringify([job.id, job.actor, job.kind, job.content, job.operation ?? null]) + '\n');
+    return job;
   }
   async function dispatch(job) {
     const start = performance.now();
@@ -673,6 +676,7 @@ async function main() {
     clearTimeout(watchdog);
   }
   if (abort.signal.aborted) report.failure = abort.signal.reason;
+  report.scheduleDigest = scheduleDigest.digest('hex');
   report.acceptance = acceptance(report, config);
   mkdirSync(config.out, { recursive: true });
   const resultJson = JSON.stringify(report, null, 2) + '\n';
