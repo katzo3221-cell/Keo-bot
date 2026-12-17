@@ -2,7 +2,7 @@ name: Zoo V2 verification
 
 on:
   push:
-    branches: [feature/zoo-v2]
+    branches: [feature/zoo-v2, integration/zoo-v2-production]
   pull_request:
     branches: [main]
     types: [opened, synchronize, reopened, labeled]
@@ -42,6 +42,7 @@ jobs:
         run: |
           git ls-files -z '*.js' '*.cjs' | xargs -0 -r -n 1 node --check
           node --test --test-isolation=none test/authorization.test.js test/quiz.test.js test/zoo.test.js test/zoo.release.test.js test/zoo.emoji.test.js test/zoo.upload.test.js test/zoo.perf.test.js
+          node --test --test-isolation=process test/skm*.test.js
       - name: Check for database-sensitive changes
         id: scope
         env:
@@ -52,6 +53,8 @@ jobs:
           set -euo pipefail
           database=false
           if [[ "$DATABASE_REQUESTED" == true ]]; then
+            database=true
+          elif [[ "$GITHUB_REF" == refs/heads/integration/zoo-v2-production ]]; then
             database=true
           elif [[ "$EVENT" == push ]]; then
             if ! git cat-file -e "${PRIOR_SHA}^{commit}" 2>/dev/null; then

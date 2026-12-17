@@ -215,7 +215,7 @@ module.exports = [
             value:
               '`Kban <@user/ID>` | `Kunban <@user/ID>`\n' +
               '`Khidetop <@user/ID>` | `Kunhidetop <@user/ID>`\n' +
-              '`Kunamv <@user/ID>`\n' +
+              '`Kunamv <@user/ID>` | `Kunlockgame <@user/ID>`\n' +
               '`Kresetuser <@user/ID> confirm`',
           },
           {

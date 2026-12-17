@@ -8,6 +8,7 @@ const mongoose = require('mongoose');
 const {
   Client,
   GatewayIntentBits,
+  Partials,
 } = require('discord.js');
 
 const { commandTelemetry } = require('./utils/zoo/telemetry');
@@ -48,6 +49,7 @@ async function zooAllowsCommands() {
 // ==========================================
 
 const client = new Client({
+  partials: [Partials.Message],
   intents: [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMessages,
@@ -59,6 +61,8 @@ const client = new Client({
 // COMMAND SETTINGS
 // ==========================================
 
+const cardSessions = require('./utils/skmSessions');
+cardSessions.registerDeletionHandlers(client);
 const cooldowns = new Map();
 const zooTimers = [];
 let stopping = false;
@@ -211,6 +215,7 @@ client.on('messageCreate', async message => {
   if (!commandObj) return;
 
   const uid = message.author.id;
+  const ownerRecovery = commandName === 'unlockgame' && isOwner(uid);
 
   const reply = text =>
     message.reply(text).catch(() => {});
@@ -225,7 +230,7 @@ client.on('messageCreate', async message => {
   // ========================================
 
   if (
-    mongoose.connection.readyState !== 1
+    !ownerRecovery && mongoose.connection.readyState !== 1
   ) {
     commandStatus('database-unavailable');
     return reply(
@@ -245,14 +250,14 @@ client.on('messageCreate', async message => {
     commandStatus('maintenance');
     return reply(L(uid, 'Zoo ပြုပြင်ထိန်းသိမ်းနေပါသည်။', 'Zoo maintenance is in progress.'));
   };
-  if (!zooEnabled && (!await zooAllowsCommands().catch(() => false) || stopping)) return unavailable();
+  if (!ownerRecovery && !zooEnabled && (!await zooAllowsCommands().catch(() => false) || stopping)) return unavailable();
 
   // ========================================
   // ACTIVE GAME PROTECTION
   // ========================================
 
   if (
-    activeGambling.has(uid) &&
+    !ownerRecovery && activeGambling.has(uid) &&
     !DURING_GAME.has(commandName)
   ) {
     return reply(
@@ -268,7 +273,7 @@ client.on('messageCreate', async message => {
   // COMMAND LOCK
   // ========================================
 
-  if (processingUsers.has(uid)) {
+  if (!ownerRecovery && processingUsers.has(uid)) {
     commandStatus('player-busy');
     return reply(
       L(
@@ -288,7 +293,7 @@ client.on('messageCreate', async message => {
   const baseName =
     commandObj.names[0].toLowerCase();
 
-  if (zooEnabled) {
+  if (zooEnabled && !ownerRecovery) {
     const pressure = memoryPressure();
     const admissionLimit = pressure === 'normal' ? 8 : pressure === 'elevated' ? 5 : 2;
     if (processingUsers.size >= admissionLimit) {
@@ -353,6 +358,15 @@ client.on('messageCreate', async message => {
   // EXECUTE COMMAND
   // ========================================
 
+  // In-memory owner recovery is safe even while the database is unavailable
+  // or the cutover is paused. Never release another command's dispatch lock.
+  if (ownerRecovery) {
+    const timeoutId = setTimeout(() => cooldowns.delete(cooldownKey), cooldownAmount);
+    cooldowns.set(cooldownKey, { timestamp: Date.now(), spamCount: 0, timeoutId });
+    try { await commandObj.execute(message, args, uid, commandName); }
+    catch (err) { console.error('[CARD admin] recovery error', logMetadata(err)); await reply(L(uid, '⚠️ လုပ်ဆောင်မှု မအောင်မြင်ပါ။', '⚠️ Recovery failed.')); }
+    return;
+  }
   processingUsers.add(uid);
 
   try {
@@ -514,6 +528,7 @@ async function start() {
   if (stopping) return;
   await zooCutover.assertStartup(mongoose.connection.db, zooV2Enabled(), process.env.ZOO_CUTOVER_ID);
   await User.init();
+  await require('./utils/cardSettlement').initCardSettlements(User.db.db);
   const LuckEvent = require('./models/LuckEvent');
   await LuckEvent.init();
   await LuckEvent.removeLegacyExpiryIndex();
@@ -544,6 +559,7 @@ connecting = start().catch(err => {
 async function shutdown() {
   if (stopping) return;
   stopping = true;
+  cardSessions.cancelPlaying('shutdown');
   healthServer.close();
   for (const timer of zooTimers) clearInterval(timer);
   for (const entry of cooldowns.values()) clearTimeout(entry.timeoutId);

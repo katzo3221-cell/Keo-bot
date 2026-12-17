@@ -793,3 +793,53 @@ testing('the gated ranked worker pairs live tickets and cannot settle a ticket t
   assert.equal(await ranked.processQueue(policy, at, () => +at), 0);
   assert.equal(await battle.BattleRecord.countDocuments({ mode: 'ranked', players: { $all: [a, b] } }), 1);
 });
+
+testing('card game receipts fence both participants and settle exactly once across replay and uncertain commit', async () => {
+  const { settleCard, initCardSettlements, collectionName } = require('../utils/cardSettlement');
+  const db = mongoose.connection.db;
+  const originalCore = process.env.ZOO_V2_ENABLED;
+  const originalId = process.env.ZOO_CUTOVER_ID;
+  process.env.ZOO_V2_ENABLED = '1';
+  process.env.ZOO_CUTOVER_ID = (await cutover.control(db)).id;
+  try {
+    await initCardSettlements(db);
+    const a = await player({ balance: 1000 }), b = await player({ balance: 1000 });
+    for (const kind of ['bj', 'skm']) {
+      const solo = { id: randomUUID(), kind, actor: a, mode: 'solo', bet: 100, net: 50 };
+      const before = (await read(a)).balance;
+      assert.deepEqual(await Promise.all([settleCard(User, solo), settleCard(User, solo)]), [true, true]);
+      assert.equal((await read(a)).balance, before + 50);
+      await assert.rejects(settleCard(User, { ...solo, net: 100 }), { code: 'card-operation-conflict' });
+      const pvp = { id: randomUUID(), kind, actor: a, mode: 'pvp', bet: 100, winnerId: a, loserId: b };
+      const beforeA = (await read(a)).balance, beforeB = (await read(b)).balance;
+      const uncertain = { db: { db, transaction: async (fn, opts) => {
+        await User.db.transaction(fn, opts);
+        throw Object.assign(new Error('simulated lost commit response'), { code: 91 });
+      } }, findOne: User.findOne.bind(User), updateOne: User.updateOne.bind(User) };
+      assert.equal(await settleCard(uncertain, pvp), true);
+      assert.equal(await settleCard(User, pvp), true);
+      assert.equal((await read(a)).balance, beforeA + 100);
+      assert.equal((await read(b)).balance, beforeB - 100);
+      assert.equal(await db.collection(collectionName).countDocuments({ _id: 'card:' + pvp.id }), 1);
+      const draw = { id: randomUUID(), kind, actor: a, mode: 'draw', bet: 100, opponent: b };
+      assert.equal(await settleCard(User, draw), true);
+      assert.equal(await settleCard(User, draw), true);
+      await assert.rejects(settleCard(User, { ...draw, mode: 'pvp', winnerId: a, loserId: b }), { code: 'card-operation-conflict' });
+      const rejected = { id: randomUUID(), kind, actor: a, mode: 'pvp', bet: 100000, winnerId: a, loserId: b };
+      assert.equal(await settleCard(User, rejected), false);
+      assert.equal((await read(a)).balance, beforeA + 100);
+      assert.equal((await read(b)).balance, beforeB - 100);
+      await cutover.pause(db, process.env.ZOO_CUTOVER_ID);
+      try {
+        assert.equal(await settleCard(User, pvp), true); // committed receipt, no new write
+        const paused = { ...solo, id: randomUUID() };
+        await assert.rejects(settleCard(User, paused), { code: 'zoo-writes-paused' });
+        assert.equal(await db.collection(collectionName).countDocuments({ _id: 'card:' + paused.id }), 0);
+        assert.equal((await read(a)).balance, beforeA + 100);
+      } finally { await cutover.activate(db, await cutover.checkpoint(db)); }
+    }
+  } finally {
+    if (originalCore === undefined) delete process.env.ZOO_V2_ENABLED; else process.env.ZOO_V2_ENABLED = originalCore;
+    if (originalId === undefined) delete process.env.ZOO_CUTOVER_ID; else process.env.ZOO_CUTOVER_ID = originalId;
+  }
+});

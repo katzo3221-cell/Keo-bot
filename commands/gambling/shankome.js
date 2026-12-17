@@ -1,3 +1,6 @@
+const { settleCard } = require('../../utils/cardSettlement');
+const { acknowledge, privateReply, editPrivate, editBoard, collectRound } = require('../../utils/cardInteractions');
+const { SkmSession, unknownMessage } = require('../../utils/skmSessions');
 const { isAuthorized, authorizationRequired } = require('../../utils/authorization');
 const {
   EmbedBuilder,
@@ -217,7 +220,7 @@ function compareSkmHands(
 function logError(context, err) {
   console.error(
     `[SKM] ${context}:`,
-    err
+    { code: err?.code, name: err?.name, stage: err?.stage }
   );
 }
 
@@ -232,99 +235,7 @@ function debugLog(context, data = {}) {
 // PRIVATE REPLY
 // ==========================================
 
-async function privateReply(
-  interaction,
-  content
-) {
-  try {
-    const payload = {
-      content,
-      flags: EPHEMERAL_FLAG,
-    };
 
-    if (
-      interaction.deferred ||
-      interaction.replied
-    ) {
-      await interaction.followUp(payload);
-
-    } else {
-      await interaction.reply(payload);
-    }
-
-    return true;
-
-  } catch (err) {
-    logError(
-      'Private Reply',
-      err
-    );
-
-    return false;
-  }
-}
-
-// ==========================================
-// SAFE ACKNOWLEDGEMENT
-// ==========================================
-
-async function acknowledge(
-  interaction,
-  privateResponse = false
-) {
-  try {
-    if (
-      interaction.deferred ||
-      interaction.replied
-    ) {
-      return true;
-    }
-
-    if (privateResponse) {
-      await interaction.deferReply({
-        flags: EPHEMERAL_FLAG,
-      });
-
-    } else {
-      await interaction.deferUpdate();
-    }
-
-    return true;
-
-  } catch (err) {
-    logError(
-      'Interaction ACK',
-      err
-    );
-
-    return false;
-  }
-}
-
-// ==========================================
-// SAFE PRIVATE EDIT
-// ==========================================
-
-async function editPrivate(
-  interaction,
-  content
-) {
-  try {
-    await interaction.editReply({
-      content,
-    });
-
-    return true;
-
-  } catch (err) {
-    logError(
-      'Private Edit',
-      err
-    );
-
-    return false;
-  }
-}
 
 // ==========================================
 // SAFE MESSAGE EDIT
@@ -337,10 +248,11 @@ async function safeEdit(
   if (!msg) return false;
 
   try {
-    await msg.edit(payload);
+    await editBoard(msg, payload);
     return true;
 
   } catch (err) {
+    unknownMessage(err, msg.id);
     logError(
       'Message Edit',
       err
@@ -480,486 +392,26 @@ async function eligible(
 // SOLO ATOMIC SETTLEMENT
 // ==========================================
 
-async function settleSolo(
-  uid,
-  bet,
-  net
-) {
-  if (
-    !Number.isSafeInteger(bet) ||
-    !Number.isSafeInteger(net) ||
-    bet <= 0 ||
-    net < -bet
-  ) {
-    throw new Error(
-      'Invalid SKM settlement'
-    );
-  }
-
-  const result =
-    await User.updateOne(
-      {
-        userId: uid,
-
-        isBanned: {
-          $ne: true,
-        },
-
-        balance: {
-          $gte: bet,
-
-          $lte:
-            Number.MAX_SAFE_INTEGER -
-            Math.max(net, 0),
-        },
-      },
-
-      {
-        $inc: {
-          balance: net,
-        },
-      }
-    );
-
-  return result.matchedCount === 1;
+async function settleSolo(operationId, uid, bet, net) {
+  return settleCard(User, { id: operationId, kind: 'skm', actor: uid, mode: 'solo', bet, net });
 }
 
-// ==========================================
-// PVP TRANSACTION
-// ==========================================
-
-class SettlementRejected
-  extends Error {
-
-  constructor() {
-    super(
-      'SKM settlement rejected'
-    );
-  }
-}
-
-async function settlePvp(
-  winnerId,
-  loserId,
-  bet
-) {
-  if (
-    winnerId === loserId ||
-    !Number.isSafeInteger(bet) ||
-    bet <= 0
-  ) {
-    throw new Error(
-      'Invalid PvP settlement'
-    );
-  }
-
-  try {
-    await User.db.transaction(
-      async session => {
-
-        const debit =
-          await User.updateOne(
-            {
-              userId: loserId,
-
-              isBanned: {
-                $ne: true,
-              },
-
-              balance: {
-                $gte: bet,
-              },
-            },
-
-            {
-              $inc: {
-                balance: -bet,
-              },
-            },
-
-            { session }
-          );
-
-        if (
-          debit.matchedCount !== 1
-        ) {
-          throw new SettlementRejected();
-        }
-
-        const credit =
-          await User.updateOne(
-            {
-              userId: winnerId,
-
-              isBanned: {
-                $ne: true,
-              },
-
-              balance: {
-                $gte: bet,
-
-                $lte:
-                  Number.MAX_SAFE_INTEGER -
-                  bet,
-              },
-            },
-
-            {
-              $inc: {
-                balance: bet,
-              },
-            },
-
-            { session }
-          );
-
-        if (
-          credit.matchedCount !== 1
-        ) {
-          throw new SettlementRejected();
-        }
-      }
-    );
-
-    return true;
-
-  } catch (err) {
-    if (
-      err instanceof SettlementRejected
-    ) {
-      return false;
-    }
-
-    throw err;
-  }
+async function settlePvp(operationId, actor, winnerId, loserId, bet) {
+  return settleCard(User, { id: operationId, kind: 'skm', actor, mode: 'pvp', bet, winnerId, loserId });
 }
 
 // ==========================================
 // FIXED COMPONENT COLLECTOR
 // ==========================================
 
-async function collectRound(
-  msg,
-  timeout,
-  allowedUsers,
-  allowedActions,
-  handler,
-  payload
-) {
-  const collector =
-    msg.createMessageComponentCollector({
-      time: timeout,
-    });
 
-  const busyUsers = new Set();
-  const pendingTasks = new Set();
-
-  const validReasons = new Set([
-    'accepted',
-    'rejected',
-    'draw',
-    'stay',
-    'finished',
-  ]);
-
-  const isPvp =
-    allowedActions.includes(
-      'skmpvp_draw'
-    );
-
-  let closing = false;
-  let sharedBusy = false;
-  let failed = false;
-
-  // ========================================
-  // COLLECTOR COMPLETION
-  // ========================================
-
-  const completed =
-    new Promise(resolve => {
-
-      collector.on(
-        'end',
-        async (_, reason) => {
-
-          closing = true;
-
-          await Promise.allSettled([
-            ...pendingTasks,
-          ]);
-
-          debugLog(
-            'Collector ended',
-            {
-              messageId: msg.id,
-              reason,
-              failed,
-            }
-          );
-
-          resolve(
-            failed ? 'error' : reason
-          );
-        }
-      );
-    });
-
-  // ========================================
-  // INTERACTION HANDLER
-  // ========================================
-
-  collector.on('collect', i => {
-
-    const uid = i.user.id;
-
-    debugLog(
-      'Interaction',
-      {
-        messageId: msg.id,
-        userId: uid,
-        action: i.customId,
-      }
-    );
-
-    // ======================================
-    // PLAYER VALIDATION
-    // ======================================
-
-    if (!allowedUsers.includes(uid)) {
-
-      void privateReply(
-        i,
-
-        L(
-          uid,
-
-          '❌ သင့်ပွဲမဟုတ်ပါ။',
-
-          '❌ This is not your game.'
-        )
-      );
-
-      return;
-    }
-
-    // ======================================
-    // BUTTON VALIDATION
-    // ======================================
-
-    if (
-      !allowedActions.includes(
-        i.customId
-      )
-    ) {
-
-      void privateReply(
-        i,
-
-        L(
-          uid,
-
-          '❌ ဤခလုတ် အသုံးပြု၍မရပါ။',
-
-          '❌ Invalid action.'
-        )
-      );
-
-      return;
-    }
-
-    // ======================================
-    // GAME CLOSED
-    // ======================================
-
-    if (
-      closing ||
-      collector.ended
-    ) {
-
-      void privateReply(
-        i,
-
-        L(
-          uid,
-
-          '⏳ ပွဲပြီးဆုံးသွားပါပြီ။',
-
-          '⏳ The game has ended.'
-        )
-      );
-
-      return;
-    }
-
-    // ======================================
-    // INDEPENDENT VIEW HAND
-    // ======================================
-
-    const isView =
-      i.customId === 'skmpvp_view';
-
-    // ======================================
-    // PER PLAYER LOCK
-    // ======================================
-
-    if (
-      !isView &&
-      (
-        busyUsers.has(uid) ||
-        (!isPvp && sharedBusy)
-      )
-    ) {
-
-      void privateReply(
-        i,
-
-        L(
-          uid,
-
-          '⏳ လုပ်ဆောင်နေဆဲ ဖြစ်ပါသည်။',
-
-          '⏳ Processing your action.'
-        )
-      );
-
-      return;
-    }
-
-    if (!isView) {
-
-      busyUsers.add(uid);
-
-      if (!isPvp) {
-        sharedBusy = true;
-      }
-    }
-
-    // ======================================
-    // PROCESS ACTION
-    // ======================================
-
-    const task = Promise.resolve()
-      .then(async () => {
-
-        if (
-          closing ||
-          collector.ended
-        ) {
-
-          await privateReply(
-            i,
-
-            L(
-              uid,
-
-              '⏳ ပွဲပြီးဆုံးသွားပါပြီ။',
-
-              '⏳ Game has ended.'
-            )
-          );
-
-          return;
-        }
-
-        const reason =
-          await handler(
-            i,
-            collector
-          );
-
-        // Only valid string reasons
-        // may close a game.
-
-        if (
-          typeof reason === 'string' &&
-
-          validReasons.has(reason) &&
-
-          !collector.ended &&
-
-          !closing
-        ) {
-
-          closing = true;
-
-          collector.stop(reason);
-        }
-      })
-
-      .catch(async err => {
-
-        logError(
-          'Interaction',
-          err
-        );
-
-        // Interaction errors do not
-        // automatically cancel the game.
-
-        if (!collector.ended) {
-
-          await privateReply(
-            i,
-
-            L(
-              uid,
-
-              '⚠️ ခလုတ်လုပ်ဆောင်မှု မအောင်မြင်ပါ။ ထပ်စမ်းကြည့်ပါ။',
-
-              '⚠️ Interaction failed. Please try again.'
-            )
-          );
-        }
-      })
-
-      .finally(() => {
-
-        if (!isView) {
-
-          busyUsers.delete(uid);
-
-          if (!isPvp) {
-            sharedBusy = false;
-          }
-        }
-
-        pendingTasks.delete(task);
-      });
-
-    pendingTasks.add(task);
-  });
-
-  // ========================================
-  // ENABLE GAME BUTTONS
-  // ========================================
-
-  try {
-
-    await msg.edit(payload);
-
-  } catch (err) {
-
-    failed = true;
-
-    logError(
-      'Enable Buttons',
-      err
-    );
-
-    if (!collector.ended) {
-
-      collector.stop('error');
-    }
-  }
-
-  return completed;
-}
 
 // ==========================================
 // SOLO SHAN KOE MEE
 // ==========================================
 
 async function playSolo(
+  session,
   message,
   user,
   bet
@@ -974,6 +426,7 @@ async function playSolo(
     );
   }
 
+  if (session.phase !== 'playing') return;
   const deck =
     createShuffledDeck();
 
@@ -1115,6 +568,7 @@ async function playSolo(
           )
       );
 
+  if (!session.beforeSend(message.channelId || message.channel?.id)) return;
   const gameMsg =
     await message.reply({
       embeds: [
@@ -1132,6 +586,7 @@ async function playSolo(
       components: [],
     });
 
+  if (!session.attach(gameMsg)) return;
   let reason = 'natural';
 
   // ========================================
@@ -1145,6 +600,7 @@ async function playSolo(
   ) {
 
     reason = await collectRound(
+          session,
       gameMsg,
 
       SOLO_TIMEOUT,
@@ -1163,7 +619,7 @@ async function playSolo(
 
         if (
           !acknowledged ||
-          collector.ended
+          collector.ended || session.phase !== 'playing'
         ) {
           return;
         }
@@ -1209,6 +665,7 @@ async function playSolo(
   // CANCELLED SOLO
   // ========================================
 
+  if (session.phase !== 'playing') return;
   if (
     ![
       'natural',
@@ -1289,7 +746,9 @@ async function playSolo(
 
   try {
 
+    if (!session.beginSettlement()) return;
     settled = await settleSolo(
+      message.id,
       uid,
       bet,
       net
@@ -1425,6 +884,7 @@ async function playSolo(
 // ==========================================
 
 async function playPvp(
+  session,
   message,
   user,
   opponent,
@@ -1433,7 +893,6 @@ async function playPvp(
   const uid = message.author.id;
   const oid = opponent.id;
 
-  let opponentToken = null;
 
   if (
     activeGambling.has(oid) ||
@@ -1457,6 +916,7 @@ async function playPvp(
       opponent.username
     );
 
+  if (session.phase !== 'playing') return;
   if (!isAuthorized(oppUser)) return message.reply(authorizationRequired(user));
 
   if (
@@ -1524,6 +984,7 @@ async function playPvp(
           )
       );
 
+  if (!session.beforeSend(message.channelId || message.channel?.id)) return;
   const gameMsg =
     await message.reply({
       content: `<@${oid}>`,
@@ -1535,6 +996,7 @@ async function playPvp(
       components: [],
     });
 
+  if (!session.attach(gameMsg)) return;
   try {
 
     // ======================================
@@ -1543,6 +1005,7 @@ async function playPvp(
 
     const inviteReason =
       await collectRound(
+          session,
         gameMsg,
 
         INVITE_TIMEOUT,
@@ -1638,23 +1101,14 @@ async function playPvp(
             return;
           }
 
+          if (!session.trackPlayer(oid, token)) return;
           const acknowledged =
             await acknowledge(i);
 
-          if (
-            !acknowledged ||
-            collector.ended
-          ) {
-
-            activeGambling.release(
-              oid,
-              token
-            );
-
+          if (!acknowledged || collector.ended || session.phase !== 'playing') {
+            session.releasePlayer(oid);
             return;
           }
-
-          opponentToken = token;
 
           return 'accepted';
         },
@@ -1674,6 +1128,7 @@ async function playPvp(
     // INVITATION FAILED
     // ======================================
 
+    if (session.phase !== 'playing') return;
     if (
       inviteReason !== 'accepted'
     ) {
@@ -1711,6 +1166,7 @@ async function playPvp(
         eligible(oid, bet),
       ]);
 
+    if (session.phase !== 'playing') return;
     if (!checks.every(Boolean)) {
 
       return await safeEdit(
@@ -1930,14 +1386,14 @@ async function playPvp(
         .then(async () => {
 
           if (
-            collector.ended ||
+            session.phase !== 'playing' || collector.ended ||
 
             (p1.done && p2.done)
           ) {
             return;
           }
 
-          await gameMsg.edit({
+          await editBoard(gameMsg, {
             content: '',
 
             embeds: [
@@ -1952,6 +1408,8 @@ async function playPvp(
 
         .catch(err => {
 
+          unknownMessage(err, gameMsg.id);
+          session.cancel('board_failure');
           logError(
             'PvP Board Update',
             err
@@ -1971,6 +1429,7 @@ async function playPvp(
 
       reason =
         await collectRound(
+          session,
           gameMsg,
 
           PVP_TIMEOUT,
@@ -2084,7 +1543,7 @@ async function playPvp(
               return;
             }
 
-            if (collector.ended) {
+            if (collector.ended || session.phase !== 'playing') {
 
               await editPrivate(
                 i,
@@ -2249,6 +1708,7 @@ async function playPvp(
     // CANCELLED PVP
     // ======================================
 
+    if (session.phase !== 'playing') return;
     if (
       ![
         'finished',
@@ -2294,7 +1754,11 @@ async function playPvp(
     // DRAW RESULT
     // ======================================
 
+    if (!session.beginSettlement()) return;
     if (cmp === 0) {
+      // Persist a terminal draw so a redelivered command cannot later pay out.
+      if (!await settleCard(User, { id: message.id, kind: 'skm', actor: p1.id,
+        mode: 'draw', bet, opponent: p2.id })) return safeEdit(gameMsg, rejectedPayload(user));
 
       status = L(
         user,
@@ -2328,6 +1792,8 @@ async function playPvp(
 
         settled =
           await settlePvp(
+            message.id,
+            p1.id,
             winner.id,
             loser.id,
             bet
@@ -2457,19 +1923,6 @@ async function playPvp(
       errorPayload(user)
     );
 
-  } finally {
-
-    // ======================================
-    // RELEASE OPPONENT LOCK
-    // ======================================
-
-    if (opponentToken) {
-
-      activeGambling.release(
-        oid,
-        opponentToken
-      );
-    }
   }
 }
 
@@ -2625,30 +2078,16 @@ module.exports = [
         }
       );
 
+      const session = new SkmSession(uid, token, 'skm', user.lang);
       try {
-
-        // PvP mode
-
-        if (opponent) {
-
-          return await playPvp(
-            message,
-            user,
-            opponent,
-            bet
-          );
-        }
-
-        // Solo mode
-
-        return await playSolo(
-          message,
-          user,
-          bet
-        );
+        const game = opponent
+          ? playPvp(session, message, user, opponent, bet)
+          : playSolo(session, message, user, bet);
+        return await Promise.race([game, session.cancelled]);
 
       } catch (err) {
 
+        if (session.phase === 'cancelled') return;
         logError(
           'Command Error',
           err
@@ -2668,10 +2107,7 @@ module.exports = [
 
         // Release only own token
 
-        activeGambling.release(
-          uid,
-          token
-        );
+        session.close();
 
         debugLog(
           'Command ended',
