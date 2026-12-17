@@ -238,6 +238,9 @@ class Probe:
         self.env = {"PATH": os.environ["PATH"], "LANG": "C.UTF-8", "KEO_PERF_MODE": "kernel" if args.kernel_qualification else "local",
                     "KEO_PERF_DATABASE": database, "KEO_PERF_PROFILE": "0",
                     "KEO_PERF_SEED": args.seed, "KEO_PERF_APP": str(ROOT)}
+        if args.kernel_qualification:
+            # Numeric UID has no passwd entry. Keep a real home for native font discovery.
+            self.env["HOME"]="/tmp"
         git = lambda *argv: subprocess.check_output(["git", "-C", str(ROOT), *argv], text=True).strip()
         self.report = {
             "commit": git("rev-parse", "HEAD"), "worktreeModified": bool(git("status", "--porcelain")),

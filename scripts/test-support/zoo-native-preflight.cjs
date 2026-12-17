@@ -7,7 +7,8 @@ const {join}=require('node:path');
 const root=join(__dirname,'../..');
 const fonts=['/usr/share/fonts/truetype/dejavu/DejaVuSans.ttf','/usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf','/usr/share/fonts/truetype/noto/NotoColorEmoji.ttf'];
 async function main(){
-  console.log('NATIVE_ENV',JSON.stringify({node:process.version,platform:process.platform,arch:process.arch,glibc:process.report.getReport().header.glibcVersionRuntime,fonts:fonts.map(p=>({path:p,exists:existsSync(p)}))}));
+  console.log('NATIVE_ENV',JSON.stringify({node:process.version,platform:process.platform,arch:process.arch,glibc:process.report.getReport().header.glibcVersionRuntime,home:process.env.HOME??null,fonts:fonts.map(p=>({path:p,exists:existsSync(p)}))}));
+  if(process.env.HOME){assert.equal(require('node:os').homedir(),'/tmp');assert.ok(fonts.every(existsSync),'Required battle fonts missing');}
   let binary;
   try {
     binary=require.resolve('@napi-rs/canvas-linux-x64-gnu');
