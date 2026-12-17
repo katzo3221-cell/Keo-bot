@@ -4,6 +4,7 @@ Node bot, fixture, command schedule and ledger audit. Never grants acceptance.
 No production or hosted database options are exposed.
 """
 import argparse
+import importlib.util
 import asyncio
 import hashlib
 import json
@@ -29,6 +30,9 @@ COMMANDS = {
 PAGE = os.sysconf("SC_PAGE_SIZE")
 TICK = os.sysconf("SC_CLK_TCK")
 LIMIT = 300_000_000
+SCOPE_SPEC = importlib.util.spec_from_file_location("zoo_kernel_qualification", SUPPORT / "zoo-kernel-qualification.py")
+SCOPE_MODULE = importlib.util.module_from_spec(SCOPE_SPEC)
+SCOPE_SPEC.loader.exec_module(SCOPE_MODULE)
 
 
 def encode(packet):
@@ -97,7 +101,7 @@ class Child:
         self.pump = asyncio.create_task(self.read())
 
     @classmethod
-    async def start(cls, file, args, env, flags):
+    async def start(cls, file, args, env, flags, register=None):
         parent, child = socket.socketpair()
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -106,6 +110,8 @@ class Child:
                      "NODE_CHANNEL_SERIALIZATION_MODE": "json"},
                 pass_fds=(child.fileno(),), stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            if register:
+                register(proc.pid)
             reader, writer = await asyncio.open_connection(sock=parent, limit=1_048_576)
             return cls(proc, reader, writer)
         except BaseException:
@@ -191,6 +197,7 @@ def summary(rows):
         "playerBusy": count(lambda r: r.get("status") == "player-busy"),
         "completed": count(lambda r: r["completed"]),
         "responded": count(lambda r: r.get("firstMs") is not None),
+        "unrespondedCooldowns": count(lambda r: r.get("firstMs") is None and r.get("status") == "cooldown"),
         "missing": count(lambda r: not r["completed"] or (
             r.get("firstMs") is None and r.get("status") not in ("cooldown", "generator-overload"))),
         "generatorOverload": count(lambda r: r.get("status") == "generator-overload"),
@@ -216,15 +223,21 @@ class Probe:
         self.last_child_cpu = 0
         self.last_class = None
         self.inflight = set()
+        self.scope = None
+        self.spawning = False
+        self.last_battle = None
         database = "zoo_perf_" + secrets.token_hex(6)
         self.uri = f"mongodb://127.0.0.1:27029/{database}?replicaSet=rsZooPerfLoad&directConnection=true"
-        self.env = {"PATH": os.environ["PATH"], "LANG": "C.UTF-8", "KEO_PERF_MODE": "local",
+        self.env = {"PATH": os.environ["PATH"], "LANG": "C.UTF-8", "KEO_PERF_MODE": "kernel" if args.kernel_qualification else "local",
                     "KEO_PERF_DATABASE": database, "KEO_PERF_PROFILE": "0",
                     "KEO_PERF_SEED": args.seed, "KEO_PERF_APP": str(ROOT)}
         git = lambda *argv: subprocess.check_output(["git", "-C", str(ROOT), *argv], text=True).strip()
         self.report = {
             "commit": git("rev-parse", "HEAD"), "worktreeModified": bool(git("status", "--porcelain")),
-            "mode": "local", "controller": "python-stdlib-diagnostic", "kernelEnforced": False,
+            "mode": "kernel" if args.kernel_qualification else "local",
+            "controller": "python-stdlib-qualification" if args.kernel_qualification else "python-stdlib-diagnostic",
+            "kernelEnforced": args.kernel_qualification, "unexpectedExits": 0, "controlledRestarts": 0,
+            "faults": {},
             "seed": args.seed, "players": args.players,
             "targetRates": {"normal": args.normal_rate, "sustained": args.rate},
             "weights": {k: v[0] for k, v in COMMANDS.items()},
@@ -237,6 +250,13 @@ class Probe:
                 "exact-kernel-peak-required", "diagnostic-lean-controller", "short-or-nonstandard-run",
                 "sustained-workload-count"]},
         }
+        self.report.update(harnessCommit=self.report["commit"], harnessWorktreeModified=self.report["worktreeModified"])
+        if self.report["worktreeModified"] or (args.expected_commit and self.report["commit"] != args.expected_commit):
+            raise ValueError("clean pinned checkout required")
+        if args.kernel_qualification:
+            self.scope = SCOPE_MODULE.Scope()
+            self.report.update(kernelEvidence=self.scope.evidence, kernelCpu=self.scope.evidence["cpuMax"],
+                               kernelMemoryBytes=512*1024**2)
 
     def sample(self):
         bot_cpu, bot_rss = process_group(self.child.proc.pid) if self.child else (0, 0)
@@ -244,11 +264,14 @@ class Probe:
         self.last_child_cpu = max(self.last_child_cpu, bot_cpu)
         cpu = self.closed_cpu + self.last_child_cpu + controller_cpu
         total = bot_rss + controller_rss
+        observed = total
+        if self.scope:
+            total, observed, cpu = self.scope.sample()
         r = self.report
-        for key, value in (("peakBytes", total), ("peakControllerRssBytes", controller_rss),
+        for key, value in (("peakBytes", observed), ("peakControllerRssBytes", controller_rss),
                            ("peakBotRssBytes", bot_rss)):
             r[key] = max(r[key], value)
-        if total >= LIMIT:
+        if observed >= LIMIT:
             self.aborted = True
             r["failure"] = "absolute-memory-limit"
         if self.phase:
@@ -257,7 +280,7 @@ class Probe:
                                ("peakBotRssBytes", bot_rss)):
                 row[key] = max(row[key], value)
             values.append(total)
-        if self.bot_ready and self.bot and self.bot is self.child and self.bot.proc.returncode is None:
+        if not self.scope and self.bot_ready and self.bot and self.bot is self.child and self.bot.proc.returncode is None:
             klass = 4 if total >= 280_000_000 else 3 if total >= 260_000_000 else 2 if total >= 250_000_000 else 1 if total >= 230_000_000 else 0
             if klass != self.last_class:
                 self.last_class = klass
@@ -271,7 +294,8 @@ class Probe:
     async def monitor(self):
         try:
             while True:
-                self.sample()
+                if not self.spawning:
+                    self.sample()
                 await asyncio.sleep(.020)
         except Exception:
             self.aborted = True
@@ -305,17 +329,32 @@ class Probe:
         self.child = child
         self.last_class = None
 
+    async def spawn(self, file, args, env, flags):
+        self.spawning = True
+        try:
+            child = await Child.start(file, args, env, flags, self.scope.register if self.scope else None)
+            self.watch(child)
+            self.sample()
+            return child
+        finally:
+            self.spawning = False
+
+    async def reap(self, child, stop=False):
+        result = await child.close(stop=stop)
+        if self.scope:
+            self.scope.unregister(child.proc.pid)
+        return result
+
     async def fixture(self, action, packet):
-        child = await Child.start(SUPPORT / "zoo-perf-fixture.cjs", [action], self.env,
+        child = await self.spawn(SUPPORT / "zoo-perf-fixture.cjs", [action], self.env,
                                   ["--max-old-space-size=128", "--max-semi-space-size=8"])
-        self.watch(child)
         try:
             if not (await child.receive()).get("ready"):
                 raise RuntimeError("fixture-not-ready")
             child.send(packet)
             await child.writer.drain()
             result = await child.receive(60)
-            if "result" not in result or not await child.close():
+            if "result" not in result or not await self.reap(child):
                 raise RuntimeError("fixture-failure")
             return result["result"]
         finally:
@@ -327,10 +366,9 @@ class Probe:
                "MONGO_URI": self.uri, "ZOO_V2_ENABLED": "1", "ZOO_V2_FINAL": "0",
                "ZOO_V2_RANKED": "0", "ZOO_V2_BOSS": "0", "ZOO_V2_TOURNAMENT": "0",
                "ZOO_CUTOVER_ID": marker, "MALLOC_ARENA_MAX": "2"}
-        self.bot = await Child.start(ROOT / "index.js", [], env,
+        self.bot = await self.spawn(ROOT / "index.js", [], env,
                                     ["--require", str(SUPPORT / "zoo-perf-worker.cjs"),
                                      "--max-old-space-size=128", "--max-semi-space-size=2"])
-        self.watch(self.bot)
         ready = await self.bot.receive()
         if ready.get("phase") != "ready":
             raise RuntimeError("bot-startup-failed")
@@ -346,6 +384,8 @@ class Probe:
             accepted = row.get("status") == "accepted" and row.get("firstMs") is not None
             self.scheduled[key] = {"id": key, "actor": job["actor"], "kind": job["operation"],
                 "accepted": accepted or self.scheduled.get(key, {}).get("accepted", False)}
+        if job["kind"] == "battle" and row.get("status") == "accepted" and row.get("firstMs") is not None and not job.get("fault"):
+            self.last_battle = job.copy()
         return {**row, "kind": job["kind"], "wallMs": (time.monotonic()-start)*1000}
 
     async def workload(self, seconds, rate):
@@ -387,6 +427,37 @@ class Probe:
                 break
         return samples
 
+    async def faults(self, marker):
+        if not self.last_battle:
+            raise RuntimeError("missing battle replay fixture")
+        self.begin("faults")
+        r=self.report["faults"]
+        prior=self.last_battle.copy()
+        before=await self.bot.call("sample")
+        for fault in ("attachment","canvas","disconnect"):
+            await asyncio.sleep(3.1)
+            r[fault]=await self.dispatch({**prior,"fault":fault})
+        for fault in ("timeout","retry"):
+            armed=await self.bot.call("faultpoint",{"fault":fault})
+            r[fault]=await self.dispatch(self.schedule.request("hunt")) if armed.get("armed") else {"skipped":"test commands unavailable"}
+        r["beforeRestart"]=await self.bot.call("sample")
+        self.bot_ready=False
+        r["shutdown"]=await self.reap(self.bot,stop=True)
+        if not r["shutdown"]:
+            raise RuntimeError("controlled shutdown failed")
+        await self.boot(marker)
+        self.report["controlledRestarts"]+=1
+        r["repeatedAfterRestart"]=await self.dispatch(prior)
+        r["afterRestart"]=await self.bot.call("sample")
+        def fallback(row):
+            return row.get("status")=="accepted" and row.get("firstMs") is not None and row.get("pngBytes")==0
+        r["checks"]={"attachmentFallback":fallback(r["attachment"]),"canvasFallback":fallback(r["canvas"]),
+                     "databaseUnavailableReply":r["disconnect"].get("status")=="database-unavailable" and r["disconnect"].get("firstMs") is not None,
+                     "timeoutReply":r["timeout"].get("status")=="maintenance" and r["timeout"].get("firstMs") is not None,
+                     "retriedTransaction":r["retry"].get("status")=="accepted" and r["beforeRestart"].get("transactions",{}).get("retries",0)>before.get("transactions",{}).get("retries",0),
+                     "restartReplay":r["shutdown"] and r["repeatedAfterRestart"].get("status")=="accepted" and r["repeatedAfterRestart"].get("firstMs") is not None and r["afterRestart"].get("unhandled")==0}
+        self.end()
+
     async def run(self):
         marker = None
         monitor = asyncio.create_task(self.monitor())
@@ -424,6 +495,8 @@ class Probe:
                     raise RuntimeError("missing-sample")
                 record["application"] = current
                 r["latest"] = current
+            if self.args.faults and not self.aborted:
+                await self.faults(marker)
         except Exception:
             r["failure"] = r.get("failure", "diagnostic-run-failed")
             raise
@@ -433,18 +506,34 @@ class Probe:
             try:
                 if self.bot:
                     self.bot_ready = False
-                    r["gracefulShutdown"] = await self.bot.close(stop=True)
+                    self.begin("shutdown")
+                    if self.bot.proc.returncode is not None:
+                        r["unexpectedExits"] += 1
+                        r["gracefulShutdown"] = False
+                    else:
+                        r["gracefulShutdown"] = await self.reap(self.bot, stop=True)
+                    self.end()
                 if marker and not self.aborted and not r.get("failure"):
                     self.begin("audit")
                     r["integrity"] = await self.fixture("audit", {"schedule": list(self.scheduled.values()), "drop": True})
                     self.end()
                 self.sample()
+                if self.scope:
+                    self.scope.finish()
+                    r["peakBytes"]=max(r["peakBytes"],self.scope.evidence["peakBytes"])
             finally:
                 monitor.cancel()
                 await asyncio.gather(monitor, return_exceptions=True)
                 if self.child and self.child.proc.returncode is None:
                     await self.child.kill()
                 r["scheduleDigest"] = self.schedule.digest.hexdigest()
+                r["scheduledOperations"] = len(self.scheduled)
+                r["expectedReceipts"] = sum(row["accepted"] for row in self.scheduled.values())
+                git = lambda *argv: subprocess.check_output(["git", "-C", str(ROOT), *argv], text=True).strip()
+                r.update(finalCommit=git("rev-parse","HEAD"),finalHarnessCommit=git("rev-parse","HEAD"),
+                         finalWorktreeModified=bool(git("status","--porcelain")),finalHarnessWorktreeModified=bool(git("status","--porcelain")))
+                if self.scope:
+                    r["acceptance"]["failed"] = ["qualification-not-approved", "short-or-nonstandard-run", "sustained-workload-count"]
                 self.args.out.mkdir(parents=True, exist_ok=True)
                 (self.args.out/"report.json").write_text(json.dumps(r, indent=2)+"\n")
 
@@ -458,17 +547,22 @@ def main():
     parser.add_argument("--players",type=int,default=64)
     parser.add_argument("--seed",default="keo-zoo-perf-v1")
     parser.add_argument("--out",type=Path,required=True)
+    parser.add_argument("--kernel-qualification",action="store_true")
+    parser.add_argument("--expected-commit")
+    parser.add_argument("--faults",action="store_true")
     args = parser.parse_args()
-    if not all(1<=getattr(args,k)<=60 for k in ("idle","normal","sustained","drain")) or not (
+    if args.kernel_qualification and not args.expected_commit:
+        parser.error("Kernel qualification requires a pinned commit")
+    if not all(1<=getattr(args,k)<=60 for k in ("idle","normal","sustained")) or not 1<=args.drain<=600 or not (
         4<=args.rate<=5 and .1<=args.normal_rate<=5 and 32<=args.players<=512):
         parser.error("Short disposable local diagnostics only")
-    probe = Probe(args)
     try:
+        probe = Probe(args)
         asyncio.run(asyncio.wait_for(probe.run(),sum(getattr(args,k) for k in ("idle","normal","sustained","drain"))+180))
     except Exception:
         return 2
     r = probe.report
-    if r.get("failure") or not r.get("gracefulShutdown") or r.get("integrity",{}).get("violations") != {}:
+    if r.get("failure") or not r.get("gracefulShutdown") or r.get("integrity",{}).get("violations") != {} or r.get("unexpectedExits") != 0 or r.get("finalWorktreeModified") or r.get("finalCommit") != r.get("commit") or (args.faults and not all(r.get("faults",{}).get("checks",{}).get(k) is True for k in ("attachmentFallback","canvasFallback","databaseUnavailableReply","timeoutReply","retriedTransaction","restartReplay"))) or (args.kernel_qualification and not (r["kernelEvidence"]["complete"] and r["kernelEvidence"]["finalScopeVerified"])):
         return 2
     print(json.dumps({"output":str(args.out),"decision":"NOT ACCEPTED","peakBytes":r["peakBytes"]}))
     return 1

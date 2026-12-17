@@ -293,7 +293,13 @@ function monitoring(config, report, abort, pressureUpdate) {
       closeProcessFiles(controllerStat);
       if (stopped) child?.kill('SIGCONT');
       if (config.kernel) {
-        try { verifyScope([process.pid], report.kernelEvidence); report.kernelEvidence.finalScopeVerified = true; }
+        try {
+          const final = verifyScope([process.pid], report.kernelEvidence);
+          report.kernelEvidence.peakBytes = final.peak;
+          report.kernelEvidence.cpuUsec = final.cpuUsec;
+          report.peakBytes = Math.max(report.peakBytes, final.peak);
+          report.kernelEvidence.finalScopeVerified = true;
+        }
         catch { report.kernelEvidence.complete = false; abort.abort('kernel-membership-lost'); }
       }
     },

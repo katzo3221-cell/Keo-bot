@@ -41,7 +41,7 @@ function verifyMember(pid, reader = read) {
 // Sample an exact membership allow-list. A known child may have just exited;
 // a still-live child must be in the scope. No nested groups are allowed.
 function verifyScope(expected, evidence, reader = read, live = pid => {
-  try { return !/^\w\W+.*\) Z /.test(readFileSync('/proc/' + pid + '/stat','utf8')); }
+  try { const row = readFileSync('/proc/' + pid + '/stat','utf8'); return row.slice(row.lastIndexOf(') ')+2).split(' ')[0] !== 'Z'; }
   catch (error) { if (['ENOENT','ESRCH'].includes(error.code)) return false; throw error; }
 }) {
   assert.equal(reader('cgroup.type'),'domain','Cgroup type changed');
