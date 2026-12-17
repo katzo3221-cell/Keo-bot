@@ -10,7 +10,7 @@ const positive = x => count(x) && x > 0;
 const finite = x => typeof x === 'number' && Number.isFinite(x) && x >= 0;
 const sha = x => typeof x === 'string' && /^[a-f0-9]{40}$/.test(x);
 const digest = x => typeof x === 'string' && /^[a-f0-9]{64}$/.test(x);
-const faultNames = ['attachmentFallback','canvasFallback','databaseUnavailableReply','timeoutReply','retriedTransaction','restartReplay'];
+const faultNames = ['attachmentFallback','canvasFallback','databaseUnavailableReply','timeoutReply','retriedTransaction','uncertainCommitReplay','restartReplay'];
 
 function validCommands(c, expected) {
   if (!isObject(c) || !positive(expected) || c.attempted !== expected) return false;
@@ -84,7 +84,7 @@ function acceptance(report, config) {
   const renders = r.latest?.renders;
   const totalPngs = ['cold','normal','sustained','burst'].reduce((n,k) => n + (phases[k]?.commands?.battlePngs ?? 0),0);
   add(!isObject(renders) || renders.maxActive !== 1 || !positive(renders.png) ||
-    !count(renders.fallback) || (!cfg.faults && (renders.fallback !== 0 || renders.png !== totalPngs)), 'canvas-concurrency-evidence');
+    !count(renders.fallback) || (!cfg.faults && (renders.fallback !== 0 || renders.png !== totalPngs || r.renderDigestCount !== totalPngs || !digest(r.renderDigest))), 'canvas-concurrency-evidence');
   add(!validAudit(r.integrity,r), 'integrity');
   add(r.unexpectedExits !== 0 || r.latest?.unhandled !== 0, 'unexpected-exit-or-rejection');
   add(r.gracefulShutdown !== true, 'graceful-shutdown');

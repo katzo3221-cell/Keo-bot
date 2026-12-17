@@ -61,6 +61,7 @@ jobs:
       - name: Check syntax and run focused regressions
         run: |
           git ls-files -z '*.js' '*.cjs' | xargs -0 -r -n 1 node --check
+          python3 -B test/zoo.kernel_qualification_test.py
           node --test --test-isolation=none test/authorization.test.js test/quiz.test.js test/zoo.test.js test/zoo.release.test.js test/zoo.emoji.test.js test/zoo.upload.test.js test/zoo.perf.test.js
           node --test --test-isolation=process test/skm*.test.js
       - name: Check for database-sensitive changes
@@ -487,7 +488,7 @@ jobs:
             if [[ "$item" == node-* ]]; then
               node scripts/zoo-perf.js --mode local "${flags[@]}" || status=$?
             else
-              python3 scripts/zoo-perf-lean-probe.py "${flags[@]}" || status=$?
+              python3 -B scripts/zoo-perf-lean-probe.py "${flags[@]}" || status=$?
             fi
             test "$status" = 1
             node - "$output/report.json" "$item" <<'NODE'
@@ -528,6 +529,7 @@ jobs:
             assert.deepEqual(row.targetRates,rows[0].targetRates);
           }
           console.log('SCHEDULE_PARITY',rows[0].scheduleDigest);
+          console.log('OUTCOME_DIGESTS',JSON.stringify(rows.map(r=>({commit:r.commit,ledger:r.integrity.ledgerDigest,render:r.renderDigest,renderCount:r.renderDigestCount,receipts:r.integrity.receipts,battles:r.integrity.battles}))));
           NODE
       - uses: actions/upload-artifact@v4
         if: always()

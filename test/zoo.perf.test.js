@@ -245,12 +245,12 @@ function acceptanceFixture() {
     scheduleDigest:'b'.repeat(64),players:192,weights:{hunt:35,zoo:15,gear:10,account:10,battle:20,animal:5,team:5},
     phasesRequested:config.phases,targetRates:{normal:.5,sustained:4.5},
     peakBytes:299999999,kernelEvidence:{version:2,dedicatedAtStart:true,controllerIncluded:true,childrenVerified:true,
-      complete:true,scopeChecks:100,maxScopeGapMs:30,finalScopeVerified:true,initialPeakBytes:1000000,peakBytes:299999999},
+      complete:true,isolationProtected:true,scopeChecks:100,maxScopeGapMs:30,finalScopeVerified:true,initialPeakBytes:1000000,peakBytes:299999999},
     phases:{fixture:phase(1,100000000),cold:phase(1,140000000,command(1,1)),idle:phase(300,159999999),
       normal:phase(600,199999999,command(300)),sustained:phase(1800,249999999,command(8100,1000)),
       burst:phase(1,200000000,command(24)),drain:{...phase(600,200000000),application:{activePlayers:0,collectors:0,unhandled:0,heap:{rss:100000000}}},
       shutdown:phase(1,200000000),audit:phase(1,200000000)},
-    latest:{unhandled:0,renders:{maxActive:1,png:1001,fallback:0}},unexpectedExits:0,controlledRestarts:0,gracefulShutdown:true,
+    renderDigest:'d'.repeat(64),renderDigestCount:1001,latest:{unhandled:0,renders:{maxActive:1,png:1001,fallback:0}},unexpectedExits:0,controlledRestarts:0,gracefulShutdown:true,
     scheduledOperations:5000,expectedReceipts:4900,integrity:{violations:{},checkedPlayers:192,fences:32,receipts:4900,battles:1001,
       scheduledOperations:5000,expectedReceipts:4900,matchedReceipts:4900,missingExpectedReceipts:0,ledgerDigest:'c'.repeat(64)} };
   return {report,config};

@@ -218,12 +218,15 @@ async function run(command) {
   const start = performance.now();
   let first;
   let pngBytes = 0;
+  let pngDigest;
   let settlement;
   const user = { id: actor, username: 'Synthetic', bot: false, displayAvatarURL: () => 'https://example.invalid/fixture.png' };
   const reply = async payload => {
     if (fault === 'attachment' && payload.files?.length) throw Object.assign(Error('synthetic'), { code: 50013 });
     first ??= performance.now() - start;
-    pngBytes += payload.files?.[0]?.attachment?.length ?? 0;
+    const attachment = payload.files?.[0]?.attachment;
+    pngBytes += attachment?.length ?? 0;
+    if (Buffer.isBuffer(attachment)) pngDigest = createHash('sha256').update(attachment).digest('hex');
     // Baseline commits do not publish command outcomes.
     if (typeof payload === 'string' && (/slow down|please wait|ဖြည်းဖြည်းရိုက်ပါ|ခဏစောင့်ပါဦး/i.test(payload))) {
       state.status = 'cooldown';
@@ -245,7 +248,7 @@ async function run(command) {
     if (settlement) load('@napi-rs/canvas').createCanvas = settlement;
     if (fault === 'disconnect') await mongoose.connect(target.uri, { maxPoolSize: 16, serverSelectionTimeoutMS: 5000 });
   }
-  return { status: state.status, firstMs: first ?? null, latencyMs: performance.now() - start, pngBytes };
+  return { status: state.status, firstMs: first ?? null, latencyMs: performance.now() - start, pngBytes, pngDigest };
 }
 
 process.on('message', async packet => {
@@ -289,8 +292,11 @@ process.on('message', async packet => {
     } else if (type === 'faultpoint') {
       if (target.mode === 'hosted') throw Error('Server failpoints are local-only');
       const timeout = packet.fault === 'timeout';
+      const uncertain = packet.fault === 'uncertain';
+      if (!['timeout','retry','uncertain'].includes(packet.fault)) throw Error('Unknown synthetic fault');
       await mongoose.connection.db.admin().command({ configureFailPoint: 'failCommand', mode: { times: 1 },
-        data: timeout ? { failCommands: ['find', 'aggregate'], errorCode: 50 } :
+        data: timeout ? { failCommands: ['find', 'aggregate'], errorCode: 50 } : uncertain ?
+          { failCommands: ['commitTransaction'], errorCode: 91, errorLabels: ['UnknownTransactionCommitResult'] } :
           { failCommands: ['update'], errorCode: 112, errorLabels: ['TransientTransactionError'] } });
       result = { armed: true };
     } else if (type === 'command' && client) {

@@ -5,6 +5,8 @@ No production or hosted database options are exposed.
 """
 import argparse
 import importlib.util
+import sys
+sys.dont_write_bytecode = True
 import asyncio
 import hashlib
 import json
@@ -226,6 +228,7 @@ class Probe:
         self.scope = None
         self.spawning = False
         self.last_battle = None
+        self.pngs = {}
         database = "zoo_perf_" + secrets.token_hex(6)
         self.uri = f"mongodb://127.0.0.1:27029/{database}?replicaSet=rsZooPerfLoad&directConnection=true"
         self.env = {"PATH": os.environ["PATH"], "LANG": "C.UTF-8", "KEO_PERF_MODE": "kernel" if args.kernel_qualification else "local",
@@ -384,6 +387,8 @@ class Probe:
             accepted = row.get("status") == "accepted" and row.get("firstMs") is not None
             self.scheduled[key] = {"id": key, "actor": job["actor"], "kind": job["operation"],
                 "accepted": accepted or self.scheduled.get(key, {}).get("accepted", False)}
+        if row.get("pngDigest") and not job.get("fault"):
+            self.pngs[job["id"]]=row["pngDigest"]
         if job["kind"] == "battle" and row.get("status") == "accepted" and row.get("firstMs") is not None and not job.get("fault"):
             self.last_battle = job.copy()
         return {**row, "kind": job["kind"], "wallMs": (time.monotonic()-start)*1000}
@@ -440,6 +445,11 @@ class Probe:
         for fault in ("timeout","retry"):
             armed=await self.bot.call("faultpoint",{"fault":fault})
             r[fault]=await self.dispatch(self.schedule.request("hunt")) if armed.get("armed") else {"skipped":"test commands unavailable"}
+        uncertain=self.schedule.request("hunt")
+        armed=await self.bot.call("faultpoint",{"fault":"uncertain"})
+        r["uncertain"]=await self.dispatch(uncertain) if armed.get("armed") else {"skipped":"test commands unavailable"}
+        await asyncio.sleep(3.1)
+        r["uncertainReplay"]=await self.dispatch(uncertain)
         r["beforeRestart"]=await self.bot.call("sample")
         self.bot_ready=False
         r["shutdown"]=await self.reap(self.bot,stop=True)
@@ -455,6 +465,7 @@ class Probe:
                      "databaseUnavailableReply":r["disconnect"].get("status")=="database-unavailable" and r["disconnect"].get("firstMs") is not None,
                      "timeoutReply":r["timeout"].get("status")=="maintenance" and r["timeout"].get("firstMs") is not None,
                      "retriedTransaction":r["retry"].get("status")=="accepted" and r["beforeRestart"].get("transactions",{}).get("retries",0)>before.get("transactions",{}).get("retries",0),
+                     "uncertainCommitReplay":r["uncertain"].get("status")=="accepted" and r["uncertain"].get("firstMs") is not None and r["uncertainReplay"].get("status")=="accepted" and r["uncertainReplay"].get("firstMs") is not None,
                      "restartReplay":r["shutdown"] and r["repeatedAfterRestart"].get("status")=="accepted" and r["repeatedAfterRestart"].get("firstMs") is not None and r["afterRestart"].get("unhandled")==0}
         self.end()
 
@@ -527,6 +538,8 @@ class Probe:
                 if self.child and self.child.proc.returncode is None:
                     await self.child.kill()
                 r["scheduleDigest"] = self.schedule.digest.hexdigest()
+                r["renderDigest"] = hashlib.sha256(json.dumps(sorted(self.pngs.items()),separators=(",",":")).encode()).hexdigest()
+                r["renderDigestCount"] = len(self.pngs)
                 r["scheduledOperations"] = len(self.scheduled)
                 r["expectedReceipts"] = sum(row["accepted"] for row in self.scheduled.values())
                 git = lambda *argv: subprocess.check_output(["git", "-C", str(ROOT), *argv], text=True).strip()
@@ -562,7 +575,7 @@ def main():
     except Exception:
         return 2
     r = probe.report
-    if r.get("failure") or not r.get("gracefulShutdown") or r.get("integrity",{}).get("violations") != {} or r.get("unexpectedExits") != 0 or r.get("finalWorktreeModified") or r.get("finalCommit") != r.get("commit") or (args.faults and not all(r.get("faults",{}).get("checks",{}).get(k) is True for k in ("attachmentFallback","canvasFallback","databaseUnavailableReply","timeoutReply","retriedTransaction","restartReplay"))) or (args.kernel_qualification and not (r["kernelEvidence"]["complete"] and r["kernelEvidence"]["finalScopeVerified"])):
+    if r.get("failure") or not r.get("gracefulShutdown") or r.get("integrity",{}).get("violations") != {} or r.get("unexpectedExits") != 0 or r.get("finalWorktreeModified") or r.get("finalCommit") != r.get("commit") or (args.faults and not all(r.get("faults",{}).get("checks",{}).get(k) is True for k in ("attachmentFallback","canvasFallback","databaseUnavailableReply","timeoutReply","retriedTransaction","uncertainCommitReplay","restartReplay"))) or (args.kernel_qualification and not (r["kernelEvidence"]["complete"] and r["kernelEvidence"]["finalScopeVerified"])):
         return 2
     print(json.dumps({"output":str(args.out),"decision":"NOT ACCEPTED","peakBytes":r["peakBytes"]}))
     return 1

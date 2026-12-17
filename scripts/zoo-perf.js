@@ -13,7 +13,7 @@ const { parseArgs } = require('node:util');
 const { targetFor } = require('./test-support/zoo-perf-target.cjs');
 const { thresholds } = require('../utils/zoo/memory');
 const { botRuntime } = require('./test-support/zoo-runtime-options.cjs');
-const { memoryCounters, validateDedicatedScope, verifyMember, verifyScope, hasExactPeak } = require('./test-support/zoo-kernel-evidence.cjs');
+const { memoryCounters, validateDedicatedScope, verifyMember, verifyScope, protectedScope, hasExactPeak } = require('./test-support/zoo-kernel-evidence.cjs');
 const { acceptance } = require('./test-support/zoo-acceptance.cjs');
 
 const support = join(__dirname, 'test-support');
@@ -79,7 +79,8 @@ function options(argv) {
   const memory = Number(readCgroup('memory.max'));
   const [quota, period] = cpu.split(' ').map(Number);
   const kernel = ['kernel', 'hosted'].includes(mode);
-  const kernelEvidence = kernel ? validateDedicatedScope() : undefined;
+  if (kernel) assert.ok(protectedScope(), 'Private read-only cgroup without capabilities and with no-new-privileges required');
+  const kernelEvidence = kernel ? { ...validateDedicatedScope(), isolationProtected: true } : undefined;
   const port = Number(process.env.PORT ?? 10000);
   if (mode === 'hosted') assert.ok(Number.isInteger(port) && port >= 1024 && port <= 65535, 'Invalid Render health port');
   return { target, app, phases, rate, normalRate, players, weights, kernel, cpu, port, memory: memory || null, memoryExperiment, kernelEvidence, memoryDetail: values['memory-detail'],
@@ -205,6 +206,7 @@ function monitoring(config, report, abort, pressureUpdate) {
         e.maxScopeGapMs = Math.max(e.maxScopeGapMs ?? 0, scopeAt === undefined ? 0 : now - scopeAt);
         scopeAt = now;
         e.scopeChecks = (e.scopeChecks ?? 0) + 1;
+        if (e.maxScopeGapMs > 2000) throw Error('Kernel scope sampling gap');
         e.peakBytes = counters.peak;
         e.cpuUsec = counters.cpuUsec;
       } catch {
@@ -298,6 +300,7 @@ function monitoring(config, report, abort, pressureUpdate) {
           report.kernelEvidence.peakBytes = final.peak;
           report.kernelEvidence.cpuUsec = final.cpuUsec;
           report.peakBytes = Math.max(report.peakBytes, final.peak);
+          if (!protectedScope()) throw Error('Kernel isolation changed');
           report.kernelEvidence.finalScopeVerified = true;
         }
         catch { report.kernelEvidence.complete = false; abort.abort('kernel-membership-lost'); }
@@ -403,6 +406,7 @@ async function main() {
   const scheduled = new Map();
   const rand = random(config.seed);
   const scheduleDigest = createHash('sha256');
+  const pngs = new Map();
   let lastBattle;
   function profileMemory(name) {
     if (!config.memoryDetail) return;
@@ -525,6 +529,7 @@ async function main() {
       scheduled.set(key, { id: key, actor: job.actor, kind: job.operation, accepted: accepted || Boolean(prior?.accepted) });
     }
     if (job.kind === 'battle' && accepted && !job.fault) lastBattle = job;
+    if (row.pngDigest && !job.fault) pngs.set(job.id, row.pngDigest);
     return { ...row, kind: job.kind, wallMs: performance.now() - start, completed };
   }
 
@@ -625,6 +630,11 @@ async function main() {
         const armed = await call('faultpoint', { fault });
         report.faults[fault] = armed.armed ? await dispatch(request('hunt')) : { skipped: 'test commands unavailable' };
       }
+      const uncertain = request('hunt');
+      const armed = await call('faultpoint', { fault: 'uncertain' });
+      report.faults.uncertain = armed.armed ? await dispatch(uncertain) : { skipped: 'test commands unavailable' };
+      await wait(3100);
+      report.faults.uncertainReplay = await dispatch(uncertain);
       report.faults.beforeRestart = await call('sample');
       report.faults.shutdown = await stop();
       await boot();
@@ -638,6 +648,8 @@ async function main() {
         timeoutReply: report.faults.timeout.status === 'maintenance' && report.faults.timeout.firstMs != null,
         retriedTransaction: report.faults.retry.status === 'accepted' &&
           report.faults.beforeRestart.transactions?.retries > (before.transactions?.retries ?? 0),
+        uncertainCommitReplay: report.faults.uncertain.status === 'accepted' && report.faults.uncertain.firstMs != null &&
+          report.faults.uncertainReplay.status === 'accepted' && report.faults.uncertainReplay.firstMs != null,
         restartReplay: report.faults.shutdown && report.faults.repeatedAfterRestart.status === 'accepted' &&
           report.faults.repeatedAfterRestart.firstMs != null && !report.faults.afterRestart.unhandled,
       };
@@ -664,6 +676,8 @@ async function main() {
   }
   if (abort.signal.aborted) report.failure = abort.signal.reason;
   report.scheduleDigest = scheduleDigest.digest('hex');
+  report.renderDigest = createHash('sha256').update(JSON.stringify([...pngs].sort(([a],[b])=>a.localeCompare(b)))).digest('hex');
+  report.renderDigestCount = pngs.size;
   report.scheduledOperations = scheduled.size;
   report.expectedReceipts = [...scheduled.values()].filter(row => row.accepted).length;
   report.finalCommit = git(config.app, 'rev-parse', 'HEAD');

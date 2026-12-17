@@ -19,6 +19,14 @@ function memoryCounters(reader = read) {
   return { current, peak };
 }
 
+function protectedScope() {
+  const status = readFileSync('/proc/self/status','utf8');
+  const mounts = readFileSync('/proc/self/mountinfo','utf8').split('\n').filter(line =>
+    line.split(' ')[4] === '/sys/fs/cgroup' && line.includes(' - cgroup2 '));
+  return readFileSync('/proc/self/cgroup','utf8').trim() === '0::/' &&
+    mounts.length === 1 && mounts[0].split(' ')[5].split(',').includes('ro') &&
+    /^CapEff:\s+0+$/m.test(status) && /^NoNewPrivs:\s+1$/m.test(status);
+}
 function validateDedicatedScope(reader = read, pid = process.pid) {
   assert.equal(reader('cgroup.type'), 'domain', 'Dedicated cgroup v2 domain required');
   const pids = reader('cgroup.procs').split(/\s+/).filter(Boolean).map(Number);
@@ -65,7 +73,7 @@ function hasExactPeak(report, config) {
   const e = report.kernelEvidence;
   return config.kernel === true && report.kernelEnforced === true && ['kernel','hosted'].includes(report.mode) &&
     e?.version === 2 && e.dedicatedAtStart === true && e.controllerIncluded === true &&
-    e.childrenVerified === true && e.complete === true && e.scopeChecks >= 1 &&
+    e.childrenVerified === true && e.complete === true && e.isolationProtected === true && e.scopeChecks >= 1 &&
     Number.isSafeInteger(e.scopeChecks) && e.finalScopeVerified === true &&
     Number.isFinite(e.maxScopeGapMs) && e.maxScopeGapMs >= 0 && e.maxScopeGapMs <= 2000 &&
     Number.isSafeInteger(e.initialPeakBytes) &&
@@ -76,4 +84,4 @@ function hasExactPeak(report, config) {
     (() => { const [q,p] = report.kernelCpu.split(/\s+/).map(Number); return q/p === .15; })();
 }
 
-module.exports = { exactBytes, memoryCounters, validateDedicatedScope, verifyMember, verifyScope, hasExactPeak };
+module.exports = { exactBytes, memoryCounters, validateDedicatedScope, verifyMember, verifyScope, protectedScope, hasExactPeak };
