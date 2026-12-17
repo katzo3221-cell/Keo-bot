@@ -128,15 +128,22 @@ test('performance target rejects production and live staging before any collecti
 });
 
 test('acceptance never rounds away the absolute memory failure or promotes a short run', () => {
-  const config = { rate: 4.5, phases: { idle: 300, normal: 600, sustained: 1800, drain: 600 } };
+  const config = { kernel: true, rate: 4.5, phases: { idle: 300, normal: 600, sustained: 1800, drain: 600 } };
   const commands = { p95Ms: 20, attempted: 8100, battlePngs: 1 };
-  const report = { peakBytes: 299_999_999, phases: {
+  const report = { worktreeModified: false, mode: 'kernel', kernelEnforced: true, kernelCpu: '15000 100000', kernelMemoryBytes: 536870912,
+    kernelEvidence: { version: 2, dedicatedAtStart: true, controllerIncluded: true, childrenVerified: true, complete: true, initialPeakBytes: 1000000, peakBytes: 299999999 },
+    peakBytes: 299_999_999, phases: {
     cold: { commands }, idle: { peakBytes: 159_999_999 }, normal: { peakBytes: 199_999_999, commands },
     sustained: { peakBytes: 249_999_999, serviceVcpu: .059, commands }, burst: { commands },
   }, latest: { renders: { maxActive: 1 } }, integrity: { violations: {} } };
   assert.equal(acceptance(report, config).decision, 'PASSED');
+  assert.ok(acceptance({ ...report, kernelEnforced: false, mode: 'local' }, { ...config, kernel: false }).failed.includes('exact-kernel-peak-required'));
+  assert.ok(acceptance({ ...report, kernelEvidence: undefined }, config).failed.includes('exact-kernel-peak-required'));
+  assert.ok(acceptance({ ...report, kernelEvidence: { ...report.kernelEvidence, complete: false } }, config).failed.includes('exact-kernel-peak-required'));
+  assert.ok(acceptance({ ...report, kernelEvidence: { ...report.kernelEvidence, controllerIncluded: false } }, config).failed.includes('exact-kernel-peak-required'));
+  assert.ok(acceptance({ ...report, kernelEvidence: { ...report.kernelEvidence, peakBytes: 300000000 } }, config).failed.includes('absolute-memory-limit'));
   assert.ok(acceptance(report, { ...config, memoryExperiment: 'pool4' }).failed.includes('diagnostic-memory-experiment'));
-  assert.deepEqual(acceptance({ ...report, peakBytes: 300_000_000 }, config).failed, ['absolute-memory-limit']);
+  assert.deepEqual(acceptance({ ...report, peakBytes: 300_000_000, kernelEvidence: { ...report.kernelEvidence, peakBytes: 300_000_000 } }, config).failed, ['absolute-memory-limit']);
   assert.ok(acceptance(report, { ...config, phases: { ...config.phases, idle: 1 } }).failed.includes('short-or-nonstandard-run'));
   const counts = summarize([{ completed: true, status: 'accepted', firstMs: 2, wallMs: 4 },
     { completed: true, status: 'cooldown', firstMs: null, wallMs: 1 }]);
@@ -169,4 +176,20 @@ test('candidate bot and measured launch path share runtime flags; diagnostics re
   assert.deepEqual(botRuntime('pool4').env, { KEO_PERF_EXPERIMENT_POOL4: '1' });
   assert.deepEqual(botRuntime('arena2').args, botRuntime('control').args);
   assert.deepEqual(botRuntime('young2').env, {});
+});
+
+test('kernel scope proof refuses missing counters, shared cgroups and excluded children', () => {
+  const { validateDedicatedScope, memoryCounters, verifyMember } = require('../scripts/test-support/zoo-kernel-evidence.cjs');
+  const values = { 'cgroup.type':'domain','cgroup.procs':'123','cgroup.stat':'nr_descendants 0',
+    'cpu.max':'15000 100000','memory.max':'536870912','memory.current':'1000000','memory.peak':'2000000' };
+  const read = key => values[key] ?? '';
+  assert.equal(validateDedicatedScope(read,123).initialPeakBytes,2000000);
+  values['cgroup.procs'] = '123\n456';
+  assert.throws(() => validateDedicatedScope(read,123), /only the controller/);
+  verifyMember(456,read);
+  assert.throws(() => verifyMember(789,read), /outside/);
+  values['memory.peak'] = '';
+  assert.throws(() => memoryCounters(read), /kernel memory counter/);
+  values['memory.peak'] = '999999';
+  assert.throws(() => memoryCounters(read), /inconsistent/);
 });

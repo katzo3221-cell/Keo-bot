@@ -13,6 +13,7 @@ const { parseArgs } = require('node:util');
 const { targetFor } = require('./test-support/zoo-perf-target.cjs');
 const { thresholds } = require('../utils/zoo/memory');
 const { botRuntime } = require('./test-support/zoo-runtime-options.cjs');
+const { memoryCounters, validateDedicatedScope, verifyMember, hasExactPeak } = require('./test-support/zoo-kernel-evidence.cjs');
 
 const support = join(__dirname, 'test-support');
 const root = resolve(__dirname, '..');
@@ -75,11 +76,10 @@ function options(argv) {
   const memory = Number(readCgroup('memory.max'));
   const [quota, period] = cpu.split(' ').map(Number);
   const kernel = ['kernel', 'hosted'].includes(mode);
-  if (kernel) assert.ok(quota / period === allocation && memory === 512 * 1024 ** 2 &&
-    Number(readCgroup('memory.peak')) > 0, 'Exact kernel CPU and memory limits with peak accounting are required');
+  const kernelEvidence = kernel ? validateDedicatedScope() : undefined;
   const port = Number(process.env.PORT ?? 10000);
   if (mode === 'hosted') assert.ok(Number.isInteger(port) && port >= 1024 && port <= 65535, 'Invalid Render health port');
-  return { target, app, phases, rate, normalRate, players, weights, kernel, cpu, port, memory: memory || null, memoryExperiment,
+  return { target, app, phases, rate, normalRate, players, weights, kernel, cpu, port, memory: memory || null, memoryExperiment, kernelEvidence,
     seed: values.seed ?? 'keo-zoo-perf-v1', out: resolve(values.out ?? join('/tmp', database)),
     faults: values.faults, profile: values.profile, drop: mode !== 'hosted' && !values['retain-local'] };
 }
@@ -155,8 +155,20 @@ function monitoring(config, report, abort, pressureUpdate) {
     const bot = processGroup(child?.pid, units, files);
     const controller = processGroup(process.pid, units, controllerStat, false);
     last = Math.max(last, bot.cpu);
-    const current = config.kernel ? Number(readCgroup('memory.current')) : controller.rss + bot.rss;
-    const observed = Math.max(current, config.kernel ? Number(readCgroup('memory.peak')) : 0);
+    let counters;
+    if (config.kernel) {
+      try {
+        counters = memoryCounters();
+        if (counters.peak < (report.kernelEvidence.peakBytes ?? report.kernelEvidence.initialPeakBytes)) throw Error('Kernel peak reset');
+        report.kernelEvidence.peakBytes = counters.peak;
+      } catch {
+        report.kernelEvidence.complete = false;
+        abort.abort('kernel-accounting-lost');
+        return;
+      }
+    }
+    const current = counters ? counters.current : controller.rss + bot.rss;
+    const observed = Math.max(current, counters?.peak ?? 0);
     report.peakBytes = Math.max(report.peakBytes, observed);
     report.peakBotRssBytes = Math.max(report.peakBotRssBytes, bot.rss);
     report.peakControllerRssBytes = Math.max(report.peakControllerRssBytes, controller.rss);
@@ -220,6 +232,10 @@ function monitoring(config, report, abort, pressureUpdate) {
       lastAt = performance.now();
       credit = 15;
       child = process;
+      if (config.kernel) {
+        try { verifyMember(child.pid); report.kernelEvidence.childrenVerified = true; }
+        catch { report.kernelEvidence.complete = false; abort.abort('kernel-membership-lost'); }
+      }
       files = openProcessFiles(child.pid);
       stopped = false;
     },
@@ -229,6 +245,9 @@ function monitoring(config, report, abort, pressureUpdate) {
       closeProcessFiles(files);
       closeProcessFiles(controllerStat);
       if (stopped) child?.kill('SIGCONT');
+      if (config.kernel) {
+        try { verifyMember(process.pid); } catch { report.kernelEvidence.complete = false; abort.abort('kernel-membership-lost'); }
+      }
     },
   };
 }
@@ -253,12 +272,15 @@ function acceptance(report, config) {
   const failed = [];
   const add = (condition, code) => { if (condition) failed.push(code); };
   const { phases, integrity, latest } = report;
-  add(report.peakBytes >= thresholds.peak, 'absolute-memory-limit');
-  add(!phases.idle || phases.idle.peakBytes >= thresholds.idle, 'idle-memory');
-  add(!phases.normal || phases.normal.peakBytes >= thresholds.normal, 'normal-memory');
-  add(!phases.sustained || phases.sustained.peakBytes >= thresholds.elevated, 'sustained-memory');
-  add(!(phases.sustained?.serviceVcpu < allocation * .4), 'sustained-cpu');
-  add(['normal','sustained','burst'].some(name => !(phases[name]?.commands?.p95Ms < 2000)), 'response-p95');
+  add(!hasExactPeak(report, config), 'exact-kernel-peak-required');
+  add(report.worktreeModified !== false, 'unverified-worktree');
+  add(!Number.isSafeInteger(report.peakBytes) || report.peakBytes <= 0 || report.peakBytes >= thresholds.peak ||
+    (Number.isSafeInteger(report.kernelEvidence?.peakBytes) && report.kernelEvidence.peakBytes >= thresholds.peak), 'absolute-memory-limit');
+  add(!Number.isSafeInteger(phases.idle?.peakBytes) || phases.idle.peakBytes <= 0 || phases.idle.peakBytes >= thresholds.idle, 'idle-memory');
+  add(!Number.isSafeInteger(phases.normal?.peakBytes) || phases.normal.peakBytes <= 0 || phases.normal.peakBytes >= thresholds.normal, 'normal-memory');
+  add(!Number.isSafeInteger(phases.sustained?.peakBytes) || phases.sustained.peakBytes <= 0 || phases.sustained.peakBytes >= thresholds.elevated, 'sustained-memory');
+  add(!Number.isFinite(phases.sustained?.serviceVcpu) || phases.sustained.serviceVcpu < 0 || !(phases.sustained.serviceVcpu < allocation * .4), 'sustained-cpu');
+  add(['normal','sustained','burst'].some(name => !Number.isFinite(phases[name]?.commands?.p95Ms) || !(phases[name].commands.p95Ms >= 0 && phases[name].commands.p95Ms < 2000)), 'response-p95');
   add(['cold','normal','sustained','burst'].some(name => !phases[name]?.commands || phases[name].commands.missing ||
     phases[name].commands.failed), 'command-reliability');
   add(phases.cold?.commands?.battlePngs !== 1, 'cold-png');
@@ -321,7 +343,8 @@ async function main() {
   const report = { schema: 1, mode: target.mode, node: process.version, date: new Date().toISOString(),
     commit: execFileSync('git', ['-C', config.app, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
     worktreeModified: Boolean(execFileSync('git', ['-C', config.app, 'status', '--porcelain'], { encoding: 'utf8' }).trim()),
-    kernelEnforced: config.kernel, kernelCpu: config.cpu, kernelMemoryBytes: config.memory, seed: config.seed, players: config.players,
+    kernelEnforced: config.kernel, kernelCpu: config.cpu, kernelMemoryBytes: config.memory,
+    kernelEvidence: config.kernelEvidence && { ...config.kernelEvidence, complete: true, childrenVerified: false }, seed: config.seed, players: config.players,
     memoryExperiment: config.memoryExperiment, controllerExecArgv: process.execArgv,
     botRuntime: botRuntime(config.memoryExperiment),
     allocation, phasesRequested: config.phases, weights: config.weights, targetRates: { normal: config.normalRate, sustained: config.rate },
