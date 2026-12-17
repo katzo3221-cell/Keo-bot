@@ -13,7 +13,8 @@ const { parseArgs } = require('node:util');
 const { targetFor } = require('./test-support/zoo-perf-target.cjs');
 const { thresholds } = require('../utils/zoo/memory');
 const { botRuntime } = require('./test-support/zoo-runtime-options.cjs');
-const { memoryCounters, validateDedicatedScope, verifyMember, hasExactPeak } = require('./test-support/zoo-kernel-evidence.cjs');
+const { memoryCounters, validateDedicatedScope, verifyMember, verifyScope, hasExactPeak } = require('./test-support/zoo-kernel-evidence.cjs');
+const { acceptance } = require('./test-support/zoo-acceptance.cjs');
 
 const support = join(__dirname, 'test-support');
 const root = resolve(__dirname, '..');
@@ -183,7 +184,8 @@ function monitoring(config, report, abort, pressureUpdate) {
   const units = { pageBytes: getconf('PAGESIZE'), tickMs: 1000 / getconf('CLK_TCK'), buffer: Buffer.alloc(4096), compact: config.memoryExperiment === 'stat-compact' };
   assert.ok(units.pageBytes > 0 && units.tickMs > 0, 'Linux process accounting units are unavailable');
   const controllerStat = { stat: openSync('/proc/self/stat', 'r') };
-  let child, files, stopped, lastCpu, lastAt, phase, closedCpu = 0, last = 0, credit, interval;
+  let child, files, stopped, lastCpu, lastAt, phase, closedCpu = 0, last = 0, credit, interval, scopeAt;
+  const expected = () => [process.pid, ...(child?.pid && child.exitCode === null && child.signalCode === null ? [child.pid] : [])];
   const parentCpu = () => {
     const { user, system } = process.cpuUsage();
     return (user + system) / 1000;
@@ -198,9 +200,13 @@ function monitoring(config, report, abort, pressureUpdate) {
     let counters;
     if (config.kernel) {
       try {
-        counters = memoryCounters();
-        if (counters.peak < (report.kernelEvidence.peakBytes ?? report.kernelEvidence.initialPeakBytes)) throw Error('Kernel peak reset');
-        report.kernelEvidence.peakBytes = counters.peak;
+        counters = verifyScope(expected(), report.kernelEvidence);
+        const e = report.kernelEvidence;
+        e.maxScopeGapMs = Math.max(e.maxScopeGapMs ?? 0, scopeAt === undefined ? 0 : now - scopeAt);
+        scopeAt = now;
+        e.scopeChecks = (e.scopeChecks ?? 0) + 1;
+        e.peakBytes = counters.peak;
+        e.cpuUsec = counters.cpuUsec;
       } catch {
         report.kernelEvidence.complete = false;
         abort.abort('kernel-accounting-lost');
@@ -254,7 +260,7 @@ function monitoring(config, report, abort, pressureUpdate) {
       sample();
       const durationMs = performance.now() - phase.started;
       const serviceVcpu = (cpu() - phase.cpu) / durationMs;
-      const result = { seconds: round(durationMs / 1000), peakBytes: phase.exactSampledPeak, histogramUpperBytes: phase.hist.max,
+      const result = { seconds: durationMs / 1000, peakBytes: phase.exactSampledPeak, histogramUpperBytes: phase.hist.max,
         peakBotRssBytes: phase.peakBotRss, peakControllerRssBytes: phase.peakControllerRss, averageBytes: Math.round(phase.sum / (phase.samples || 1)),
         p95Bytes: phase.hist.percentile(95), serviceVcpu, cpuPercentOfAllocation: round(serviceVcpu / allocation * 100),
         botVcpu: round((closedCpu + last - phase.botCpu) / durationMs * 1000) / 1000,
@@ -265,7 +271,7 @@ function monitoring(config, report, abort, pressureUpdate) {
       return result;
     },
     watch(process) {
-      if (child) sample();
+      // The new fork already exists; register it before the next scope check.
       closeProcessFiles(files);
       closedCpu += last;
       last = lastCpu = 0;
@@ -278,6 +284,7 @@ function monitoring(config, report, abort, pressureUpdate) {
       }
       files = openProcessFiles(child.pid);
       stopped = false;
+      sample();
     },
     close() {
       sample();
@@ -286,7 +293,8 @@ function monitoring(config, report, abort, pressureUpdate) {
       closeProcessFiles(controllerStat);
       if (stopped) child?.kill('SIGCONT');
       if (config.kernel) {
-        try { verifyMember(process.pid); } catch { report.kernelEvidence.complete = false; abort.abort('kernel-membership-lost'); }
+        try { verifyScope([process.pid], report.kernelEvidence); report.kernelEvidence.finalScopeVerified = true; }
+        catch { report.kernelEvidence.complete = false; abort.abort('kernel-membership-lost'); }
       }
     },
   };
@@ -301,6 +309,7 @@ function summarize(rows) {
     cooldowns: rows.filter(row => /cooldown/.test(row.status ?? '')).length,
     playerBusy: rows.filter(row => row.status === 'player-busy').length,
     completed: rows.filter(row => row.completed).length, responded: rows.filter(row => row.firstMs != null).length,
+    unrespondedCooldowns: rows.filter(row => row.firstMs == null && row.status === 'cooldown').length,
     missing: rows.filter(row => !row.completed || (row.firstMs == null && !['cooldown', 'generator-overload'].includes(row.status))).length,
     generatorOverload: rows.filter(row => row.status === 'generator-overload').length,
     failed: rows.filter(row => row.error || row.status === 'failed').length,
@@ -308,38 +317,6 @@ function summarize(rows) {
     p50Ms: p(.5), p95Ms: p(.95), p99Ms: p(.99) };
 }
 
-function acceptance(report, config) {
-  const failed = [];
-  const add = (condition, code) => { if (condition) failed.push(code); };
-  const { phases, integrity, latest } = report;
-  add(!hasExactPeak(report, config), 'exact-kernel-peak-required');
-  add(report.worktreeModified !== false, 'unverified-worktree');
-  add(!Number.isSafeInteger(report.peakBytes) || report.peakBytes <= 0 || report.peakBytes >= thresholds.peak ||
-    (Number.isSafeInteger(report.kernelEvidence?.peakBytes) && report.kernelEvidence.peakBytes >= thresholds.peak), 'absolute-memory-limit');
-  add(!Number.isSafeInteger(phases.idle?.peakBytes) || phases.idle.peakBytes <= 0 || phases.idle.peakBytes >= thresholds.idle, 'idle-memory');
-  add(!Number.isSafeInteger(phases.normal?.peakBytes) || phases.normal.peakBytes <= 0 || phases.normal.peakBytes >= thresholds.normal, 'normal-memory');
-  add(!Number.isSafeInteger(phases.sustained?.peakBytes) || phases.sustained.peakBytes <= 0 || phases.sustained.peakBytes >= thresholds.elevated, 'sustained-memory');
-  add(!Number.isFinite(phases.sustained?.serviceVcpu) || phases.sustained.serviceVcpu < 0 || !(phases.sustained.serviceVcpu < allocation * .4), 'sustained-cpu');
-  add(['normal','sustained','burst'].some(name => !Number.isFinite(phases[name]?.commands?.p95Ms) || !(phases[name].commands.p95Ms >= 0 && phases[name].commands.p95Ms < 2000)), 'response-p95');
-  add(['cold','normal','sustained','burst'].some(name => !phases[name]?.commands || phases[name].commands.missing ||
-    phases[name].commands.failed), 'command-reliability');
-  add(phases.cold?.commands?.battlePngs !== 1, 'cold-png');
-  add(latest?.renders?.maxActive > 1 || !latest?.renders?.maxActive, 'canvas-concurrency-evidence');
-  add(!integrity || Object.keys(integrity.violations).length, 'integrity');
-  add(report.unexpectedExits || latest?.unhandled, 'unexpected-exit-or-rejection');
-  add(report.gracefulShutdown === false, 'graceful-shutdown');
-  add(phases.sustained?.commands?.generatorOverload, 'generator-overload');
-  add(config.faults && (!report.faults.checks || Object.values(report.faults.checks).some(passed => !passed)), 'fault-recovery');
-  add(config.phases.drain >= defaults.drain && (phases.drain?.application?.activePlayers || phases.drain?.application?.collectors),
-    'undrained-operations-or-collectors');
-  add(report.failure, 'harness-failure');
-  add(config.memoryExperiment !== undefined, 'diagnostic-memory-experiment');
-  add(Object.entries(defaults).some(([phase, seconds]) => config.phases[phase] < seconds) ||
-    config.rate < 4 || config.rate > 5, 'short-or-nonstandard-run');
-  if (phases.sustained?.commands) add(phases.sustained.commands.attempted < 7200 ||
-    phases.sustained.commands.attempted > 9000, 'sustained-workload-count');
-  return { decision: failed.length ? 'NOT ACCEPTED' : 'PASSED', failed };
-}
 
 function markdown(report) {
   const sections = Object.entries(report.phases).map(([phase, row]) => {
@@ -380,11 +357,13 @@ function markdown(report) {
 async function main() {
   const config = options(process.argv.slice(2));
   const { target } = config;
-  const report = { schema: 1, mode: target.mode, node: process.version, date: new Date().toISOString(),
+  const git = (app, ...args) => execFileSync('git', ['-C', app, ...args], { encoding: 'utf8' }).trim();
+  const report = { schema: 2, mode: target.mode, node: process.version, date: new Date().toISOString(),
+    harnessCommit: git(root, 'rev-parse', 'HEAD'), harnessWorktreeModified: Boolean(git(root, 'status', '--porcelain')),
     commit: execFileSync('git', ['-C', config.app, 'rev-parse', 'HEAD'], { encoding: 'utf8' }).trim(),
     worktreeModified: Boolean(execFileSync('git', ['-C', config.app, 'status', '--porcelain'], { encoding: 'utf8' }).trim()),
     kernelEnforced: config.kernel, kernelCpu: config.cpu, kernelMemoryBytes: config.memory,
-    kernelEvidence: config.kernelEvidence && { ...config.kernelEvidence, complete: true, childrenVerified: false }, seed: config.seed, players: config.players,
+    kernelEvidence: config.kernelEvidence && { ...config.kernelEvidence, complete: true, childrenVerified: false, scopeChecks: 0, maxScopeGapMs: 0, finalScopeVerified: false }, seed: config.seed, players: config.players,
     memoryExperiment: config.memoryExperiment, controllerExecArgv: process.execArgv,
     botRuntime: botRuntime(config.memoryExperiment), memoryProfiles: config.memoryDetail ? {} : undefined,
     allocation, phasesRequested: config.phases, weights: config.weights, targetRates: { normal: config.normalRate, sustained: config.rate },
@@ -663,7 +642,9 @@ async function main() {
   } finally {
     if (startedPhase) endPhase();
     if (abort.signal.aborted) report.failure = abort.signal.reason;
+    startPhase('shutdown');
     const clean = await stop();
+    endPhase();
     if (bot) report.gracefulShutdown = clean;
     if (marker && !abort.signal.aborted) {
       startPhase('audit');
@@ -677,6 +658,12 @@ async function main() {
   }
   if (abort.signal.aborted) report.failure = abort.signal.reason;
   report.scheduleDigest = scheduleDigest.digest('hex');
+  report.scheduledOperations = scheduled.size;
+  report.expectedReceipts = [...scheduled.values()].filter(row => row.accepted).length;
+  report.finalCommit = git(config.app, 'rev-parse', 'HEAD');
+  report.finalHarnessCommit = git(root, 'rev-parse', 'HEAD');
+  report.finalWorktreeModified = Boolean(git(config.app, 'status', '--porcelain'));
+  report.finalHarnessWorktreeModified = Boolean(git(root, 'status', '--porcelain'));
   report.acceptance = acceptance(report, config);
   mkdirSync(config.out, { recursive: true });
   const resultJson = JSON.stringify(report, null, 2) + '\n';

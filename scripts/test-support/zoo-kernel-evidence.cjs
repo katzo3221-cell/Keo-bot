@@ -29,7 +29,8 @@ function validateDedicatedScope(reader = read, pid = process.pid) {
     'Exact 0.15 vCPU cgroup required');
   assert.equal(exactBytes(reader('memory.max')), 512 * 1024 ** 2, 'Exact 512 MiB cgroup required');
   const { peak } = memoryCounters(reader);
-  return { version: 2, dedicatedAtStart: true, controllerIncluded: true, initialPeakBytes: peak };
+  return { version: 2, dedicatedAtStart: true, controllerIncluded: true, initialPeakBytes: peak,
+    cpuMax: reader('cpu.max'), memoryMax: reader('memory.max') };
 }
 
 function verifyMember(pid, reader = read) {
@@ -37,11 +38,37 @@ function verifyMember(pid, reader = read) {
   assert.ok(members.includes(pid), 'Measured process is outside the dedicated cgroup');
 }
 
+// Sample an exact membership allow-list. A known child may have just exited;
+// a still-live child must be in the scope. No nested groups are allowed.
+function verifyScope(expected, evidence, reader = read, live = pid => {
+  try { return !/^\w\W+.*\) Z /.test(readFileSync('/proc/' + pid + '/stat','utf8')); }
+  catch (error) { if (['ENOENT','ESRCH'].includes(error.code)) return false; throw error; }
+}) {
+  assert.equal(reader('cgroup.type'),'domain','Cgroup type changed');
+  assert.match(reader('cgroup.stat'), /^nr_descendants\s+0$/m, 'Nested cgroup detected');
+  assert.ok(!/^nr_dying_descendants\s+[1-9]\d*$/m.test(reader('cgroup.stat')), 'Dying nested cgroup detected');
+  assert.equal(reader('cpu.max'),evidence.cpuMax,'CPU limit changed');
+  assert.equal(reader('memory.max'),evidence.memoryMax,'Memory limit changed');
+  const members = reader('cgroup.procs').split(/\s+/).filter(Boolean).map(Number);
+  const allowed = new Set(expected);
+  assert.ok(members.every(pid => allowed.has(pid)), 'Unexpected cgroup member');
+  assert.ok(members.includes(expected[0]), 'Controller left cgroup');
+  for (const pid of expected.slice(1)) assert.ok(members.includes(pid) || !live(pid), 'Live child left cgroup');
+  const cpu = exactBytes(reader('cpu.stat').match(/^usage_usec\s+(\d+)$/m)?.[1] ?? '');
+  assert.ok(cpu >= (evidence.cpuUsec ?? 0), 'Kernel CPU counter reset');
+  const counters = memoryCounters(reader);
+  assert.ok(counters.peak >= (evidence.peakBytes ?? evidence.initialPeakBytes), 'Kernel peak reset');
+  return { ...counters, cpuUsec: cpu };
+}
+
 function hasExactPeak(report, config) {
   const e = report.kernelEvidence;
   return config.kernel === true && report.kernelEnforced === true && ['kernel','hosted'].includes(report.mode) &&
     e?.version === 2 && e.dedicatedAtStart === true && e.controllerIncluded === true &&
-    e.childrenVerified === true && e.complete === true && Number.isSafeInteger(e.initialPeakBytes) &&
+    e.childrenVerified === true && e.complete === true && e.scopeChecks >= 1 &&
+    Number.isSafeInteger(e.scopeChecks) && e.finalScopeVerified === true &&
+    Number.isFinite(e.maxScopeGapMs) && e.maxScopeGapMs >= 0 && e.maxScopeGapMs <= 2000 &&
+    Number.isSafeInteger(e.initialPeakBytes) &&
     e.initialPeakBytes > 0 && Number.isSafeInteger(e.peakBytes) && e.peakBytes >= e.initialPeakBytes &&
     Number.isSafeInteger(report.peakBytes) && report.peakBytes === e.peakBytes &&
     report.kernelMemoryBytes === 512 * 1024 ** 2 &&
@@ -49,4 +76,4 @@ function hasExactPeak(report, config) {
     (() => { const [q,p] = report.kernelCpu.split(/\s+/).map(Number); return q/p === .15; })();
 }
 
-module.exports = { exactBytes, memoryCounters, validateDedicatedScope, verifyMember, hasExactPeak };
+module.exports = { exactBytes, memoryCounters, validateDedicatedScope, verifyMember, verifyScope, hasExactPeak };

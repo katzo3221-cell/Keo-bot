@@ -67,6 +67,11 @@ async function audit(db, scheduled, { drop } = {}) {
   for await (const row of db.collection('battle_replays').find({}, { projection: { _id: 1 } })) replays.add(row._id);
   let receipts = 0;
   let battles = 0;
+  let matchedReceipts = 0;
+  let missingExpectedReceipts = 0;
+  const expectedReceipts = scheduled.filter(row => row.accepted).length;
+  const ledgerDigest = createHash('sha256');
+  if (fromMap.size !== scheduled.length) fail('duplicate-scheduled-operation');
   // The harness admits one command per fixture player at a time during timed load.
   // Sort by the creation order encoded in deterministic message IDs.
   for await (const row of db.collection('animal_transactions').find().sort({ _id: 1 })) {
@@ -77,7 +82,10 @@ async function audit(db, scheduled, { drop } = {}) {
       fail('unexpected-receipt');
       continue;
     }
+    if (request.receipt) fail('duplicate-receipt');
     request.receipt = true;
+    matchedReceipts++;
+    ledgerDigest.update(JSON.stringify([row._id,row.actor,row.kind,row.mintedCoins,row.burnedCoins,row.result]) + '\n');
     if (!Number.isSafeInteger(row.mintedCoins) || !Number.isSafeInteger(row.burnedCoins)) fail('invalid-ledger');
     player.balance += row.mintedCoins - row.burnedCoins;
     if (row.kind === 'hunt') {
@@ -129,7 +137,7 @@ async function audit(db, scheduled, { drop } = {}) {
       battleIndex.delete(row._id);
     }
   }
-  for (const request of scheduled) if (request.accepted && request.kind && !request.receipt) fail('missing-receipt');
+  for (const request of scheduled) if (request.accepted && request.kind && !request.receipt) { missingExpectedReceipts++; fail('missing-receipt'); }
   if (battleIndex.size || replays.size) fail('battle-record-count');
   let checkedPlayers = 0;
   for await (const doc of db.collection('users').find()) {
@@ -156,7 +164,8 @@ async function audit(db, scheduled, { drop } = {}) {
   if (fences !== 32) fail('writer-fences');
   // Hosted fixtures remain available for separate review and cleanup.
   if (drop && target.mode !== 'hosted') await db.dropDatabase();
-  return { receipts, battles, checkedPlayers, fences, violations: issues };
+  return { receipts, battles, checkedPlayers, fences, scheduledOperations: scheduled.length, expectedReceipts,
+    matchedReceipts, missingExpectedReceipts, ledgerDigest: ledgerDigest.digest('hex'), violations: issues };
 }
 
 module.exports = { seed, audit, ownedFixture };
