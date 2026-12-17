@@ -1,6 +1,6 @@
 #!/usr/bin/env python3
-"""Local-only prototype: measure a smaller controller with the exact existing
-Node bot, fixture, command schedule and ledger audit. Never grants acceptance.
+"""Local-only lightweight measurement controller. Full mode requires a separate
+exact-revision approval; all reports remain NOT ACCEPTED until external review.
 No production or hosted database options are exposed.
 """
 import argparse
@@ -38,6 +38,9 @@ SCOPE_SPEC.loader.exec_module(SCOPE_MODULE)
 RESULT_SPEC=importlib.util.spec_from_file_location("zoo_qualification_result",SUPPORT/"zoo-qualification-result.py")
 RESULT_MODULE=importlib.util.module_from_spec(RESULT_SPEC)
 RESULT_SPEC.loader.exec_module(RESULT_MODULE)
+FULL_SPEC=importlib.util.spec_from_file_location('zoo_full_profile',SUPPORT/'zoo-full-profile.py')
+FULL_MODULE=importlib.util.module_from_spec(FULL_SPEC)
+FULL_SPEC.loader.exec_module(FULL_MODULE)
 
 
 def encode(packet):
@@ -217,6 +220,11 @@ def summary(rows):
 class Probe:
     def __init__(self, args):
         self.args = args
+        self.full = getattr(args,"full_acceptance",False)
+        self.replay_proof = self.full or getattr(args,"replay_evidence",False)
+        self.approval = FULL_MODULE.read_approval(args,ROOT) if self.full else None
+        self.cold_job = None
+        self.proof_ids = []
         self.schedule = Schedule(args.seed, args.players)
         self.scheduled = {}
         self.child = None
@@ -238,6 +246,8 @@ class Probe:
         self.env = {"PATH": os.environ["PATH"], "LANG": "C.UTF-8", "KEO_PERF_MODE": "kernel" if args.kernel_qualification else "local",
                     "KEO_PERF_DATABASE": database, "KEO_PERF_PROFILE": "0",
                     "KEO_PERF_SEED": args.seed, "KEO_PERF_APP": str(ROOT)}
+        if self.replay_proof:
+            self.env["KEO_PERF_REPLAY_EVIDENCE"]="1"
         if args.kernel_qualification:
             # Numeric UID has no passwd entry. Keep a real home for native font discovery.
             self.env["HOME"]="/tmp"
@@ -245,7 +255,7 @@ class Probe:
         self.report = {
             "commit": git("rev-parse", "HEAD"), "worktreeModified": bool(git("status", "--porcelain")),
             "mode": "kernel" if args.kernel_qualification else "local",
-            "controller": "python-stdlib-qualification" if args.kernel_qualification else "python-stdlib-diagnostic",
+            "controller": "python-stdlib-full-acceptance" if self.full else "python-stdlib-qualification" if args.kernel_qualification else "python-stdlib-diagnostic",
             "kernelEnforced": args.kernel_qualification, "unexpectedExits": 0, "controlledRestarts": 0,
             "faults": {},
             "seed": args.seed, "players": args.players,
@@ -261,6 +271,9 @@ class Probe:
                 "sustained-workload-count"]},
         }
         self.report.update(harnessCommit=self.report["commit"], harnessWorktreeModified=self.report["worktreeModified"])
+        if self.full:
+            if not args.kernel_qualification: raise ValueError("protected kernel scope required")
+            self.report.update(approval=self.approval,measurementComplete=False)
         if self.report["worktreeModified"] or (args.expected_commit and self.report["commit"] != args.expected_commit):
             raise ValueError("clean pinned checkout required")
         if args.kernel_qualification:
@@ -446,15 +459,24 @@ class Probe:
             raise RuntimeError("missing battle replay fixture")
         self.begin("faults")
         r=self.report["faults"]
-        prior=self.last_battle.copy()
+        prior=(self.cold_job if self.replay_proof else self.last_battle).copy()
+        if self.replay_proof:
+            r["replayJob"]=prior.copy()
+            r["originalReplay"]=self.report["firstBattle"]
+            self.proof_ids=["zoo:"+prior["id"]]
         before=await self.bot.call("sample")
+        if self.replay_proof: r["beforeFaults"]=before
         for fault in ("attachment","canvas","disconnect"):
             await asyncio.sleep(3.1)
-            r[fault]=await self.dispatch({**prior,"fault":fault})
+            r[fault]=await self.dispatch({**prior,"proveReplay":False,"fault":fault})
         for fault in ("timeout","retry"):
             armed=await self.bot.call("faultpoint",{"fault":fault})
             r[fault]=await self.dispatch(self.schedule.request("hunt")) if armed.get("armed") else {"skipped":"test commands unavailable"}
         uncertain=self.schedule.request("hunt")
+        if self.replay_proof:
+            uncertain["proveReplay"]=True
+            r["uncertainJob"]=uncertain.copy()
+            self.proof_ids.append("zoo:"+uncertain["id"])
         armed=await self.bot.call("faultpoint",{"fault":"uncertain"})
         r["uncertain"]=await self.dispatch(uncertain) if armed.get("armed") else {"skipped":"test commands unavailable"}
         await asyncio.sleep(6.2)
@@ -476,6 +498,11 @@ class Probe:
                      "retriedTransaction":r["retry"].get("status")=="accepted" and r["beforeRestart"].get("transactions",{}).get("retries",0)>before.get("transactions",{}).get("retries",0),
                      "uncertainCommitReplay":r["uncertain"].get("status")=="accepted" and r["uncertain"].get("firstMs") is not None and r["uncertainReplay"].get("status")=="accepted" and r["uncertainReplay"].get("firstMs") is not None and r["beforeRestart"].get("pool",{}).get("uncertainCommitFailures",0)>before.get("pool",{}).get("uncertainCommitFailures",0),
                      "restartReplay":r["shutdown"] and r["repeatedAfterRestart"].get("status")=="accepted" and r["repeatedAfterRestart"].get("firstMs") is not None and r["afterRestart"].get("unhandled")==0}
+        if self.full:
+            # The normal 600 s drain has already completed. Fault/replay work
+            # must also naturally drain before final shutdown (not just forced stop).
+            await self.rest(125)
+            r["postFaultDrain"]=await self.bot.call("sample")
         self.end()
 
     async def run(self):
@@ -489,7 +516,9 @@ class Probe:
             self.begin("cold")
             r["startup"] = await self.boot(marker)
             r["initial"] = await self.bot.call("sample")
-            cold = [await self.dispatch(self.schedule.request("battle"))]
+            self.cold_job=self.schedule.request("battle")
+            if self.replay_proof: self.cold_job["proveReplay"]=True
+            cold = [await self.dispatch(self.cold_job)]
             r["firstBattle"] = cold[0]
             self.end(cold)
             r["coldApplication"] = await self.bot.call("sample")
@@ -519,6 +548,9 @@ class Probe:
             r["normalRenderDigest"]=hashlib.sha256(json.dumps(sorted(self.pngs.items()),separators=(",",":")).encode()).hexdigest()
             r["normalRenderDigestCount"]=len(self.pngs)
             self.normal_operation_ids=list(self.scheduled)
+            if self.replay_proof:
+                r["normalScheduledOperations"]=len(self.scheduled)
+                r["normalExpectedReceipts"]=sum(row["accepted"] for row in self.scheduled.values())
             if self.args.faults and not self.aborted:
                 await self.faults(marker)
         except Exception:
@@ -539,7 +571,8 @@ class Probe:
                     self.end()
                 if marker and not self.aborted and not r.get("failure"):
                     self.begin("audit")
-                    r["integrity"] = await self.fixture("audit", {"schedule": list(self.scheduled.values()), "normalOperationIds":self.normal_operation_ids, "drop": True})
+                    r["integrity"] = await self.fixture("audit", {"schedule": list(self.scheduled.values()), "normalOperationIds":self.normal_operation_ids, "drop": True,
+                        **({"proofOperationIds":self.proof_ids} if self.replay_proof else {})})
                     self.end()
                 self.sample()
             finally:
@@ -566,11 +599,27 @@ class Probe:
                         self.scope.evidence["complete"]=False
                         r["failure"]="kernel-accounting-lost"
                 r["qualification"]=RESULT_MODULE.assess(r,self.args)
-                reasons=["qualification-not-approved" if self.scope else "diagnostic-lean-controller","short-or-nonstandard-run","sustained-workload-count"]
+                reasons=(["external-validation-required"] if self.full else ["qualification-not-approved" if self.scope else "diagnostic-lean-controller","short-or-nonstandard-run","sustained-workload-count"])
                 if not self.scope: reasons.append("exact-kernel-peak-required")
                 r["acceptance"]={"decision":"NOT ACCEPTED","failed":reasons+[row["code"] for row in r["qualification"]["failures"]]}
                 self.args.out.mkdir(parents=True, exist_ok=True)
-                (self.args.out/"report.json").write_text(json.dumps(r, indent=2)+"\n")
+                output=self.args.out/"report.json"
+                if self.full:
+                    # Account for serializing the evidence before the last kernel read.
+                    # An incomplete draft can never be accepted by the external validator.
+                    output.write_text(json.dumps(r,indent=2)+"\n")
+                    try:
+                        self.scope.finish()
+                        r["peakBytes"]=self.scope.evidence["peakBytes"]
+                        r["measurementComplete"]=self.scope.evidence["complete"] and not r.get("failure")
+                        if r["peakBytes"]>=LIMIT:
+                            r["failure"]="absolute-memory-limit"
+                            r["measurementComplete"]=False
+                    except Exception:
+                        self.scope.evidence["complete"]=False
+                        r["failure"]="kernel-accounting-lost"
+                        r["measurementComplete"]=False
+                output.write_text(json.dumps(r, indent=2)+"\n")
 
 
 def main():
@@ -582,18 +631,29 @@ def main():
     parser.add_argument("--players",type=int,default=64)
     parser.add_argument("--seed",default="keo-zoo-perf-v1")
     parser.add_argument("--out",type=Path,required=True)
-    parser.add_argument("--kernel-qualification",action="store_true")
+    mode=parser.add_mutually_exclusive_group()
+    mode.add_argument("--kernel-qualification",action="store_true")
+    mode.add_argument("--full-acceptance",action="store_true")
+    parser.add_argument("--approval-file",type=Path)
+    parser.add_argument("--replay-evidence",action="store_true",help="Short diagnostic proof only; never grants acceptance")
     parser.add_argument("--expected-commit")
     parser.add_argument("--faults",action="store_true")
     args = parser.parse_args()
+    if args.full_acceptance:
+        try: FULL_MODULE.read_approval(args,ROOT)
+        except (OSError,ValueError,TypeError): parser.error("Full mode requires separate exact-revision approval and exact full profile")
+        args.kernel_qualification=True
+    else:
+        if args.approval_file: parser.error("Approval file is for full mode only")
+        if not all(1<=getattr(args,k)<=60 for k in ("idle","normal","sustained")) or not 1<=args.drain<=600 or not (
+            4<=args.rate<=5 and .1<=args.normal_rate<=5 and 32<=args.players<=512):
+            parser.error("Short disposable local diagnostics only")
     if args.kernel_qualification and not args.expected_commit:
         parser.error("Kernel qualification requires a pinned commit")
-    if not all(1<=getattr(args,k)<=60 for k in ("idle","normal","sustained")) or not 1<=args.drain<=600 or not (
-        4<=args.rate<=5 and .1<=args.normal_rate<=5 and 32<=args.players<=512):
-        parser.error("Short disposable local diagnostics only")
+    if args.replay_evidence and not args.faults: parser.error("Replay evidence requires fault checks")
     try:
         probe = Probe(args)
-        asyncio.run(asyncio.wait_for(probe.run(),sum(getattr(args,k) for k in ("idle","normal","sustained","drain"))+180))
+        asyncio.run(asyncio.wait_for(probe.run(),sum(getattr(args,k) for k in ("idle","normal","sustained","drain"))+(480 if args.full_acceptance else 180)))
     except Exception as error:
         print("Qualification failed: "+type(error).__name__,file=sys.stderr)
         return 2
@@ -604,7 +664,9 @@ def main():
         print(json.dumps(r.get("qualification",{})),file=sys.stderr)
         return 2
     print(json.dumps({"output":str(args.out),"decision":"NOT ACCEPTED","qualification":r["qualification"],"peakBytes":r["peakBytes"]}))
-    return 1
+    # A completed full measurement is not an acceptance verdict. The external
+    # validator must verify the report, actual exit status and approval manifest.
+    return (0 if r.get("measurementComplete") else 2) if args.full_acceptance else 1
 
 
 if __name__ == "__main__":

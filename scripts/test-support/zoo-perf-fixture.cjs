@@ -41,7 +41,7 @@ async function seed(db, target, count) {
   return { cutoverId: marker.id, players: count };
 }
 
-async function audit(db, scheduled, { drop, normalOperationIds } = {}) {
+async function audit(db, scheduled, { drop, normalOperationIds, proofOperationIds } = {}) {
   const target = fromEnvironment(process.env);
   await verifyTarget(db, target);
   const { config } = load('data/zoo/config');
@@ -73,6 +73,9 @@ async function audit(db, scheduled, { drop, normalOperationIds } = {}) {
   const ledgerDigest = createHash('sha256');
   const normalDigest = createHash('sha256');
   const normalIds = new Set(normalOperationIds ?? scheduled.map(row=>row.id));
+  const proofIds=new Set(proofOperationIds??[]);
+  assert.ok(proofIds.size<=2 && [...proofIds].every(id=>fromMap.has(id)),'Invalid proof operation IDs');
+  const proofReceipts=[];
   let normalReceipts=0;
   if (fromMap.size !== scheduled.length) fail('duplicate-scheduled-operation');
   // The harness admits one command per fixture player at a time during timed load.
@@ -88,6 +91,7 @@ async function audit(db, scheduled, { drop, normalOperationIds } = {}) {
     if (request.receipt) fail('duplicate-receipt');
     request.receipt = true;
     matchedReceipts++;
+    if(proofIds.has(row._id)) proofReceipts.push(require('./zoo-replay-evidence.cjs').receiptEvidence(row));
     const digestRow=JSON.stringify([row._id,row.actor,row.kind,row.mintedCoins,row.burnedCoins,row.result]) + '\n';
     ledgerDigest.update(digestRow);
     if (normalIds.has(row._id)) { normalDigest.update(digestRow); normalReceipts++; }
@@ -144,6 +148,7 @@ async function audit(db, scheduled, { drop, normalOperationIds } = {}) {
   }
   for (const request of scheduled) if (request.accepted && request.kind && !request.receipt) { missingExpectedReceipts++; fail('missing-receipt'); }
   if (battleIndex.size || replays.size) fail('battle-record-count');
+  if(proofReceipts.length!==proofIds.size) fail('missing-proof-receipt');
   let checkedPlayers = 0;
   for await (const doc of db.collection('users').find()) {
     const player = byActor.get(doc.userId);
@@ -171,7 +176,7 @@ async function audit(db, scheduled, { drop, normalOperationIds } = {}) {
   if (drop && target.mode !== 'hosted') await db.dropDatabase();
   return { receipts, battles, checkedPlayers, fences, scheduledOperations: scheduled.length, expectedReceipts,
     matchedReceipts, missingExpectedReceipts, ledgerDigest: ledgerDigest.digest('hex'), normalReceipts,
-    normalLedgerDigest: normalDigest.digest('hex'), violations: issues };
+    normalLedgerDigest: normalDigest.digest('hex'), ...(proofOperationIds?{proofReceipts}:{}), violations: issues };
 }
 
 module.exports = { seed, audit, ownedFixture };
@@ -185,7 +190,7 @@ if (require.main === module) {
       const db = client.db(target.database);
       process.once('message', async message => {
         try { process.send({ result: process.argv[2] === 'seed' ? await seed(db, target, message.players) :
-          await audit(db, message.schedule, { drop: message.drop, normalOperationIds: message.normalOperationIds }) }); }
+          await audit(db, message.schedule, { drop: message.drop, normalOperationIds: message.normalOperationIds, proofOperationIds: message.proofOperationIds }) }); }
         catch (error) { process.send({ error: Number.isSafeInteger(error.code) ? error.code : 'fixture-check-failed' }); }
         finally { await client.close(); process.disconnect(); }
       });

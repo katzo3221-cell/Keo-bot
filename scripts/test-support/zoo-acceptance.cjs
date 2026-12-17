@@ -96,6 +96,7 @@ function acceptance(report, config) {
     r.controlledRestarts !== 1), 'fault-recovery');
   add(!cfg.faults && r.controlledRestarts !== 0, 'unexpected-restart');
   add(r.failure != null, 'harness-failure');
+  add(r.controller === 'python-stdlib-full-acceptance', 'full-controller-external-validation-required');
   add(cfg.memoryExperiment !== undefined || r.memoryExperiment !== undefined ||
     r.controller === 'python-stdlib-diagnostic' || r.controller === 'python-stdlib-qualification', 'diagnostic-memory-experiment');
   return { decision: failed.length ? 'NOT ACCEPTED' : 'PASSED', failed };

@@ -31,6 +31,21 @@ load('dotenv').config = () => ({ parsed: {} });
 const { Client, REST } = load('discord.js');
 checkpoint('discord-loaded');
 const scope = new AsyncLocalStorage();
+// Qualification-only compact proof; no image capture or native preloading.
+if (process.env.KEO_PERF_REPLAY_EVIDENCE === '1') {
+  if (!['kernel','local'].includes(target.mode)) throw Error('Replay evidence requires isolated local target');
+  const {outcomeEvidence}=require('./zoo-replay-evidence.cjs');
+  const renderer=require(join(process.env.KEO_PERF_APP,'utils/zoo/render'));
+  const original=renderer.render;
+  renderer.render=outcome=>{
+    const running=scope.getStore();
+    if (running?.proveReplay) {
+      if (running.renderEvidence) throw Error('Multiple render inputs for one replay command');
+      running.renderEvidence=outcomeEvidence(outcome);
+    }
+    return original(outcome);
+  };
+}
 const random = require(join(process.env.KEO_PERF_APP, 'utils/zoo/random'));
 const originalSeed = random.seed;
 random.seed = () => {
@@ -215,7 +230,8 @@ function collector(lifetime) {
 
 async function run(command) {
   const { id, actor, content, fault } = command;
-  const state = { status: 'accepted', id, seedCount: 0 };
+  const proveReplay=process.env.KEO_PERF_REPLAY_EVIDENCE==='1' && command.proveReplay===true;
+  const state = { status: 'accepted', id, seedCount: 0, proveReplay };
   const start = performance.now();
   let first;
   let pngBytes = 0;
@@ -249,7 +265,8 @@ async function run(command) {
     if (settlement) load('@napi-rs/canvas').createCanvas = settlement;
     if (fault === 'disconnect') await mongoose.connect(target.uri, { maxPoolSize: 16, serverSelectionTimeoutMS: 5000 });
   }
-  return { status: state.status, firstMs: first ?? null, latencyMs: performance.now() - start, pngBytes, pngDigest };
+  return { status: state.status, firstMs: first ?? null, latencyMs: performance.now() - start, pngBytes, pngDigest,
+    ...(proveReplay?{commandIdentity:{id,actor,content},renderEvidence:state.renderEvidence}: {}) };
 }
 
 process.on('message', async packet => {
