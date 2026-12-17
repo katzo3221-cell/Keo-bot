@@ -576,7 +576,7 @@ jobs:
           for item in kernel-1 kernel-2; do
             status=0
             docker run --rm --name "keo-$item" --network host --cgroupns private --cpus=.15 --memory=512m --memory-swap=512m \
-              --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" -e HOME=/tmp \
+              --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" -e HOME=/tmp -e GIT_OPTIONAL_LOCKS=0 \
               -v "$PWD:/app:ro" -v /tmp/keo-kernel-qualification:/results -w /app \
               keo-qualification python3 -B scripts/zoo-perf-lean-probe.py --kernel-qualification --expected-commit "$(git rev-parse HEAD)" \
               --idle 12 --normal 20 --sustained 30 --drain 125 --normal-rate 1 --players 64 --faults --out "/results/$item" || status=$?

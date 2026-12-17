@@ -75,6 +75,7 @@ function hasExactPeak(report, config) {
     e?.version === 2 && e.dedicatedAtStart === true && e.controllerIncluded === true &&
     e.childrenVerified === true && e.complete === true && e.isolationProtected === true && e.scopeChecks >= 1 &&
     Number.isSafeInteger(e.scopeChecks) && e.finalScopeVerified === true &&
+    e.cpuMax === report.kernelCpu && e.memoryMax === String(report.kernelMemoryBytes) &&
     Number.isFinite(e.maxScopeGapMs) && e.maxScopeGapMs >= 0 && e.maxScopeGapMs <= 2000 &&
     Number.isSafeInteger(e.initialPeakBytes) &&
     e.initialPeakBytes > 0 && Number.isSafeInteger(e.peakBytes) && e.peakBytes >= e.initialPeakBytes &&

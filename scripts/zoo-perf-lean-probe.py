@@ -448,7 +448,7 @@ class Probe:
         uncertain=self.schedule.request("hunt")
         armed=await self.bot.call("faultpoint",{"fault":"uncertain"})
         r["uncertain"]=await self.dispatch(uncertain) if armed.get("armed") else {"skipped":"test commands unavailable"}
-        await asyncio.sleep(3.1)
+        await asyncio.sleep(6.2)
         r["uncertainReplay"]=await self.dispatch(uncertain)
         r["beforeRestart"]=await self.bot.call("sample")
         self.bot_ready=False
@@ -465,7 +465,7 @@ class Probe:
                      "databaseUnavailableReply":r["disconnect"].get("status")=="database-unavailable" and r["disconnect"].get("firstMs") is not None,
                      "timeoutReply":r["timeout"].get("status")=="maintenance" and r["timeout"].get("firstMs") is not None,
                      "retriedTransaction":r["retry"].get("status")=="accepted" and r["beforeRestart"].get("transactions",{}).get("retries",0)>before.get("transactions",{}).get("retries",0),
-                     "uncertainCommitReplay":r["uncertain"].get("status")=="accepted" and r["uncertain"].get("firstMs") is not None and r["uncertainReplay"].get("status")=="accepted" and r["uncertainReplay"].get("firstMs") is not None,
+                     "uncertainCommitReplay":r["uncertain"].get("status")=="accepted" and r["uncertain"].get("firstMs") is not None and r["uncertainReplay"].get("status")=="accepted" and r["uncertainReplay"].get("firstMs") is not None and r["beforeRestart"].get("pool",{}).get("uncertainCommitFailures",0)>before.get("pool",{}).get("uncertainCommitFailures",0),
                      "restartReplay":r["shutdown"] and r["repeatedAfterRestart"].get("status")=="accepted" and r["repeatedAfterRestart"].get("firstMs") is not None and r["afterRestart"].get("unhandled")==0}
         self.end()
 
@@ -529,9 +529,6 @@ class Probe:
                     r["integrity"] = await self.fixture("audit", {"schedule": list(self.scheduled.values()), "drop": True})
                     self.end()
                 self.sample()
-                if self.scope:
-                    self.scope.finish()
-                    r["peakBytes"]=max(r["peakBytes"],self.scope.evidence["peakBytes"])
             finally:
                 monitor.cancel()
                 await asyncio.gather(monitor, return_exceptions=True)
@@ -543,8 +540,18 @@ class Probe:
                 r["scheduledOperations"] = len(self.scheduled)
                 r["expectedReceipts"] = sum(row["accepted"] for row in self.scheduled.values())
                 git = lambda *argv: subprocess.check_output(["git", "-C", str(ROOT), *argv], text=True).strip()
-                r.update(finalCommit=git("rev-parse","HEAD"),finalHarnessCommit=git("rev-parse","HEAD"),
-                         finalWorktreeModified=bool(git("status","--porcelain")),finalHarnessWorktreeModified=bool(git("status","--porcelain")))
+                final=git("rev-parse","HEAD")
+                dirty=bool(git("status","--porcelain"))
+                r.update(finalCommit=final,finalHarnessCommit=final,finalWorktreeModified=dirty,finalHarnessWorktreeModified=dirty)
+                if self.scope:
+                    try:
+                        self.scope.finish()
+                        if not SCOPE_MODULE.readonly_private_scope():
+                            raise ValueError("scope protection changed")
+                        r["peakBytes"]=max(r["peakBytes"],self.scope.evidence["peakBytes"])
+                    except Exception:
+                        self.scope.evidence["complete"]=False
+                        r["failure"]="kernel-accounting-lost"
                 if self.scope:
                     r["acceptance"]["failed"] = ["qualification-not-approved", "short-or-nonstandard-run", "sustained-workload-count"]
                 self.args.out.mkdir(parents=True, exist_ok=True)
@@ -572,7 +579,8 @@ def main():
     try:
         probe = Probe(args)
         asyncio.run(asyncio.wait_for(probe.run(),sum(getattr(args,k) for k in ("idle","normal","sustained","drain"))+180))
-    except Exception:
+    except Exception as error:
+        print("Qualification failed: "+type(error).__name__,file=sys.stderr)
         return 2
     r = probe.report
     if r.get("failure") or not r.get("gracefulShutdown") or r.get("integrity",{}).get("violations") != {} or r.get("unexpectedExits") != 0 or r.get("finalWorktreeModified") or r.get("finalCommit") != r.get("commit") or (args.faults and not all(r.get("faults",{}).get("checks",{}).get(k) is True for k in ("attachmentFallback","canvasFallback","databaseUnavailableReply","timeoutReply","retriedTransaction","uncertainCommitReplay","restartReplay"))) or (args.kernel_qualification and not (r["kernelEvidence"]["complete"] and r["kernelEvidence"]["finalScopeVerified"])):

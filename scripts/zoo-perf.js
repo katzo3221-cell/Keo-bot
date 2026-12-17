@@ -633,7 +633,7 @@ async function main() {
       const uncertain = request('hunt');
       const armed = await call('faultpoint', { fault: 'uncertain' });
       report.faults.uncertain = armed.armed ? await dispatch(uncertain) : { skipped: 'test commands unavailable' };
-      await wait(3100);
+      await wait(6200);
       report.faults.uncertainReplay = await dispatch(uncertain);
       report.faults.beforeRestart = await call('sample');
       report.faults.shutdown = await stop();
@@ -649,7 +649,8 @@ async function main() {
         retriedTransaction: report.faults.retry.status === 'accepted' &&
           report.faults.beforeRestart.transactions?.retries > (before.transactions?.retries ?? 0),
         uncertainCommitReplay: report.faults.uncertain.status === 'accepted' && report.faults.uncertain.firstMs != null &&
-          report.faults.uncertainReplay.status === 'accepted' && report.faults.uncertainReplay.firstMs != null,
+          report.faults.uncertainReplay.status === 'accepted' && report.faults.uncertainReplay.firstMs != null &&
+          (report.faults.beforeRestart.pool?.uncertainCommitFailures ?? 0) > (before.pool?.uncertainCommitFailures ?? 0),
         restartReplay: report.faults.shutdown && report.faults.repeatedAfterRestart.status === 'accepted' &&
           report.faults.repeatedAfterRestart.firstMs != null && !report.faults.afterRestart.unhandled,
       };
@@ -670,6 +671,11 @@ async function main() {
       catch { report.failure ??= 'fixture-audit-failed'; }
       endPhase();
     }
+    // Revision checks are part of the measured lifetime, including their kernel peak.
+    report.finalCommit = git(config.app, 'rev-parse', 'HEAD');
+    report.finalWorktreeModified = Boolean(git(config.app, 'status', '--porcelain'));
+    report.finalHarnessCommit = config.app === root ? report.finalCommit : git(root, 'rev-parse', 'HEAD');
+    report.finalHarnessWorktreeModified = config.app === root ? report.finalWorktreeModified : Boolean(git(root, 'status', '--porcelain'));
     controls.close();
     health?.close();
     clearTimeout(watchdog);
@@ -680,10 +686,6 @@ async function main() {
   report.renderDigestCount = pngs.size;
   report.scheduledOperations = scheduled.size;
   report.expectedReceipts = [...scheduled.values()].filter(row => row.accepted).length;
-  report.finalCommit = git(config.app, 'rev-parse', 'HEAD');
-  report.finalHarnessCommit = git(root, 'rev-parse', 'HEAD');
-  report.finalWorktreeModified = Boolean(git(config.app, 'status', '--porcelain'));
-  report.finalHarnessWorktreeModified = Boolean(git(root, 'status', '--porcelain'));
   report.acceptance = acceptance(report, config);
   mkdirSync(config.out, { recursive: true });
   const resultJson = JSON.stringify(report, null, 2) + '\n';

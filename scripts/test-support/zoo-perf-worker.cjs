@@ -103,7 +103,8 @@ function observePool(db) {
     }
     push(dbTimes, duration);
   });
-  db.on('commandFailed', ({ duration, failure }) => {
+  db.on('commandFailed', ({ duration, failure, commandName }) => {
+    if (commandName === 'commitTransaction' && (failure?.code === 91 || failure?.errorLabels?.includes('UnknownTransactionCommitResult'))) pool.uncertainCommitFailures = (pool.uncertainCommitFailures ?? 0) + 1;
     pool.inFlight--;
     pool.commands++;
     pool.failed++;

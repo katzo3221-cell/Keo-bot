@@ -64,6 +64,8 @@ function acceptance(report, config) {
   add(!finite(phases.sustained?.serviceVcpu) || phases.sustained.serviceVcpu >= .06, 'sustained-cpu');
   const required = ['fixture','cold','idle','normal','sustained','burst','drain',...(cfg.faults ? ['faults'] : []),'shutdown','audit'];
   add(required.some(name => !validPhase(phases[name], r.peakBytes)), 'incomplete-phase-evidence');
+  const measuredSeconds = required.reduce((sum,name) => sum + (finite(phases[name]?.seconds) ? phases[name].seconds : 0),0);
+  add(cfg.kernel === true && !(r.kernelEvidence?.scopeChecks >= Math.ceil(measuredSeconds / 2)), 'incomplete-scope-coverage');
   add(Object.entries(defaults).some(([name, seconds]) =>
     requested[name] !== seconds || r.phasesRequested?.[name] !== seconds ||
     !finite(phases[name]?.seconds) || phases[name].seconds < seconds), 'measured-phase-duration');
