@@ -33,9 +33,10 @@ class Builder {
 }
 const originalLoad = Module._load;
 let command;
+let blackjack;
 try {
   Module._load = function (request, parent, isMain) {
-    if (parent?.filename.endsWith('/commands/gambling/shankome.js')) {
+    if (/\/commands\/gambling\/(shankome|blackjack)\.js$/.test(parent?.filename || '')) {
       if (request === 'discord.js') return { EmbedBuilder: Builder, ActionRowBuilder: Builder, ButtonBuilder: Builder, ButtonStyle: { Success: 1, Danger: 2, Primary: 3 }, MessageFlags: { Ephemeral: 64 } };
       if (request === '../../models/User') return { User, getUser: async () => account };
       if (request === '../../utils/authorization') return { isAuthorized: () => true, authorizationRequired: () => 'authorization' };
@@ -43,6 +44,7 @@ try {
     return originalLoad.apply(this, arguments);
   };
   [command] = require('../commands/gambling/shankome');
+  [blackjack] = require('../commands/gambling/blackjack');
 } finally {
   Module._load = originalLoad;
 }
@@ -67,7 +69,7 @@ async function until(predicate) {
   assert.fail('Expected asynchronous state was not reached');
 }
 let seq = 0;
-function fixture({ opponent = false, deleteBeforeReply = false } = {}) {
+function fixture({ opponent = false, deleteBeforeReply = false, game = 'skm' } = {}) {
   const id = String(++seq);
   const uid = 'player-' + id;
   const oid = 'opponent-' + id;
@@ -95,7 +97,7 @@ function fixture({ opponent = false, deleteBeforeReply = false } = {}) {
   function interaction(customId, actor, ack = async () => {}) {
     return { customId, user: { id: actor }, message: board, deferUpdate: ack, deferReply: ack, editReply: async () => {}, reply: async () => {}, followUp: async () => {} };
   }
-  return { uid, oid, board, collectors, interaction, play: () => command.execute(message, ['100'], account) };
+  return { uid, oid, board, collectors, interaction, play: () => (game === 'bj' ? blackjack : command).execute(message, ['100'], account) };
 }
 test('deleted solo board releases dispatcher while Draw acknowledgement is pending', { timeout: 3000 }, async () => {
   writes = 0;
@@ -181,4 +183,88 @@ test('deletion and admin recovery cannot interrupt an already claimed settlement
     pending.resolve();
     settlement = null;
   }
+});
+
+
+for (const kind of ['skm', 'bj']) {
+  test(kind + ' pending ack times out, releases lock, never writes even on late resolution', { timeout: 3000 }, async () => {
+    writes = 0;
+    deckRanks = ['K', 'K', 'K', '2', '3', '4', '6', '5', '7'];
+    const f = fixture({ game: kind });
+    const game = f.play();
+    await until(() => f.collectors.length === 1);
+    const pending = deferred();
+    const i = f.interaction(kind === 'bj' ? 'bj_hit' : 'skm_draw', f.uid, () => pending.promise);
+    i.createdTimestamp = Date.now() - 2600;
+    f.collectors[0].emit('collect', i);
+    await game;
+    assert.equal(writes, 0);
+    assert.equal(state.activeGambling.has(f.uid), false);
+    pending.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(writes, 0);
+  });
+
+  test(kind + ' PvP timeout with pending decision cancels both locks without settlement', { timeout: 3000 }, async () => {
+    writes = 0;
+    deckRanks = ['K', 'K', 'K', '2', '3', '4', '6', '5', '7'];
+    const f = fixture({ game: kind, opponent: true });
+    const game = f.play();
+    const prefix = kind === 'bj' ? 'bjpvp' : 'skmpvp';
+    await until(() => f.collectors.length === 1);
+    f.collectors[0].emit('collect', f.interaction(prefix + '_accept', f.oid));
+    await until(() => f.collectors.length === 2);
+    const pending = deferred();
+    let entered = false;
+    f.collectors[1].emit('collect', f.interaction(prefix + '_stand'.replace('_stand', kind === 'bj' ? '_stand' : '_stay'), f.uid, () => { entered = true; return pending.promise; }));
+    await until(() => entered);
+    f.collectors[1].stop('time');
+    await game;
+    assert.equal(writes, 0);
+    assert.equal(state.activeGambling.has(f.uid), false);
+    assert.equal(state.activeGambling.has(f.oid), false);
+    pending.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(writes, 0);
+  });
+
+  test(kind + ' PvP pending private View does not block two normal Stay/Stand decisions', { timeout: 3000 }, async () => {
+    writes = 0;
+    deckRanks = ['K', 'K', 'K', '2', '3', '4', '6', '5', '7'];
+    const f = fixture({ game: kind, opponent: true });
+    const game = f.play();
+    const prefix = kind === 'bj' ? 'bjpvp' : 'skmpvp';
+    await until(() => f.collectors.length === 1);
+    f.collectors[0].emit('collect', f.interaction(prefix + '_accept', f.oid));
+    await until(() => f.collectors.length === 2);
+    const view = f.interaction(prefix + '_view', f.uid);
+    const pending = deferred();
+    let entered = false;
+    view.reply = () => { entered = true; return pending.promise; };
+    f.collectors[1].emit('collect', view);
+    await until(() => entered);
+    const action = prefix + (kind === 'bj' ? '_stand' : '_stay');
+    f.collectors[1].emit('collect', f.interaction(action, f.uid));
+    f.collectors[1].emit('collect', f.interaction(action, f.oid));
+    try {
+      await game;
+      assert.equal(writes, 2);
+      assert.equal(state.activeGambling.has(f.uid), false);
+      assert.equal(state.activeGambling.has(f.oid), false);
+    } finally {
+      pending.resolve();
+    }
+  });
+}
+
+test('Blackjack normal solo Stand settles exactly once', { timeout: 3000 }, async () => {
+  writes = 0;
+  deckRanks = ['K', 'K', 'K', '2', '3', '4', '6', '5', '7'];
+  const f = fixture({ game: 'bj' });
+  const game = f.play();
+  await until(() => f.collectors.length === 1);
+  f.collectors[0].emit('collect', f.interaction('bj_stand', f.uid));
+  await game;
+  assert.equal(writes, 1);
+  assert.equal(state.activeGambling.has(f.uid), false);
 });

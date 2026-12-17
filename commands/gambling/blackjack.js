@@ -1,3 +1,5 @@
+const { SkmSession, unknownMessage } = require('../../utils/skmSessions');
+const { acknowledge, privateReply, editPrivate, editBoard, collectRound } = require('../../utils/cardInteractions');
 const { isAuthorized, authorizationRequired } = require('../../utils/authorization');
 const {
   EmbedBuilder,
@@ -134,27 +136,7 @@ function pvpWinner(p1, p2) {
 // EPHEMERAL MESSAGE
 // ==========================================
 
-async function privateReply(i, content) {
-  try {
-    if (i.deferred || i.replied) {
-      return await i.followUp({
-        content,
-        flags: EPHEMERAL_FLAG,
-      });
-    }
 
-    return await i.reply({
-      content,
-      flags: EPHEMERAL_FLAG,
-    });
-
-  } catch (err) {
-    console.error(
-      'Blackjack Private Reply:',
-      err
-    );
-  }
-}
 
 // ==========================================
 // SAFE MESSAGE EDIT
@@ -162,10 +144,11 @@ async function privateReply(i, content) {
 
 async function safeEdit(msg, payload) {
   try {
-    await msg.edit(payload);
+    await editBoard(msg, payload);
     return true;
 
   } catch (err) {
+    unknownMessage(err, msg.id);
     console.error(
       'Blackjack Message Edit:',
       err
@@ -347,67 +330,7 @@ async function settlePvp(
 // SAFE INTERACTION COLLECTOR
 // ==========================================
 
-async function collectRound(
-  msg,
-  timeout,
-  allowedUsers,
-  actions,
-  handler,
-  payload
-) {
-  const collector =
-    msg.createMessageComponentCollector({
-      time: timeout,
-    });
 
-  const pvp = actions.includes('bjpvp_hit');
-  const pending = new Set();
-  const busy = new Set();
-  const validReasons = new Set(['accepted','rejected','stand','bust','finished']);
-  const completed = new Promise(resolve => {
-    collector.on('end', (_, reason) => {
-      void Promise.allSettled([...pending]).then(() => resolve(reason));
-    });
-  });
-  collector.on('collect', i => {
-    const uid = i.user.id;
-    if (!allowedUsers.includes(uid) || !actions.includes(i.customId)) {
-      void privateReply(i, L(uid, '❌ သင့်ပွဲမဟုတ်ပါ။', '❌ Invalid game action.')); return;
-    }
-    const view = i.customId === 'bjpvp_view';
-    const key = pvp ? uid : 'shared';
-    if (collector.ended || (!view && busy.has(key))) {
-      void privateReply(i, L(uid, '⏳ လုပ်ဆောင်နေဆဲ ဖြစ်ပါတယ်။', '⏳ Processing or game ended.')); return;
-    }
-    if (!view) busy.add(key);
-    const task = Promise.resolve().then(async () => {
-      if (collector.ended) return privateReply(i, 'Game ended.');
-      const reason = await handler(i, collector);
-      if (typeof reason === 'string' && validReasons.has(reason) && !collector.ended) collector.stop(reason);
-    }).catch(async err => {
-      console.error('Blackjack Collector:', err);
-      if (!collector.ended) await privateReply(i, L(uid, '⚠️ ထပ်စမ်းပါ။', '⚠️ Action failed. Try again.'));
-    }).finally(() => { if (!view) busy.delete(key); pending.delete(task); });
-    pending.add(task);
-  });
-
-  try {
-    await msg.edit(payload);
-
-  } catch (err) {
-
-    console.error(
-      'Blackjack Enable Buttons:',
-      err
-    );
-
-    if (!collector.ended) {
-      collector.stop('error');
-    }
-  }
-
-  return completed;
-}
 
 // ==========================================
 // SIMPLE RESULT EMBED
@@ -467,6 +390,7 @@ function rejectedPayload(user) {
 // ==========================================
 
 async function playSolo(
+  session,
   message,
   user,
   bet
@@ -479,6 +403,7 @@ async function playSolo(
     );
   }
 
+  if (session.phase !== 'playing') return;
   const deck = createShuffledDeck();
 
   const playerHand = [
@@ -593,6 +518,7 @@ async function playSolo(
     '🃏 Choose Hit or Stand within 30 seconds.'
   );
 
+  if (!session.beforeSend(message.channelId || message.channel?.id)) return;
   const gameMsg = await message.reply({
     embeds: [
       buildEmbed(
@@ -607,6 +533,7 @@ async function playSolo(
     components: [],
   });
 
+  if (!session.attach(gameMsg)) return;
   let reason = 'natural';
 
   // ========================================
@@ -616,6 +543,7 @@ async function playSolo(
   if (!natural(playerHand)) {
 
     reason = await collectRound(
+        session,
       gameMsg,
       SOLO_TIMEOUT,
       [uid],
@@ -625,9 +553,9 @@ async function playSolo(
 
         // Acknowledge Discord first
 
-        await i.deferUpdate();
+        await acknowledge(i);
 
-        if (collector.ended) return;
+        if (collector.ended || session.phase !== 'playing') return;
 
         if (
           i.customId === 'bj_stand'
@@ -651,7 +579,7 @@ async function playSolo(
             return 'stand';
           }
 
-          await gameMsg.edit({
+          await editBoard(gameMsg, {
             embeds: [
               buildEmbed(playText),
             ],
@@ -679,6 +607,7 @@ async function playSolo(
   // CANCEL WITHOUT DEDUCTING COINS
   // ========================================
 
+  if (session.phase !== 'playing') return;
   if (
     ![
       'natural',
@@ -727,6 +656,7 @@ async function playSolo(
   let settled;
 
   try {
+    if (!session.beginSettlement()) return;
     settled = await settleSolo(
       uid,
       bet,
@@ -873,6 +803,7 @@ async function playSolo(
 // ==========================================
 
 async function playPvp(
+  session,
   message,
   user,
   opponent,
@@ -881,7 +812,6 @@ async function playPvp(
   const uid = message.author.id;
   const oid = opponent.id;
 
-  let opponentToken = null;
 
   if (
     activeGambling.has(oid) ||
@@ -901,6 +831,7 @@ async function playPvp(
     opponent.username
   );
 
+  if (session.phase !== 'playing') return;
   if (!isAuthorized(oppUser)) return message.reply(authorizationRequired(user));
 
   if (
@@ -955,6 +886,7 @@ async function playPvp(
           .setStyle(ButtonStyle.Danger)
       );
 
+  if (!session.beforeSend(message.channelId || message.channel?.id)) return;
   const gameMsg =
     await message.reply({
       content: `<@${oid}>`,
@@ -962,6 +894,7 @@ async function playPvp(
       components: [],
     });
 
+  if (!session.attach(gameMsg)) return;
   try {
 
     // ======================================
@@ -970,6 +903,7 @@ async function playPvp(
 
     const inviteReason =
       await collectRound(
+        session,
         gameMsg,
 
         INVITE_TIMEOUT,
@@ -986,9 +920,9 @@ async function playPvp(
           if (
             i.customId === 'bjpvp_reject'
           ) {
-            await i.deferUpdate();
+            await acknowledge(i);
 
-            if (collector.ended) return;
+            if (collector.ended || session.phase !== 'playing') return;
 
             return 'rejected';
           }
@@ -1021,10 +955,9 @@ async function playPvp(
             );
           }
 
-          opponentToken =
-            activeGambling.acquire(oid);
+          const token = activeGambling.acquire(oid);
 
-          if (!opponentToken) {
+          if (!token) {
 
             return privateReply(
               i,
@@ -1037,9 +970,10 @@ async function playPvp(
             );
           }
 
-          await i.deferUpdate();
+          if (!session.trackPlayer(oid, token)) return;
+          await acknowledge(i);
 
-          if (collector.ended) return;
+          if (collector.ended || session.phase !== 'playing') return;
 
           return 'accepted';
         },
@@ -1054,6 +988,7 @@ async function playPvp(
     // REJECTED / EXPIRED INVITATION
     // ======================================
 
+    if (session.phase !== 'playing') return;
     if (inviteReason !== 'accepted') {
 
       return await safeEdit(
@@ -1084,6 +1019,7 @@ async function playPvp(
       eligible(oid, bet),
     ]);
 
+    if (session.phase !== 'playing') return;
     if (!checks.every(Boolean)) {
 
       return await safeEdit(
@@ -1096,7 +1032,8 @@ async function playPvp(
     // DEAL CARDS
     // ======================================
 
-    const deck = createShuffledDeck();
+    if (session.phase !== 'playing') return;
+  const deck = createShuffledDeck();
 
     const p1 = {
       id: uid,
@@ -1245,8 +1182,8 @@ async function playPvp(
     let boardQueue = Promise.resolve();
     function updateBoard(collector) {
       boardQueue = boardQueue.then(async () => {
-        if (!collector.ended && !(p1.done && p2.done)) await gameMsg.edit({content:'', embeds:[buildPvpEmbed()], components:[buildPvpRow()]});
-      }).catch(err => console.error('Blackjack board:', err));
+        if (session.phase === 'playing' && !collector.ended && !(p1.done && p2.done)) await editBoard(gameMsg, {content:'', embeds:[buildPvpEmbed()], components:[buildPvpRow()]});
+      }).catch(err => { unknownMessage(err, gameMsg.id); session.cancel('board_failure'); console.warn('[CARD] Blackjack board', err?.code || err?.name); });
       return boardQueue;
     }
     let reason = 'finished';
@@ -1258,6 +1195,7 @@ async function playPvp(
     if (!(p1.done && p2.done)) {
 
       reason = await collectRound(
+        session,
         gameMsg,
 
         PVP_TIMEOUT,
@@ -1312,13 +1250,11 @@ async function playPvp(
 
           // Acknowledge before changing hand
 
-          await i.deferReply({
-            flags: EPHEMERAL_FLAG,
-          });
+          await acknowledge(i, true);
 
-          if (collector.ended) {
+          if (collector.ended || session.phase !== 'playing') {
 
-            await i.editReply(
+            await editPrivate(i,
               L(
                 i.user.id,
                 '⏳ အချိန်စေ့သွားပါပြီ။',
@@ -1364,7 +1300,7 @@ async function playPvp(
                 ? '\n🛑 **Standing**'
                 : '';
 
-          await i.editReply(
+          await editPrivate(i,
             L(
               i.user.id,
 
@@ -1372,7 +1308,7 @@ async function playPvp(
 
               `🃏 Your Hand **(${total} points)**\n${formatHand(actor.hand)}${note}`
             )
-          ).catch(console.error);
+          );
 
           if (p1.done && p2.done) {
             return 'finished';
@@ -1400,6 +1336,7 @@ async function playPvp(
     // CANCELLED GAME
     // ======================================
 
+    if (session.phase !== 'playing') return;
     if (
       !['finished', 'time']
         .includes(reason)
@@ -1423,6 +1360,7 @@ async function playPvp(
     let status;
     let color = '#95A5A6';
 
+    if (!session.beginSettlement()) return;
     if (!winner) {
 
       status = L(
@@ -1580,15 +1518,6 @@ async function playPvp(
       )
     );
 
-  } finally {
-
-    if (opponentToken) {
-
-      activeGambling.release(
-        oid,
-        opponentToken
-      );
-    }
   }
 }
 
@@ -1707,26 +1636,16 @@ module.exports = [
         );
       }
 
+      const session = new SkmSession(uid, token, 'bj', user.lang);
       try {
-
-        if (opponent) {
-
-          return await playPvp(
-            message,
-            user,
-            opponent,
-            bet
-          );
-        }
-
-        return await playSolo(
-          message,
-          user,
-          bet
-        );
+        const game = opponent
+          ? playPvp(session, message, user, opponent, bet)
+          : playSolo(session, message, user, bet);
+        return await Promise.race([game, session.cancelled]);
 
       } catch (err) {
 
+        if (session.phase === 'cancelled') return;
         console.error(
           'Blackjack Command Error:',
           err
@@ -1742,10 +1661,7 @@ module.exports = [
 
       } finally {
 
-        activeGambling.release(
-          uid,
-          token
-        );
+        session.close();
       }
     },
   },

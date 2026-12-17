@@ -1,10 +1,12 @@
 name: SKM hotfix verification
 on:
   push:
-    branches: ['hotfix/skm-message-deletion']
+    branches: ['hotfix/skm-message-deletion', 'hotfix/card-interaction-timeouts']
   pull_request:
     paths:
       - 'commands/gambling/shankome.js'
+      - 'commands/gambling/blackjack.js'
+      - 'utils/cardInteractions.js'
       - 'utils/skmSessions.js'
       - 'utils/gamblingState.js'
       - 'commands/admin/moderation.js'
@@ -23,5 +25,5 @@ jobs:
       - uses: actions/setup-node@v4
         with:
           node-version: '24'
-      - run: node --check index.js && node --check commands/gambling/shankome.js && node --check utils/skmSessions.js && node --check commands/admin/moderation.js && node --check commands/admin/system.js
+      - run: node --check utils/cardInteractions.js && node --check commands/gambling/blackjack.js && node --check index.js && node --check commands/gambling/shankome.js && node --check utils/skmSessions.js && node --check commands/admin/moderation.js && node --check commands/admin/system.js
       - run: node --test test/skm*.test.js
