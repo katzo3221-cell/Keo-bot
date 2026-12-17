@@ -78,7 +78,15 @@ def assess(r, args):
                 and e.get("cpuMax")=="15000 100000" and e.get("memoryMax")=="536870912" and
                 integer(e.get("scopeChecks")) and e["scopeChecks"]>0 and num(e.get("maxScopeGapMs")) and e["maxScopeGapMs"]<=2000,
                 "kernel-scope")
-        require(integer(e.get("initialCpuUsec")) and integer(e.get("cpuUsec")) and e["cpuUsec"]>e["initialCpuUsec"],"kernel-cpu-counter")
+        valid_cpu=integer(e.get("initialCpuUsec")) and integer(e.get("cpuUsec")) and e["cpuUsec"]>e["initialCpuUsec"]
+        require(valid_cpu,"kernel-cpu-counter")
+        previous=e.get("initialCpuUsec")
+        for name in ("fixture","cold","idle","normal","sustained","burst","drain")+(("faults",) if args.faults else ())+("shutdown","audit"):
+            phase=phases.get(name,{})
+            start,end=phase.get("cpuStartUsec"),phase.get("cpuEndUsec")
+            ok=valid_cpu and integer(previous) and integer(start) and integer(end) and previous<=start<=end<=e["cpuUsec"] and num(phase.get("seconds")) and phase["seconds"]>0 and num(phase.get("serviceVcpu")) and abs(phase["serviceVcpu"]-(end-start)/(phase["seconds"]*1e6))<=1e-6
+            require(ok,"kernel-phase-cpu:"+name)
+            previous=end
         require(e.get("registeredChildren")==len(roles)==e.get("reapedChildren") and isinstance(rows,list) and len(rows)==len(roles) and
                 all(isinstance(row,dict) and row.get("role")==role and row.get("sequence")==i+1 and integer(row.get("pid")) and row["pid"]>0
                     and row.get("reaped") is True and row.get("exitCode")==0 and row.get("signal") is None

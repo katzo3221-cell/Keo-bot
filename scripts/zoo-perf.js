@@ -191,7 +191,8 @@ function monitoring(config, report, abort, pressureUpdate) {
     const { user, system } = process.cpuUsage();
     return (user + system) / 1000;
   };
-  const cgroupCpu = () => Number(readCgroup('cpu.stat').match(/^usage_usec (\d+)/m)?.[1]) / 1000;
+  const cgroupCpuUsec = () => Number(readCgroup('cpu.stat').match(/^usage_usec (\d+)/m)?.[1]);
+  const cgroupCpu = () => cgroupCpuUsec() / 1000;
   const throttled = () => Number(readCgroup('cpu.stat').match(/^nr_throttled (\d+)/m)?.[1]) || 0;
   function sample() {
     const now = performance.now();
@@ -253,7 +254,8 @@ function monitoring(config, report, abort, pressureUpdate) {
   interval = setInterval(sample, sampleMs);
   return {
     begin(name) {
-      phase = { name, started: performance.now(), cpu: cpu(), botCpu: closedCpu + last, hist: createHistogram(),
+      const startCpu = cpu();
+      phase = { name, started: performance.now(), cpu: startCpu, botCpu: closedCpu + last, hist: createHistogram(),
         sum: 0, samples: 0, exactSampledPeak: 0, peakBotRss: 0, peakControllerRss: 0, throttles: throttled(), previousAt: performance.now(),
         previousCpu: closedCpu + last + processGroup(process.pid, units, controllerStat, false).cpu, peakCpu: 0 };
       sample();
@@ -261,8 +263,10 @@ function monitoring(config, report, abort, pressureUpdate) {
     end() {
       sample();
       const durationMs = performance.now() - phase.started;
-      const serviceVcpu = (cpu() - phase.cpu) / durationMs;
-      const result = { seconds: durationMs / 1000, peakBytes: phase.exactSampledPeak, histogramUpperBytes: phase.hist.max,
+      const endCpu = cpu();
+      const serviceVcpu = (endCpu - phase.cpu) / durationMs;
+      const result = { seconds: durationMs / 1000,
+        ...(config.kernel ? { cpuStartUsec: Math.round(phase.cpu*1000), cpuEndUsec: Math.round(endCpu*1000) } : {}), peakBytes: phase.exactSampledPeak, histogramUpperBytes: phase.hist.max,
         peakBotRssBytes: phase.peakBotRss, peakControllerRssBytes: phase.peakControllerRss, averageBytes: Math.round(phase.sum / (phase.samples || 1)),
         p95Bytes: phase.hist.percentile(95), serviceVcpu, cpuPercentOfAllocation: round(serviceVcpu / allocation * 100),
         botVcpu: round((closedCpu + last - phase.botCpu) / durationMs * 1000) / 1000,

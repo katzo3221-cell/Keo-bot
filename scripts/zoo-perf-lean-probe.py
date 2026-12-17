@@ -322,6 +322,8 @@ class Probe:
         row.update(seconds=seconds, serviceVcpu=(cpu-initial_cpu)/max(seconds,.001),
                    averageBytes=round(sum(values)/len(values)), samples=len(values),
                    p95Bytes=sorted(values)[math.ceil(len(values)*.95)-1])
+        if self.scope:
+            row.update(cpuStartUsec=round(initial_cpu*1_000_000),cpuEndUsec=round(cpu*1_000_000))
         if rows is not None:
             row["commands"] = summary(rows)
             row["byKind"] = {key: summary([r for r in rows if r["kind"] == key])

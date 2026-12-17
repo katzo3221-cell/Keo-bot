@@ -254,6 +254,9 @@ function acceptanceFixture() {
     renderDigest:'d'.repeat(64),renderDigestCount:1001,latest:{unhandled:0,renders:{maxActive:1,png:1001,fallback:0}},unexpectedExits:0,controlledRestarts:0,gracefulShutdown:true,
     scheduledOperations:5000,expectedReceipts:4900,integrity:{violations:{},checkedPlayers:192,fences:32,receipts:4900,battles:1001,
       scheduledOperations:5000,expectedReceipts:4900,matchedReceipts:4900,missingExpectedReceipts:0,ledgerDigest:'c'.repeat(64)} };
+  let cpu=100;
+  for(const phase of Object.values(report.phases)) { phase.cpuStartUsec=cpu; cpu+=Math.round(phase.seconds*phase.serviceVcpu*1e6); phase.cpuEndUsec=cpu; }
+  report.kernelEvidence.cpuUsec=cpu+100;
   return {report,config};
 }
 test('acceptance rejects absent, malformed and contradictory evidence', () => {
@@ -275,6 +278,8 @@ test('acceptance rejects absent, malformed and contradictory evidence', () => {
     ['mismatched harness',r=>r.finalHarnessCommit='b'.repeat(40),'unverified-worktree'],
     ['missing CPU',r=>delete r.kernelEvidence.cpuUsec,'exact-kernel-peak-required'],
     ['malformed CPU',r=>r.kernelEvidence.cpuUsec='200000000','exact-kernel-peak-required'],
+    ['missing phase CPU',r=>delete r.phases.sustained.cpuEndUsec,'exact-kernel-peak-required'],
+    ['contradictory phase CPU',r=>r.phases.sustained.serviceVcpu=.001,'exact-kernel-peak-required'],
     ['reversed CPU',r=>r.kernelEvidence.cpuUsec=99,'exact-kernel-peak-required'],
     ['missing lifecycle',r=>delete r.kernelEvidence.childLifecycle,'exact-kernel-peak-required'],
     ['missing reaped count',r=>delete r.kernelEvidence.reapedChildren,'exact-kernel-peak-required'],

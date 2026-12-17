@@ -54,5 +54,20 @@ class ScopeTests(unittest.TestCase):
         with self.assertRaises(ValueError): s.finish()
         self.assertFalse(s.evidence["complete"])
 
+class QualificationResultTests(unittest.TestCase):
+    def test_failed_render_and_scope_are_explicit(self):
+        import types
+        spec=importlib.util.spec_from_file_location("result",Path(__file__).resolve().parent.parent/"scripts/test-support/zoo-qualification-result.py")
+        result=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(result)
+        args=types.SimpleNamespace(faults=True,kernel_qualification=True,seed="keo-zoo-perf-v1",players=64,idle=12,normal=20,sustained=30,drain=125,normal_rate=1,rate=4.5)
+        r={"peakBytes":91504640,"phases":{"cold":{"commands":{"battlePngs":0,"battleTextFallbacks":1}}},"latest":{"renders":{"requested":32,"png":0,"fallback":32,"causes":{"native-canvas-load":32}}},"faults":{"checks":{"canvasFallback":False}},"kernelEvidence":{}}
+        outcome=result.assess(r,args)
+        self.assertEqual(outcome["decision"],"FAIL")
+        codes={x["code"] for x in outcome["failures"]}
+        self.assertTrue({"cold-png","native-render-workload","unintended-render-fallback:cold","fault:canvasFallback","kernel-cpu-counter","kernel-child-lifecycle","png-digest-evidence","ledger-integrity"}<=codes)
+        detail=next(x["detail"] for x in outcome["failures"] if x["code"]=="native-render-workload")
+        self.assertEqual(detail["causes"]["native-canvas-load"],32)
+
 if __name__=="__main__":
     unittest.main()

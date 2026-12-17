@@ -72,12 +72,26 @@ function verifyScope(expected, evidence, reader = read, live = pid => {
 
 function validLifecycle(e, restarts) {
   const count = v => Number.isSafeInteger(v) && v >= 0;
-  if (!count(restarts) || !count(e?.registeredChildren) || !count(e?.reapedChildren) ||
+  if (!count(restarts) || restarts > 1 || !count(e?.registeredChildren) || !count(e?.reapedChildren) ||
       e.registeredChildren !== 3 + restarts || e.reapedChildren !== e.registeredChildren ||
       !Array.isArray(e.childLifecycle) || e.childLifecycle.length !== e.registeredChildren) return false;
   const roles = ['seed', 'bot', ...Array(restarts).fill('bot'), 'audit'];
   return e.childLifecycle.every((row,i) => row?.role === roles[i] && count(row.pid) && row.pid > 0 &&
     row.sequence === i+1 && row.reaped === true && row.exitCode === 0 && row.signal === null);
+}
+function validCpuPhases(report, config) {
+  const e=report.kernelEvidence;
+  if (!e || !Number.isSafeInteger(e.initialCpuUsec) || !Number.isSafeInteger(e.cpuUsec)) return false;
+  let previous=e.initialCpuUsec;
+  for(const name of ['fixture','cold','idle','normal','sustained','burst','drain',...(config.faults?['faults']:[]),'shutdown','audit']){
+    const p=report.phases?.[name];
+    if(!p || !Number.isSafeInteger(p.cpuStartUsec) || !Number.isSafeInteger(p.cpuEndUsec) ||
+       p.cpuStartUsec<previous || p.cpuEndUsec<p.cpuStartUsec || p.cpuEndUsec>e.cpuUsec ||
+       !Number.isFinite(p.seconds) || p.seconds<=0 || !Number.isFinite(p.serviceVcpu) ||
+       Math.abs(p.serviceVcpu-(p.cpuEndUsec-p.cpuStartUsec)/(p.seconds*1e6))>1e-6) return false;
+    previous=p.cpuEndUsec;
+  }
+  return true;
 }
 function hasExactPeak(report, config) {
   const e = report.kernelEvidence;
@@ -87,7 +101,7 @@ function hasExactPeak(report, config) {
     Number.isSafeInteger(e.scopeChecks) && e.finalScopeVerified === true &&
     e.cpuMax === report.kernelCpu && e.memoryMax === String(report.kernelMemoryBytes) &&
     Number.isSafeInteger(e.initialCpuUsec) && e.initialCpuUsec >= 0 && Number.isSafeInteger(e.cpuUsec) &&
-    e.cpuUsec > e.initialCpuUsec && validLifecycle(e, report.controlledRestarts) &&
+    e.cpuUsec > e.initialCpuUsec && validLifecycle(e, report.controlledRestarts) && validCpuPhases(report, config) &&
     Number.isFinite(e.maxScopeGapMs) && e.maxScopeGapMs >= 0 && e.maxScopeGapMs <= 2000 &&
     Number.isSafeInteger(e.initialPeakBytes) &&
     e.initialPeakBytes > 0 && Number.isSafeInteger(e.peakBytes) && e.peakBytes >= e.initialPeakBytes &&
@@ -97,4 +111,4 @@ function hasExactPeak(report, config) {
     (() => { const [q,p] = report.kernelCpu.split(/\s+/).map(Number); return q/p === .15; })();
 }
 
-module.exports = { exactBytes, memoryCounters, validateDedicatedScope, verifyMember, verifyScope, protectedScope, hasExactPeak, validLifecycle };
+module.exports = { exactBytes, memoryCounters, validateDedicatedScope, verifyMember, verifyScope, protectedScope, hasExactPeak, validLifecycle, validCpuPhases };
