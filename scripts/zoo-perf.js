@@ -12,6 +12,7 @@ const { setTimeout: wait } = require('node:timers/promises');
 const { parseArgs } = require('node:util');
 const { targetFor } = require('./test-support/zoo-perf-target.cjs');
 const { thresholds } = require('../utils/zoo/memory');
+const { botRuntime } = require('./test-support/zoo-runtime-options.cjs');
 
 const support = join(__dirname, 'test-support');
 const root = resolve(__dirname, '..');
@@ -322,6 +323,7 @@ async function main() {
     worktreeModified: Boolean(execFileSync('git', ['-C', config.app, 'status', '--porcelain'], { encoding: 'utf8' }).trim()),
     kernelEnforced: config.kernel, kernelCpu: config.cpu, kernelMemoryBytes: config.memory, seed: config.seed, players: config.players,
     memoryExperiment: config.memoryExperiment, controllerExecArgv: process.execArgv,
+    botRuntime: botRuntime(config.memoryExperiment),
     allocation, phasesRequested: config.phases, weights: config.weights, targetRates: { normal: config.normalRate, sustained: config.rate },
     phases: {}, faults: {}, manualAcceptance: { trading: 'SKIPPED', quiz: 'SKIPPED' },
     peakBytes: 0, peakBotRssBytes: 0, peakControllerRssBytes: 0, governorPauses: 0,
@@ -366,13 +368,10 @@ async function main() {
   }
 
   function forkScript(file, args, extra = {}, preload) {
-    const experiment = preload ? config.memoryExperiment : undefined;
-    const child = fork(file, args, { env: { ...env, ...extra,
-      ...(experiment === 'pool4' ? { KEO_PERF_EXPERIMENT_POOL4: '1' } : {}),
-      ...(experiment === 'arena2' ? { MALLOC_ARENA_MAX: '2' } : {}),
-    }, stdio: ['ignore','ignore','ignore','ipc'],
-      execArgv: [...(preload ? ['--require', preload] : []), '--max-old-space-size=128',
-        '--max-semi-space-size=' + (experiment === 'young2' ? '2' : '8')] });
+    const runtime = preload ? botRuntime(config.memoryExperiment) :
+      { env: {}, args: ['--max-old-space-size=128', '--max-semi-space-size=8'] };
+    const child = fork(file, args, { env: { ...env, ...extra, ...runtime.env }, stdio: ['ignore','ignore','ignore','ipc'],
+      execArgv: [...(preload ? ['--require', preload] : []), ...runtime.args] });
     controls.watch(child);
     return child;
   }

@@ -153,3 +153,20 @@ test('memory experiments cannot be accepted as full or hosted performance runs',
   assert.throws(() => options(['--mode','budget', ...local.slice(2)]), /short disposable local diagnostic/);
   assert.throws(() => options(['--mode','local','--memory-experiment','arena2']), /short disposable local diagnostic/);
 });
+
+test('candidate bot and measured launch path share runtime flags; diagnostics remain isolated', () => {
+  const { botRuntime } = require('../scripts/test-support/zoo-runtime-options.cjs');
+  const { readFileSync } = require('node:fs');
+  const { join } = require('node:path');
+  const standard = botRuntime();
+  assert.deepEqual(standard, {
+    env: { MALLOC_ARENA_MAX: '2' },
+    args: ['--max-old-space-size=128', '--max-semi-space-size=2'],
+  });
+  const launch = readFileSync(join(__dirname, '..', 'scripts', 'start-zoo-v2.sh'), 'utf8');
+  assert.ok(launch.includes('exec env MALLOC_ARENA_MAX=2 node ' + standard.args.join(' ') + ' index.js'));
+  assert.deepEqual(botRuntime('control'), { env: {}, args: ['--max-old-space-size=128', '--max-semi-space-size=8'] });
+  assert.deepEqual(botRuntime('pool4').env, { KEO_PERF_EXPERIMENT_POOL4: '1' });
+  assert.deepEqual(botRuntime('arena2').args, botRuntime('control').args);
+  assert.deepEqual(botRuntime('young2').env, {});
+});

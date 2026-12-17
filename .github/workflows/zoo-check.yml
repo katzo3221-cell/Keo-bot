@@ -20,6 +20,10 @@ on:
         description: Run isolated allocator, heap and pool diagnostic variants
         type: boolean
         default: false
+      runtime_comparison:
+        description: Compare the measured runtime settings against the control
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -144,7 +148,7 @@ jobs:
           assert.equal(result.latest.renders.maxActive, 1);
           assert.ok(result.faults.checks && Object.values(result.faults.checks).every(Boolean), JSON.stringify(result.faults.checks));
           console.log('PERF_DIAGNOSTIC', JSON.stringify({
-            commit: result.commit, node: result.node, worktreeModified: result.worktreeModified,
+            commit: result.commit, node: result.node, worktreeModified: result.worktreeModified, botRuntime: result.botRuntime,
             acceptance: result.acceptance, peakBytes: result.peakBytes,
             peakBotRssBytes: result.peakBotRssBytes, peakControllerRssBytes: result.peakControllerRssBytes,
             initialHeap: result.initial?.heap, coldHeap: result.coldApplication?.heap,
@@ -294,3 +298,70 @@ jobs:
       - name: Remove isolated diagnostic replica
         if: always()
         run: docker rm -fv keo-memory-experiments || true
+
+  runtime-comparison:
+    if: github.ref == 'refs/heads/integration/zoo-v2-production' && (inputs.runtime_comparison || contains(github.event.head_commit.message, '[runtime-compare]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Start isolated comparison replica
+        run: |
+          set -euo pipefail
+          fixture=keo-runtime-comparison
+          docker run -d --name "$fixture" -p 127.0.0.1:27029:27029 mongo:7.0 --port 27029 --replSet rsZooPerfLoad --bind_ip_all --setParameter enableTestCommands=1
+          address='mongodb://127.0.0.1:27029/admin?directConnection=true'
+          for attempt in {1..30}; do
+            if docker exec "$fixture" mongosh --quiet "$address" --eval 'db.adminCommand({ping:1})' >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec "$fixture" mongosh --quiet "$address" --eval 'rs.initiate({_id:"rsZooPerfLoad",members:[{_id:0,host:"localhost:27029"}]})'
+          for attempt in {1..30}; do
+            if docker exec "$fixture" mongosh --quiet "$address" --eval 'if (!db.hello().isWritablePrimary) quit(1)' >/dev/null 2>&1; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Compare default runtime and historical control on the exact candidate
+        run: |
+          set -euo pipefail
+          for variant in control standard; do
+            output="/tmp/keo-runtime-comparison/$variant"
+            flags=()
+            if [[ "$variant" == control ]]; then flags=(--memory-experiment control); fi
+            status=0
+            node scripts/zoo-perf.js --mode local --idle 12 --normal 20 --sustained 30 --drain 12 --normal-rate 1 --rate 4.5 --players 64 --seed keo-zoo-perf-v1 "${flags[@]}" --out "$output" || status=$?
+            test "$status" = 1
+            node - "$output/report.json" "$variant" <<'NODE'
+          const assert = require('node:assert/strict');
+          const r = require(process.argv[2]);
+          const variant = process.argv[3];
+          assert.equal(r.worktreeModified, false);
+          assert.equal(r.acceptance.decision, 'NOT ACCEPTED');
+          assert.ok(!r.failure && r.gracefulShutdown);
+          assert.deepEqual(r.integrity.violations, {});
+          assert.equal(r.latest.renders.maxActive, 1);
+          assert.ok(r.latest.renders.png > 0 && r.latest.renders.fallback === 0);
+          console.log('RUNTIME_COMPARISON', JSON.stringify({ variant, commit: r.commit, node: r.node, runtime: r.botRuntime,
+            initial: r.initial.heap, cold: r.coldApplication.heap, peakBytes: r.peakBytes,
+            phases: Object.fromEntries(Object.entries(r.phases).map(([name, phase]) => [name, {
+              peakBytes: phase.peakBytes, peakBotRssBytes: phase.peakBotRssBytes, peakControllerRssBytes: phase.peakControllerRssBytes,
+              serviceVcpu: phase.serviceVcpu, p95Ms: phase.commands?.p95Ms, attempted: phase.commands?.attempted,
+              heap: phase.application?.heap
+            }])), renders: r.latest.renders, acceptance: r.acceptance, violations: r.integrity.violations }));
+          NODE
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: candidate-runtime-comparison
+          path: /tmp/keo-runtime-comparison/
+      - name: Remove isolated comparison replica
+        if: always()
+        run: docker rm -fv keo-runtime-comparison || true
