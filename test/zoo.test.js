@@ -651,3 +651,21 @@ test('team migration records two redundant slots and leaves invalid members and 
   assert.deepEqual(repaired.migrationDuplicateSlots, [{ slot: 1, id: 'ant' }]);
   assert.equal(migrateUser({ ...legacy, zooV2: repaired }).changed, false);
 });
+
+test('BUG-MIG-001: mismatching non-Worm quarantine evidence cannot mint inventory', () => {
+  const user = { zoo: { ant: 1 }, zooV2: { ...newState(true), owned: { ant: 2 },
+    quarantine: [{ area: 'zoo', key: 'ant', value: '5' }] } };
+  const result = migrateUser(user);
+  assert.deepEqual(result.state.owned, { ant: 2 });
+  assert.deepEqual(result.state.quarantine, user.zooV2.quarantine);
+  assert.equal(result.changed, false);
+});
+
+test('BUG-MIG-002: duplicate non-Worm quarantine rows cannot restore ownership twice', () => {
+  const user = { zoo: { ant: '5' }, zooV2: { ...newState(true),
+    quarantine: [{ area: 'zoo', key: 'ant', value: '5' }, { area: 'zoo', key: 'ant', value: '5' }] } };
+  const result = migrateUser(user);
+  assert.deepEqual(result.state.owned, {});
+  assert.deepEqual(result.state.quarantine, user.zooV2.quarantine);
+  assert.equal(result.changed, false);
+});
