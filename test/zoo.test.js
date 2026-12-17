@@ -188,7 +188,10 @@ test('status application refreshes, P8 blocks the first status, control protecti
   assert.equal(applyStatus(unit, 'stun', 0, 4), false);
 });
 
-test('seeded combat covers revive, ticks, energy and the final render', async () => {
+test('seeded combat covers revive, ticks, energy and the final render', async t => {
+  // This tests rendering behavior at normal pressure, not the shared test runner's RSS.
+  // The dedicated memory guard/pressure regressions and measured harness remain real.
+  t.mock.method(require('../utils/zoo/memory'), 'memoryPressure', () => 'normal');
   const left = { ids: ['genesisphoenix','ant','snail'] };
   const right = { ids: ['infinitedragon','hyena','tiger'] };
   const samples = [];
@@ -215,6 +218,9 @@ test('seeded combat covers revive, ticks, energy and the final render', async ()
 });
 
 test('final Canvas uses one surface and one encode at a time during a burst', async t => {
+  // This tests rendering behavior at normal pressure, not the shared test runner's RSS.
+  // The dedicated memory guard/pressure regressions and measured harness remain real.
+  t.mock.method(require('../utils/zoo/memory'), 'memoryPressure', () => 'normal');
   const canvas = require('@napi-rs/canvas');
   const create = canvas.createCanvas;
   const decode = t.mock.method(canvas, 'loadImage');
@@ -249,6 +255,9 @@ test('final Canvas uses one surface and one encode at a time during a burst', as
 });
 
 test('a running render can still attach after a queued battle times out', async t => {
+  // This tests rendering behavior at normal pressure, not the shared test runner's RSS.
+  // The dedicated memory guard/pressure regressions and measured harness remain real.
+  t.mock.method(require('../utils/zoo/memory'), 'memoryPressure', () => 'normal');
   const canvas = require('@napi-rs/canvas');
   const create = canvas.createCanvas;
   const encoding = Promise.withResolvers();
@@ -283,6 +292,9 @@ test('a running render can still attach after a queued battle times out', async 
 });
 
 test('a settled battle reply attaches the PNG or falls back to the same text when Discord rejects it', async t => {
+  // This tests rendering behavior at normal pressure, not the shared test runner's RSS.
+  // The dedicated memory guard/pressure regressions and measured harness remain real.
+  t.mock.method(require('../utils/zoo/memory'), 'memoryPressure', () => 'normal');
   const battle = require('../utils/zoo/battleService');
   const { replacements } = require('../commands/zoo/v2');
   const command = replacements.find(entry => entry.names[0] === 'battle');
@@ -319,6 +331,9 @@ test('a settled battle reply attaches the PNG or falls back to the same text whe
 });
 
 test('the renderer classifies native, sprite and encoding failures without logging error payloads', async t => {
+  // This tests rendering behavior at normal pressure, not the shared test runner's RSS.
+  // The dedicated memory guard/pressure regressions and measured harness remain real.
+  t.mock.method(require('../utils/zoo/memory'), 'memoryPressure', () => 'normal');
   const native = require('@napi-rs/canvas');
   const loader = require('node:module');
   const load = loader._load;
