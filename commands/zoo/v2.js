@@ -53,6 +53,7 @@ const errors = {
   'sale-confirmation': ['နောက်ဆုံးတစ်ကောင်ကို ရောင်းရန် အတည်ပြုပါ။', 'Use `ksell <id> <qty> confirm` to sell the last unreserved copy.'],
   'legacy-confirmation': ['Legacy ရောင်းရန် အတည်ပြုရပါမည်။', 'Use `ksell <id> <qty> confirm legacy` to confirm a Legacy sale.'],
   'offer-unavailable': ['ကမ်းလှမ်းချက် မရနိုင်တော့ပါ။', 'This offer is unavailable or expired.'],
+  'trading-disabled': ['အရောင်းအဝယ်စနစ်ကို ဖွင့်မထားသေးပါ။', 'Trading, Market and Auction are currently disabled.'],
   'trading-locked': ['အဆင့် ၅၊ အကောင့် ၃ ရက်နှင့် အမဲလိုက်မှု ၁၀၀ လိုအပ်ပါသည်။', 'Trading requires Profile Level 5, three days of bot account age, and 100 recorded hunts.'],
   'stale-offer': ['ကမ်းလှမ်းချက် ပြောင်းသွားပါပြီ။', 'The offer changed. Check its current revision.'],
   'crate-limit': ['တစ်ကြိမ်လျှင် သေတ္တာ ၁၀ လုံးအထိ ဖွင့်ပါ။', 'Open up to ten crates per command.'],
@@ -619,6 +620,7 @@ const commands = [
     tell(showOffer(await hunting.changeLock(action, args[0], name === 'unlock' ? 0 : rules.positiveInt(args[1] ?? 1)))))),
   command(['trade'], async ({ args, action, message, user, tell }) => {
     const [step, id, revision, ...offer] = args;
+    if (step !== 'view' && step !== 'cancel') requireZoo(trade.tradingEnabled(), 'trading-disabled');
     if (step === 'start') return tell(showOffer(await trade.createTrade(action, message.mentions.users.first()?.id, bundle(args.slice(2)))));
     if (step === 'cancel') return tell(showOffer(await trade.close(action, 'trade', id)));
     if (['offer','accept','confirm'].includes(step)) return tell(showOffer(await trade.tradeStep(action, id, step, revision, bundle(offer))));
@@ -631,6 +633,13 @@ const commands = [
   }),
   ...['market','auction'].map(kind => command([kind], async ({ action, args, message, user, tell }) => {
     const [step, id, qty, price, duration] = args;
+    if (step === 'view') {
+      const row = await trade.Offer.findOne({ _id: id, kind,
+        $or: [{ seller: user.userId }, { 'terms.bid.bidder': user.userId }] }).lean();
+      requireZoo(row, 'offer-unavailable');
+      return tell(`${row.status} · \`${row.terms.asset.id ?? row.terms.asset.serial}\` ×${row.terms.remaining} · ${format(row.terms.bid?.coins ?? row.terms.unit)} coins`);
+    }
+    if (step !== 'cancel') requireZoo(trade.tradingEnabled(), 'trading-disabled');
     if (step === 'list') {
       const asset = id?.includes(':') ? { serial: id, quantity: qty } : { id, quantity: qty };
       return tell(showOffer(await trade.makeListing(action, kind, asset, price, Number(duration))));

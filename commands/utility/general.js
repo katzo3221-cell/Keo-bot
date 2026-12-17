@@ -109,7 +109,8 @@ module.exports = [
           '`kh` · `kpity` · `kmap` · `kzone` · `ktravel` · `ktarget`\n' +
           '`kzoo` · `kcollection` · `kanimal` · `kachievements` · `kclaim collection all`\n' +
           '`kshop` · `kbuy` · `kequip` · `kinv` · `kopen` · `klock` · `kunlock` · `ksell`\n' +
-          '`ktrade` · `kmarket` · `kauction` · `kunique`\n' +
+          (require('../../utils/zoo/trading').tradingEnabled() ? '`ktrade` · `kmarket` · `kauction` · ' : '') +
+          '`kunique`\n' +
           '`kb` · `kteam` · `kformation` · `kstrategy` · `ktraining` · `kbattle history|stats|skills`');
       }
 

@@ -17,6 +17,7 @@ const v1Ids = new Set(require('../data/animals').map(animal => animal.id));
 const { initZoo } = require('../utils/zoo/startup');
 const hunting = require('../utils/zoo/hunting');
 const trading = require('../utils/zoo/trading');
+const { commerceEnvironment } = require('../scripts/test-support/zoo-commerce.cjs');
 const unique = require('../utils/zoo/unique');
 
 const uri = process.env.ZOO_TEST_MONGO_URI;
@@ -50,7 +51,8 @@ async function copyDatabase(source, target) {
 
 test('compatible rollback preserves post-cutover ledger, animals, held coins, escrow and Unique ownership', {
   skip: !allowed, timeout: 45000,
-}, async () => {
+}, async t => {
+  commerceEnvironment(t);
   const name = 'zoo_v2_rollback_' + randomUUID().replaceAll('-', '');
   const sourceName = name + '_source';
   const restoredName = name + '_restore';
@@ -72,7 +74,8 @@ test('compatible rollback preserves post-cutover ledger, animals, held coins, es
       userId: 'rollback-a', _id: new mongoose.Types.ObjectId('690000000000000000000001'), rulesAcceptedVersion: 1,
       username: 'Rollback Fixture', balance: 10000, level: 15, exp: 20, battleLevel: 3, battleExp: 42,
       lang: 'mm', zoo: { 'ပုရွက်ဆိတ် (Common)': '6', 'ယုန်ဖြူလေး (Uncommon)': 4, 'ခြင်္သေ့မင်း (Legendary)': 1 },
-      collectedAnimals: active.filter(animal=>v1Ids.has(animal.id)).slice(0,60).map(animal=>animal.id), items: ['bow2'], itemUses: { bow2:'6' },
+      collectedAnimals: active.filter(animal=>v1Ids.has(animal.id)).slice(0,60).map(animal=>animal.id),
+      items: ['bow2', 'sword1'], itemUses: { bow2:'6', sword1:'26' }, storedItems: { sword1: 3 },
     };
     await users.insertMany([v1,{ userId:'rollback-b', _id:new mongoose.Types.ObjectId('690000000000000000000002'),
       balance:10000,level:15,lang:'en',rulesAcceptedVersion:1 }]);
@@ -89,6 +92,8 @@ test('compatible rollback preserves post-cutover ledger, animals, held coins, es
     assert.equal(migrated.battleExp,v1.battleExp);
     assert.equal(migrated.zooV2.owned.ant,6);
     assert.equal(migrated.zooV2.equipped.clover.durability,6);
+    assert.equal(migrated.zooV2.legacyEquipment.sword1.equipped.durability.remaining,26);
+    assert.equal(migrated.zooV2.legacyEquipment.sword1.stored.quantity,3);
 
     const preCutover=await cutover.checkpoint(source);
     await copyDatabase(source,old);
@@ -139,6 +144,7 @@ test('compatible rollback preserves post-cutover ledger, animals, held coins, es
     assert.equal(seller.zooV2.owned.rabbit,1+Number(hunt.caught[0]==='rabbit'));
     assert.equal(seller.zooV2.owned.ant,5+Number(hunt.caught[0]==='ant'));
     assert.deepEqual(seller.zooV2.claimed,['milestone-10']);
+    assert.deepEqual(seller.zooV2.legacyEquipment,migrated.zooV2.legacyEquipment);
     assert.equal((await restored.collection('animal_escrows').findOne({_id:market.id})).terms.remaining,2);
     assert.equal((await restored.collection('animal_escrows').findOne({_id:auction.id})).terms.bid.coins,100);
     assert.equal((await restored.collection('animal_escrows').findOne({_id:direct.id})).status,'settled');

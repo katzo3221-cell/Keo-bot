@@ -16,6 +16,7 @@ const catalog = require('../data/zoo/catalog');
 const { newState } = require('../utils/zoo/migration');
 const hunting = require('../utils/zoo/hunting');
 const trading = require('../utils/zoo/trading');
+const { commerceEnvironment } = require('../scripts/test-support/zoo-commerce.cjs');
 const unique = require('../utils/zoo/unique');
 const battle = require('../utils/zoo/battleService');
 const { UniqueInstance, UniqueSeason } = require('../models/ZooUnique');
@@ -184,7 +185,8 @@ testing('real concurrent protected sales and duplicate claims settle once', asyn
   assert.equal(user.zooV2.equipment['011']['20'], 1);
 });
 
-testing('real market escrow prevents double sale and uses cumulative tax on partial fills', async () => {
+testing('real market escrow prevents double sale and uses cumulative tax on partial fills', async t => {
+  commerceEnvironment(t);
   const seller = await player({}, { owned: { ant: 2 }, totalHunts: 100 });
   const buyer = await player({}, { totalHunts: 100 });
   const other = await player({}, { totalHunts: 100 });
@@ -207,7 +209,8 @@ testing('real market escrow prevents double sale and uses cumulative tax on part
   assert.equal((await trading.Offer.findById(listing.id)).status, 'settled');
 });
 
-testing('real trades invalidate stale consent and settle offered assets only after both final confirmations', async () => {
+testing('real trades invalidate stale consent and settle offered assets only after both final confirmations', async t => {
+  commerceEnvironment(t);
   const a = await player({}, { owned: { fairy: 2 }, totalHunts: 100 });
   const b = await player({}, { owned: { tiger: 2 }, totalHunts: 100 });
   const deal = await trading.createTrade(action(a), b, { animals: { fairy: 1 } });
@@ -224,7 +227,8 @@ testing('real trades invalidate stale consent and settle offered assets only aft
   assert.equal((await read(a)).zooV2.owned.tiger, 1);
 });
 
-testing('real auctions refund outbid coins, extend and recover expired escrow exactly once', async () => {
+testing('real auctions refund outbid coins, extend and recover expired escrow exactly once', async t => {
+  commerceEnvironment(t);
   const seller = await player({}, { owned: { lion: 1 }, totalHunts: 100 });
   const bidder = await player({}, { totalHunts: 100 });
   const winner = await player({}, { totalHunts: 100 });
@@ -244,7 +248,8 @@ testing('real auctions refund outbid coins, extend and recover expired escrow ex
   assert.equal((await read(seller)).balance, 50096);
 });
 
-testing('concurrent real crafting cannot exceed one account craft or Season 1 allocation', async () => {
+testing('concurrent real crafting cannot exceed one account craft or Season 1 allocation', async t => {
+  commerceEnvironment(t);
   await unique.initializeSeason(new Date(+at - 86400000), new Date(+at + 90 * 86400000));
   const discoveries = Object.fromEntries(catalog.active.slice(0, 60).map(({ id }) => [id, { source: 'test' }]));
   const players = [];
@@ -359,18 +364,135 @@ testing('real ranked settlement requires two actual queued test accounts and awa
   await assert.rejects(ranked.search(action(a), policy), code('ranked-queue-expired'));
 });
 
+testing('closed commerce blocks direct mutations while personal access and escrow recovery remain available', async t => {
+  commerceEnvironment(t);
+  const seller = await player({}, { owned: { ant: 8, lion: 2 }, totalHunts: 100 });
+  const buyer = await player({}, { totalHunts: 100 });
+  const winner = await player({}, { totalHunts: 100 });
+  const outsider = await player({ rulesAcceptedVersion: 0 }, { totalHunts: 100 });
+  const serial = '1:aurorastag:901';
+  await UniqueInstance.create({ _id: serial, speciesId: 'aurorastag', owner: seller, originalOwner: seller,
+    season: 1, serial: 901, method: 'fixture', mintedAt: at });
+  t.after(() => UniqueInstance.deleteOne({ _id: serial }));
+  const opening = action(seller);
+  const direct = await trading.createTrade(opening, buyer, { animals: { ant: 1 }, coins: 25, serials: [serial] });
+  await trading.tradeStep(action(buyer), direct.id, 'offer', 1, { coins: 44 });
+  await trading.tradeStep(action(buyer), direct.id, 'accept', 2);
+  await trading.tradeStep(action(seller), direct.id, 'accept', 2);
+  await trading.tradeStep(action(seller), direct.id, 'confirm', 2);
+  const market = await trading.makeListing(action(seller), 'market', { id: 'ant', quantity: 2 }, 90);
+  const cancelled = await trading.makeListing(action(seller), 'market', { id: 'ant', quantity: 1 }, 90);
+  const auction = await trading.makeListing(action(seller), 'auction', { id: 'lion', quantity: 1 }, 100, 1);
+  await trading.bid(action(buyer), auction.id, 100);
+  const lastBid = action(winner);
+  const winning = await trading.bid(lastBid, auction.id, 105);
+  await assert.rejects(trading.createTrade(action(seller), outsider, { coins: 1 }), code('account-unavailable'));
+
+  process.env.ZOO_V2_TRADING = '0';
+  const userIds = [seller, buyer, winner];
+  const balances = () => Promise.all(userIds.map(read));
+  const offers = () => trading.Offer.find({ _id: { $in: [direct.id, market.id, cancelled.id, auction.id] } }).sort('_id').lean();
+  const before = await balances();
+  const held = await offers();
+  const receiptCount = await Operation.countDocuments({ actor: { $in: userIds } });
+  const fences = () => mongoose.connection.db.collection('zoo_cutover').find({ _id: /^writer:/ }).sort('_id').toArray();
+  const beforeFences = await fences();
+  for (const attempt of [
+    () => trading.createTrade(action(seller), buyer, { coins: 500 }),
+    () => trading.tradeStep(action(buyer), direct.id, 'offer', 2, { coins: 100 }),
+    () => trading.tradeStep(action(buyer), direct.id, 'accept', 2),
+    () => trading.tradeStep(action(buyer), direct.id, 'confirm', 2),
+    () => trading.makeListing(action(seller), 'market', { id: 'ant', quantity: 1 }, 1),
+    () => trading.purchase(action(buyer), market.id, 1),
+    () => trading.makeListing(action(seller), 'auction', { id: 'lion', quantity: 1 }, 1, 1),
+    () => trading.bid(action(buyer), auction.id, 120),
+  ]) await assert.rejects(attempt(), code('trading-disabled'));
+  assert.deepEqual(await trading.createTrade(opening, buyer, { coins: 500 }), direct);
+  assert.deepEqual(await trading.bid(lastBid, auction.id, 120), winning);
+  await assert.rejects(trading.createTrade({ ...opening, actor: buyer }, seller, {}), code('operation-conflict'));
+  assert.deepEqual(await balances(), before);
+  assert.deepEqual(await offers(), held);
+  assert.deepEqual(await fences(), beforeFences);
+  assert.equal(await Operation.countDocuments({ actor: { $in: userIds } }), receiptCount);
+  assert.equal((await UniqueInstance.findById(serial).lean()).escrow, direct.id);
+
+  const { commands } = require('../commands/zoo/v2');
+  async function view(kind, offer, viewer) {
+    const command = commands.find(row => row.names.includes(kind));
+    let reply;
+    await command.execute({ id: randomUUID(), author: { id: viewer }, async reply(payload) { reply = payload.content; } },
+      ['view', offer], { userId: viewer, lang: 'en' });
+    return reply;
+  }
+  assert.match(await view('trade', direct.id, buyer), /open.*revision 2/s);
+  assert.match(await view('market', market.id, seller), /open.*ant/);
+  assert.match(await view('auction', auction.id, winner), /open.*lion/);
+  assert.match(await view('auction', auction.id, outsider), /unavailable or expired/);
+  await assert.rejects(trading.close(action(outsider), 'market', cancelled.id), code('offer-unavailable'));
+  await assert.rejects(trading.close(action(seller), 'auction', auction.id), code('auction-has-bid'));
+  await User.updateOne({ userId: seller }, { $set: { isBanned: true } });
+  await assert.rejects(trading.close(action(seller), 'market', cancelled.id), code('account-unavailable'));
+  await User.updateOne({ userId: seller }, { $set: { isBanned: false } });
+  assert.equal((await trading.close(action(seller), 'market', cancelled.id)).status, 'cancelled');
+
+  const end = new Date(+at + 2 * config.trade.listingMs + 3600000);
+  const recover = () => trading.recoverExpired(end, 25, { clock: () => +end });
+  const db = mongoose.connection.db;
+  await cutover.pause(db, (await cutover.control(db)).id);
+  assert.equal((await recover()).settled, 0);
+  assert.equal((await UniqueInstance.findById(serial).lean()).escrow, direct.id);
+  await cutover.activate(db, await cutover.checkpoint(db));
+
+  const update = User.collection.updateOne;
+  let injected = false;
+  t.mock.method(User.collection, 'updateOne', function (...args) {
+    if (!injected && args[1]?.$set?.zooV2) {
+      injected = true;
+      const error = new mongoose.mongo.MongoServerError({ code: 112, message: 'synthetic recovery write conflict' });
+      error.addErrorLabel('TransientTransactionError');
+      throw error;
+    }
+    return update.apply(this, args);
+  });
+  const reports = await Promise.all([recover(), recover()]);
+  assert.ok(injected);
+  assert.equal(reports.reduce((sum, report) => sum + report.failed, 0), 0);
+  assert.equal((await recover()).settled, 0);
+  const [a, b, c] = await balances();
+  assert.equal(a.balance, 50096);
+  assert.equal(b.balance, 50000);
+  assert.equal(c.balance, 49895);
+  assert.equal(a.zooV2.owned.ant, 8);
+  assert.equal(a.zooV2.owned.lion, 1);
+  assert.equal(c.zooV2.owned.lion, 1);
+  const restored = await UniqueInstance.findById(serial).lean();
+  assert.equal(restored.owner, seller);
+  assert.equal(restored.escrow, null);
+  assert.equal(await Operation.countDocuments({ _id: { $in: [direct.id, market.id, auction.id].map(id => 'zoo-expiry:' + id) } }), 3);
+});
+
 testing('real write migration is opt-in, leaves original data intact, and reruns without writes', async () => {
   const { promisify } = require('node:util');
   const run = promisify(require('node:child_process').execFile);
   const source = { userId: 'migration-test', balance: 54321, level: 8, exp: 300, battleLevel: 4, battleExp: 20,
     zoo: { 'နတ်သမီးလေး (Mythical)': 2, unknown: 7 }, collectedAnimals: ['ant'], items: ['bow'],
     itemUses: { bow: 6 }, battleTeam: ['fairy'], huntCount: 95 };
-  await mongoose.connection.db.collection('users').insertOne(source);
+  const patch = { userId: 'quarantine-repair-fixture', balance: 123, level: 10, zoo: { worm: '15', ant: 7 },
+    items: ['sword2'], itemUses: { sword2: 31 }, zooV2: { ...newState(true), owned: { ant: 2 },
+      claimed: ['milestone-10'], totalHunts: 20, quarantine: [{ area: 'zoo', key: 'worm', value: '15' },
+        { area: 'discovery', key: 'တီကောင်လေး (Common)' }, { area: 'items', key: 'sword2', value: 31 },
+        { area: 'zoo', key: 'unresolved-private-key', value: 1 }] } };
+  await mongoose.connection.db.collection('users').insertMany([source, patch]);
   const environment = { ...process.env, ZOO_MIGRATION_URI: uri, ZOO_MIGRATION_DB: database };
   // The CLI reports every projection. Check the seeded row and the applied database directly.
   const script = ['scripts/zoo-migrate.js'];
   const dry = await run(process.execPath, script, { env: environment, maxBuffer: 5 * 1024 * 1024 });
   assert.match(dry.stderr, /written 0/);
+  const rows = dry.stdout.trim().split('\n').map(JSON.parse);
+  const worm = rows.find(row => row.migration.repairedAnimals.worm === 15);
+  assert.deepEqual(worm.migration.legacyEquipment.sword2.durability,
+    { status: 'recorded', source: 'itemUses', remaining: 31 });
+  assert.doesNotMatch(dry.stdout, /quarantine-repair-fixture|unresolved-private-key|migration-test|userId/);
   assert.equal((await read(source.userId)).zooV2, undefined);
   const db = mongoose.connection.db;
   const cutoverId = (await cutover.control(db)).id;
@@ -384,6 +506,15 @@ testing('real write migration is opt-in, leaves original data intact, and reruns
   assert.equal(after.zooV2.equipped.clover.durability, 6);
   assert.equal(after.zooV2.discoveries.ant.at, null);
   assert.equal(after.zooV2.historicalHuntsKnown, false);
+  const modern = await read(patch.userId);
+  assert.deepEqual(modern.zooV2.owned, { ant: 2, worm: 15 });
+  assert.deepEqual(modern.zooV2.claimed, patch.zooV2.claimed);
+  assert.equal(modern.zooV2.totalHunts, 20);
+  assert.equal(modern.balance, 123);
+  assert.equal(modern.zooV2.legacyEquipment.sword2.equipped.durability.raw, 31);
+  assert.equal(modern.zooV2.quarantine.length, 1);
+  assert.deepEqual(modern.zooV2.quarantine[0], patch.zooV2.quarantine.at(-1));
+  assert.equal(modern.collectedCount, 1);
   const rerun = await run(process.execPath, [...script, '--apply'], { env: environment, maxBuffer: 5 * 1024 * 1024 });
   assert.match(rerun.stderr, /written 0/);
   await cutover.activate(db, await cutover.checkpoint(db));
@@ -507,7 +638,8 @@ testing('the collection Claim All button acknowledges owners and rejects other D
   collector.stop();
 });
 
-testing('live migration repairs legacy numeric strings and refreshes V2 summaries without reimporting settled inventory', async () => {
+testing('live migration repairs legacy numeric strings and refreshes V2 summaries without reimporting settled inventory', async t => {
+  commerceEnvironment(t);
   const { migrateUser, summarizeState } = require('../utils/zoo/migration');
   const rabbit = require('../data/animals').find(animal => animal.id === 'rabbit');
   const source = { zoo: { [rabbit.name]: '5', ambiguous: '1e3' }, storedItems: { luck1: '2' },
@@ -541,7 +673,8 @@ testing('live migration repairs legacy numeric strings and refreshes V2 summarie
   await trading.close(action(seller), 'market', listing.id);
 });
 
-testing('expiry isolates damaged escrow and rejects settlement if the deadline passes on the transaction path', async () => {
+testing('expiry isolates damaged escrow and rejects settlement if the deadline passes on the transaction path', async t => {
+  commerceEnvironment(t);
   const earlier = new Date(+at - 2 * 86400000);
   const seller = await player({}, { owned: { ant: 3 }, totalHunts: 100 });
   const buyer = await player({}, { totalHunts: 100 });
@@ -549,6 +682,7 @@ testing('expiry isolates damaged escrow and rejects settlement if the deadline p
   await trading.Offer.create({ _id: 'oldest-quarantined-escrow', kind: 'market', status: 'open',
     seller: 'missing-fixture-account', expiresAt: new Date(+earlier - 1),
     terms: { asset: { id: 'ant' }, remaining: 1, unit: 1 } });
+  process.env.ZOO_V2_TRADING = '0';
   const recovery = await trading.recoverExpired(at, 25, { clock: () => +at });
   assert.equal(recovery.failed, 1);
   assert.equal((await trading.Offer.findById(deferred.id)).status, 'expired');
@@ -558,6 +692,7 @@ testing('expiry isolates damaged escrow and rejects settlement if the deadline p
   assert.ok(+failed.recovery.nextAt > +at);
   assert.equal((await trading.recoverExpired(at, 25, { clock: () => +at })).failed, 0);
   await trading.Offer.deleteOne({ _id: failed._id }); // synthetic malformed fixture only
+  process.env.ZOO_V2_TRADING = '1';
 
   const later = await trading.makeListing(action(seller), 'market', { id: 'ant', quantity: 1 }, 100);
   const expiry = (await trading.Offer.findById(later.id)).expiresAt;

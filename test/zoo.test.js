@@ -492,3 +492,162 @@ test('all twelve catalog active effects resolve in seeded combat and overlapping
   }
   assert.ok(sharedTarget, 'Fixture must observe both statuses on one unit in the same round');
 });
+
+test('verified Worm aliases conserve 717 animals across 15 synthetic entries and preserve discovery-only records', () => {
+  const burmese = 'တီကောင်လေး (Common)';
+  const fixtures = Array.from({ length: 13 }, (_, index) => ({ zoo: {
+    [index % 2 ? burmese : 'worm']: index % 2 ? '47' : 47,
+  } }));
+  fixtures.push({ zoo: { worm: 46, [burmese]: '60' }, collectedAnimals: ['worm', burmese] });
+  let conserved = 0;
+  for (const user of fixtures) {
+    const snapshot = structuredClone(user);
+    const { state } = migrateUser(user);
+    const count = Object.values(user.zoo).reduce((sum, n) => sum + Number(n), 0);
+    assert.deepEqual(state.owned, { worm: count });
+    assert.deepEqual(Object.keys(state.discoveries), ['worm']);
+    assert.deepEqual(auditUser(user, state).migration.originalAnimals, { worm: count });
+    assert.deepEqual(auditUser(user, state).migration.activeAnimals, { worm: count });
+    assert.deepEqual(auditUser(user, state).migration.unresolvedAnimals, {});
+    assert.deepEqual(user, snapshot);
+    assert.deepEqual(migrateUser({ ...user, zooV2: state }), { state, changed: false });
+    conserved += count;
+  }
+  assert.equal(fixtures.reduce((sum, user) => sum + Object.keys(user.zoo).length, 0), 15);
+  assert.equal(conserved, 717);
+  const discovery = migrateUser({ collectedAnimals: [burmese, 'worm'] }).state;
+  assert.deepEqual(discovery.owned, {});
+  assert.deepEqual(discovery.discoveries, { worm: { at: null, source: 'migration' } });
+  assert.deepEqual(discovery.claimed, []);
+  assert.equal(discovery.totalHunts, 0);
+  const archivedDiscovery = { at: new Date('2026-01-01T00:00:00Z'), source: 'fixture' };
+  const conflicting = { area: 'discovery', key: 'worm', value: { at: null, source: 'different' } };
+  const repaired = migrateUser({ zooV2: { ...newState(true), quarantine: [{ area: 'discovery', key: 'worm' },
+    { area: 'discovery', key: burmese, value: archivedDiscovery }, conflicting] } }).state;
+  assert.deepEqual(repaired.discoveries.worm, archivedDiscovery);
+  assert.deepEqual(repaired.quarantine, [conflicting]);
+  const malformed = migrateUser({ collectedAnimals: [['worm']] }).state;
+  assert.deepEqual(malformed.discoveries, {});
+  assert.deepEqual(malformed.quarantine, [{ area: 'discovery', key: null, value: ['worm'] }]);
+  for (const value of ['2e3', '+5', '5.0', 0, -1, 2 ** 53, { count: 4 }]) {
+    const result = migrateUser({ zoo: { worm: value, unknown: 4 } }).state;
+    assert.deepEqual(result.owned, {});
+    assert.deepEqual(result.quarantine.map(row => [row.key, row.value]), [['worm', value], ['unknown', 4]]);
+  }
+  assert.throws(() => migrateUser({ zoo: { worm: Number.MAX_SAFE_INTEGER, [burmese]: 1 } }), RangeError);
+});
+
+test('Worm quarantine repair checks source evidence, preserves metadata and never reimports settled inventory', () => {
+  const burmese = 'တီကောင်လေး (Common)';
+  const snapshot = { zoo: { worm: 4, [burmese]: '7', ant: 20, unknown: 5 }, zooV2: {
+    ...newState(true), owned: { ant: 2 }, totalHunts: 120, shards: 90, claimed: ['milestone-10'],
+    quarantine: [{ area: 'zoo', key: 'worm', value: 4 }, { area: 'zoo', key: burmese, value: '7' },
+      { area: 'discovery', key: burmese }, { area: 'discovery', key: 'worm' },
+      { area: 'zoo', key: 'unknown', value: 5 }],
+  } };
+  const input = structuredClone(snapshot);
+  const repaired = migrateUser(snapshot);
+  assert.deepEqual(snapshot, input);
+  assert.deepEqual(repaired.state.owned, { ant: 2, worm: 11 });
+  assert.deepEqual(repaired.repairedAnimals, { worm: 11 });
+  assert.deepEqual(Object.keys(repaired.state.discoveries), ['worm']);
+  assert.deepEqual(repaired.state.quarantine, input.zooV2.quarantine.slice(-1));
+  assert.equal(repaired.state.claimed, snapshot.zooV2.claimed);
+  assert.equal(repaired.state.totalHunts, 120);
+  assert.equal(repaired.state.shards, 90);
+  const second = migrateUser({ ...snapshot, zooV2: repaired.state });
+  assert.equal(second.changed, false);
+  assert.equal(second.state, repaired.state);
+  const existing = { source: 'hunt', at: new Date('2026-01-01T00:00:00Z') };
+  const ambiguous = migrateUser({ ...snapshot, zooV2: { ...snapshot.zooV2, owned: { ant: 2, worm: 3 },
+    discoveries: { worm: existing } } });
+  assert.deepEqual(ambiguous.state.owned, { ant: 2, worm: 3 });
+  assert.equal(ambiguous.state.discoveries.worm, existing);
+  assert.equal(ambiguous.state.quarantine.filter(row => row.area === 'zoo').length, 3);
+  assert.equal(ambiguous.unresolvedRepairs.length, 2);
+  assert.ok(ambiguous.unresolvedRepairs.every(row => row.reason === 'unproven-worm-ownership'));
+  assert.equal(migrateUser({ ...snapshot, zooV2: { ...snapshot.zooV2,
+    owned: {}, quarantine: [{ area: 'zoo', key: 'worm', value: 8 }] } }).changed, false);
+  assert.throws(() => migrateUser({ zooV2: { version: 9 } }), /Unknown Zoo schema version/);
+});
+
+test('retired combat gear archives all verified IDs with independent quantity, ownership and durability', () => {
+  const maxima = { sword1: 15, shield: 20, sword: 15, shield3: 35, armor5: 75, blade4: 50, sword2: 25 };
+  const user = {
+    items: ['sword1', 'shield', 'sword', 'shield3', 'armor5', 'blade4', 'sword1', 'bow2', 'net', 'cage'],
+    storedItems: { sword1: '2', shield: 3, sword: 4, shield3: 5, armor5: 6, blade4: 7, sword2: 8, luck2: 2 },
+    itemUses: { sword1: 9, shield: 0, sword: '27', shield3: 62, armor5: { raw: 7 }, sword2: '13',
+      bow2: 6, net: 4, cage: 3 },
+    balance: 99, exp: 90, battleExp: 19,
+  };
+  const before = structuredClone(user);
+  const { state } = migrateUser(user);
+  assert.deepEqual(user, before);
+  assert.deepEqual(Object.fromEntries(Object.entries(state.legacyEquipment).map(([id, row]) =>
+    [id, row.historicalMaxUses])), maxima);
+  for (const [id, raw] of Object.entries(user.storedItems)) {
+    if (id === 'luck2') continue;
+    assert.deepEqual(state.legacyEquipment[id].stored, { source: 'storedItems', quantity: Number(raw), raw });
+    assert.equal(state.legacyEquipment[id].status, 'archived');
+  }
+  const gear = state.legacyEquipment;
+  assert.deepEqual(gear.sword1.equipped.slots, [0, 6]);
+  assert.equal(gear.sword1.equipped.durability.remaining, 9);
+  assert.equal(gear.shield.equipped.durability.remaining, 0);
+  assert.equal(gear.sword.equipped.durability.remaining, 27);
+  assert.equal(gear.sword.equipped.durability.raw, '27');
+  assert.equal(gear.shield3.equipped.durability.remaining, 62);
+  assert.deepEqual(gear.blade4.equipped.durability, { status: 'missing', source: 'historical-default', remaining: 50 });
+  assert.deepEqual(gear.armor5.equipped.durability, { status: 'unresolved', source: 'itemUses', raw: { raw: 7 } });
+  assert.equal(gear.sword2.equipped, undefined);
+  assert.deepEqual(state.quarantine, [{ area: 'itemUses', key: 'armor5', value: { raw: 7 } },
+    { area: 'itemUses', key: 'sword2', value: '13' }]);
+  assert.deepEqual(Object.fromEntries(Object.entries(state.equipped).map(([type, row]) => [type, row.durability])),
+    { clover: 6, net: 4, crystal: 3 });
+  assert.ok(Object.keys(state.equipment).every(id => Object.hasOwn(rules.equipment, id)));
+  assert.deepEqual(state.owned, {});
+  assert.deepEqual(state.claimed, []);
+  assert.equal(state.shards, 0);
+  assert.equal(auditUser(user, state).after.balance, 99);
+  assert.equal(migrateUser({ ...user, zooV2: state }).changed, false);
+});
+
+test('existing equipment quarantines require matching stored or equipped source evidence', () => {
+  const user = { items: ['sword1', 'shield3'], storedItems: { sword1: 3, shield3: 4 },
+    itemUses: { sword1: '53', shield3: -2, sword: 10 }, zooV2: { ...newState(true),
+      quarantine: [{ area: 'items', key: 'sword1', value: '53' }, { area: 'storedItems', key: 'sword1', value: 3 },
+        { area: 'items', key: 'shield3', value: -2 }, { area: 'storedItems', key: 'shield3', value: 9 },
+        { area: 'itemUses', key: 'sword', value: 10 }, { area: 'items', key: 'blade4' }] } };
+  const original = structuredClone(user);
+  const { state, changed } = migrateUser(user);
+  assert.equal(changed, true);
+  assert.deepEqual(user, original);
+  assert.equal(state.legacyEquipment.sword1.equipped.durability.remaining, 53);
+  assert.equal(state.legacyEquipment.sword1.stored.quantity, 3);
+  assert.equal(state.legacyEquipment.shield3.equipped.durability.status, 'unresolved');
+  assert.equal(state.legacyEquipment.shield3.stored, undefined);
+  assert.equal(state.legacyEquipment.sword, undefined);
+  assert.deepEqual(state.quarantine, original.zooV2.quarantine.slice(2));
+  assert.equal(migrateUser({ ...user, zooV2: state }).changed, false);
+});
+
+test('team migration records two redundant slots and leaves invalid members and settled teams alone', () => {
+  const burmese = 'တီကောင်လေး (Common)';
+  const source = { zoo: { ant: 4, worm: 6, tiger: 2, bee: 1 },
+    battleTeam: ['ant', 'ant', burmese, 'worm', 'tiger', 'bee', 'snail', 'unknown'] };
+  const result = migrateUser(source).state;
+  assert.deepEqual(result.team, ['ant', 'worm', 'tiger']);
+  assert.deepEqual(result.owned, source.zoo);
+  assert.deepEqual(result.migrationDuplicateSlots, [{ slot: 1, id: 'ant' }, { slot: 3, id: 'worm' }]);
+  assert.deepEqual(result.quarantine.map(row => row.key), ['bee', 'snail', 'unknown']);
+  const legacy = { ...source, zooV2: { ...newState(true), owned: { ant: 1, tiger: 2, bee: 1 },
+    team: ['bee', 'ant'], locks: { ant: 1 }, quarantine: [{ area: 'battleTeam', key: 'ant' },
+      { area: 'battleTeam', key: burmese }, { area: 'battleTeam', key: 'snail' }] } };
+  const repaired = migrateUser(legacy).state;
+  assert.equal(repaired.team, legacy.zooV2.team);
+  assert.equal(repaired.locks, legacy.zooV2.locks);
+  assert.equal(repaired.owned, legacy.zooV2.owned);
+  assert.deepEqual(repaired.quarantine, legacy.zooV2.quarantine.slice(1));
+  assert.deepEqual(repaired.migrationDuplicateSlots, [{ slot: 1, id: 'ant' }]);
+  assert.equal(migrateUser({ ...legacy, zooV2: repaired }).changed, false);
+});

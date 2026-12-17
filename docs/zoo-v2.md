@@ -56,6 +56,7 @@ A restricted player cannot enter or extend an economic commitment. Expired listi
 | Setting | Default | Use |
 | --- | --- | --- |
 | `ZOO_V2_ENABLED` | Off | Enables the staged registry after migration. Existing language choices are retained. New Zoo V2 accounts default to English. |
+| `ZOO_V2_TRADING` | Off | Admits new Trade, Market and Auction commitments when Core is active. Independent of Final. Escrow recovery and authorized cancellation remain available. |
 | `ZOO_V2_FINAL` | Off | Additional master gate for the final scheduler, match crates and final Unique sources. Requires `ZOO_V2_ENABLED=1` and the active cutover. |
 | `ZOO_V2_RANKED`, `ZOO_V2_RANKED_POLICY` | Off | Enable under the final gate. Set JSON with a single `seasonStart` at a configured Myanmar midnight, supplied as a calendar date or an explicit-offset timestamp. The worker expires tickets at 90 seconds and records cosmetic season history when a player next enters. |
 | `ZOO_V2_BOSS` | Off | Enables daily attempts and the weekly boss scheduler under the final gate. Weekly HP is frozen at event creation. For the first event, eligible activity is a successful Zoo hunt or a completed non-training, non-tournament battle during the prior 14 days. Rewards settle after the event closes using participant receipts. |

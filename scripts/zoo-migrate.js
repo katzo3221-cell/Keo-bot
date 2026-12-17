@@ -2,14 +2,31 @@
 
 const mongoose = require('mongoose');
 const { once } = require('node:events');
-const { migrateUser, auditUser, summarizeState } = require('../utils/zoo/migration');
+const { migrateUser, auditUser, summarizeState, migrationAnimal } = require('../utils/zoo/migration');
+const { isLegacyEquipment } = require('../utils/zoo/legacyEquipment');
+const { byId } = require('../data/zoo/catalog');
 const { control, fenceWrite, sessionTransaction, CutoverError } = require('../utils/zoo/cutover');
 
 function project(user) {
-  const { state, changed } = migrateUser(user);
+  const { state, ...repair } = migrateUser(user);
   const totals = summarizeState(state);
   const refresh = Object.entries(totals).some(([key, value]) => user[key] !== value);
-  return { state, changed, refresh, totals };
+  return { state, ...repair, refresh, totals };
+}
+
+const canonical = key => Object.hasOwn(byId, key) ? key : migrationAnimal(key) ?? 'unmapped';
+const quarantineAreas = new Set(['zoo', 'discovery', 'items', 'storedItems', 'itemUses', 'battleTeam']);
+
+function reportRow(user, result, row) {
+  const { before, after, migration } = auditUser(user, result.state, result);
+  return {
+    row, changed: result.changed || result.refresh,
+    before: { ...before, team: before.team.map(canonical) },
+    after: { ...after, team: (after.team ?? []).map(canonical), quarantined: (after.quarantined ?? []).map(({ area, key }) => ({
+      area: quarantineAreas.has(area) ? area : 'unknown', key: isLegacyEquipment(key) ? key : canonical(key),
+    })) },
+    migration: { ...migration, canonicalDiscoveries: migration.canonicalDiscoveries.map(canonical) },
+  };
 }
 
 async function main() {
@@ -46,7 +63,7 @@ async function main() {
         ({ current: user, planned: result } = committed);
         if (result.changed || result.refresh) written++;
       }
-      const report = JSON.stringify({ changed: result.changed || result.refresh, ...auditUser(user, result.state) });
+      const report = JSON.stringify(reportRow(user, result, checked));
       if (!process.stdout.write(report + '\n')) await once(process.stdout, 'drain');
     }
     process.stderr.write(`Zoo migration: ${apply ? 'apply' : 'dry run'} | checked ${checked} | written ${written}\n`);

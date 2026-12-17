@@ -66,6 +66,7 @@ async function seed() {
   }
   await cutover.prepare(db);
   const marker = await cutover.activate(db, await cutover.checkpoint(db));
+  process.env.ZOO_V2_ENABLED = process.env.ZOO_V2_TRADING = '1';
   await require('../utils/zoo/trading').makeListing({ actor: owner(fixtureRoster - 1), id: 'load-market-stock' },
     'market', { id: 'ant', quantity: marketUnits }, 100);
   return marker.id;
@@ -158,7 +159,7 @@ async function main() {
     bot = fork(join(__dirname, '..', 'index.js'), [], {
       execArgv: [`--max-old-space-size=${oldSpace}`, ...(semiSpace ? [`--max-semi-space-size=${semiSpace}`] : []), '--require', join(__dirname, 'test-support', 'zoo-load-discord.cjs')],
       env: { PATH: process.env.PATH, LANG: 'C.UTF-8', PORT: '0', DISCORD_TOKEN: 'isolated-benchmark',
-        MONGO_URI: uri, ZOO_CUTOVER_ID: marker, ZOO_V2_ENABLED: '1', ZOO_V2_FINAL: '1',
+        MONGO_URI: uri, ZOO_CUTOVER_ID: marker, ZOO_V2_ENABLED: '1', ZOO_V2_TRADING: '1', ZOO_V2_FINAL: '1',
         ZOO_V2_RANKED: '1', ZOO_V2_RANKED_POLICY: JSON.stringify({ seasonStart: '2026-12-14' }),
         ZOO_V2_BOSS: '1', ZOO_V2_TOURNAMENT: '1' },
       stdio: ['ignore', 'ignore', 'inherit', 'ipc'],

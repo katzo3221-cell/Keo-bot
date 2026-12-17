@@ -226,3 +226,41 @@ test('the shipped artwork covers exactly the catalog with 128×128 files', async
     assert.deepEqual(files.sort(), records.map(record => record[key].split('/')[1]).sort());
   }
 });
+
+test('commerce requires the exact Trading and Core flags independently of Final', () => {
+  const { tradingEnabled } = require('../utils/zoo/trading');
+  const { finalEnabled } = require('../utils/zoo/finalRules');
+  for (const core of ['0', '1']) for (const trading of ['0', '1']) for (const final of ['0', '1']) {
+    const env = { ZOO_V2_ENABLED: core, ZOO_V2_TRADING: trading, ZOO_V2_FINAL: final };
+    assert.equal(tradingEnabled(env), core === '1' && trading === '1');
+    assert.equal(finalEnabled(env), core === '1' && final === '1');
+  }
+  for (const value of [undefined, '', 'false', 'true', '01', ' 1 ', 1, true]) {
+    assert.equal(tradingEnabled({ ZOO_V2_ENABLED: '1', ZOO_V2_TRADING: value }), false);
+  }
+});
+
+test('disabled commerce commands return localized replies and disappear from active help', async t => {
+  const { commerceEnvironment } = require('../scripts/test-support/zoo-commerce.cjs');
+  commerceEnvironment(t);
+  process.env.ZOO_V2_TRADING = '0';
+  const { commands } = require('../commands/zoo/v2');
+  const help = require('../commands/utility/general').find(command => command.names.includes('help'));
+  const replies = [];
+  const message = { id: 'synthetic-command', author: { id: 'synthetic-actor' },
+    async reply(value) { replies.push(value.content ?? value); } };
+  for (const [name, steps] of [['trade', ['start', 'offer', 'accept', 'confirm']], ['market', ['list', 'buy']], ['auction', ['list', 'bid']]]) {
+    for (const step of steps) {
+      const command = commands.find(entry => entry.names.includes(name));
+      await command.execute(message, [step], { lang: 'en' });
+      assert.equal(replies.at(-1), 'Trading, Market and Auction are currently disabled.');
+      await command.execute(message, [step], { lang: 'mm' });
+      assert.equal(replies.at(-1), 'အရောင်းအဝယ်စနစ်ကို ဖွင့်မထားသေးပါ။');
+    }
+  }
+  await help.execute(message, ['zoo'], { lang: 'en' });
+  assert.doesNotMatch(replies.at(-1), /ktrade|kmarket|kauction/);
+  process.env.ZOO_V2_TRADING = '1';
+  await help.execute(message, ['zoo'], { lang: 'en' });
+  assert.match(replies.at(-1), /ktrade.*kmarket.*kauction/);
+});

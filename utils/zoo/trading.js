@@ -4,12 +4,29 @@ const Offer = require('../../models/ZooOffer');
 const { User } = require('../../models/User');
 const { byId } = require('../../data/zoo/catalog');
 const { config } = require('../../data/zoo/config');
-const { requireZoo, stateOf, loadPlayer, savePlayer, transact, receive, remove } = require('./store');
+const { requireZoo, stateOf, loadPlayer, savePlayer, transact, readReceipt, receive, remove } = require('./store');
 const { positiveInt, safeAdd, safeProduct, cumulativeTax } = require('./rules');
 const { fenceWrite, sessionTransaction } = require('./cutover');
 const { takeSerial, releaseSerial } = require('./unique');
+const { isAuthorized } = require('../authorization');
+const { isOwner } = require('../helpers');
 
 const limits = config.trade;
+const tradingEnabled = (env = process.env) => env.ZOO_V2_ENABLED === '1' && env.ZOO_V2_TRADING === '1';
+
+async function admit(action, kind, execute) {
+  if (!tradingEnabled()) {
+    requireZoo(typeof action.id === 'string' && action.id.length > 0 && action.id.length <= 160, 'invalid-operation');
+    const receipt = await readReceipt(action.id, action.actor, kind);
+    requireZoo(receipt !== null, 'trading-disabled');
+    return receipt;
+  }
+  return transact({ ...action, kind }, context => {
+    // The transaction checks for a receipt first, including on driver retry.
+    requireZoo(tradingEnabled(), 'trading-disabled');
+    return execute(context);
+  });
+}
 const empty = () => ({ coins: 0, animals: {}, serials: [] });
 
 function transferAsset(input) {
@@ -67,9 +84,9 @@ async function requireOffer(id, kind, context, allowExpired = false) {
 }
 
 async function createTrade(action, buyer, bundle) {
-  requireZoo(buyer && buyer !== action.actor, 'invalid-counterparty');
-  const assets = transferAsset(bundle);
-  return transact({ ...action, kind: 'trade-create' }, async context => {
+  return admit(action, 'trade-create', async context => {
+    requireZoo(buyer && buyer !== action.actor, 'invalid-counterparty');
+    const assets = transferAsset(bundle);
     const actor = await loadPlayer(action.actor, context.session);
     const partner = await loadPlayer(buyer, context.session);
     requireUnlocked(actor, context.at);
@@ -87,7 +104,8 @@ async function createTrade(action, buyer, bundle) {
 }
 
 async function tradeStep(action, id, step, revision, bundle) {
-  return transact({ ...action, kind: `trade-${step}` }, async context => {
+  requireZoo(['offer', 'accept', 'confirm'].includes(step), 'invalid-operation');
+  return admit(action, `trade-${step}`, async context => {
     const offer = await requireOffer(id, 'trade', context);
     const terms = offer.terms;
     const seller = offer.seller === action.actor;
@@ -135,16 +153,16 @@ async function tradeStep(action, id, step, revision, bundle) {
 
 async function makeListing(action, kind, asset, unitPrice, hours) {
   requireZoo(['market', 'auction'].includes(kind), 'invalid-listing');
-  const isMarket = kind === 'market';
-  const quantity = positiveInt(asset.quantity);
-  const unit = positiveInt(unitPrice);
-  safeProduct(unit, quantity);
-  const serial = asset.serial;
-  const animal = Object.hasOwn(byId, asset.id) && byId[asset.id];
-  requireZoo(serial ? quantity === 1 : animal && animal.kind !== 'unique', 'invalid-species');
-  requireZoo(isMarket || serial || animal.kind === 'legacy' || ['L', 'M', 'DV', 'CL'].includes(animal.rank), 'auction-rank');
-  if (!isMarket) requireZoo(limits.auctionHours.includes(hours), 'auction-duration');
-  return transact({ ...action, kind: `${kind}-create` }, async context => {
+  return admit(action, `${kind}-create`, async context => {
+    const isMarket = kind === 'market';
+    const quantity = positiveInt(asset.quantity);
+    const unit = positiveInt(unitPrice);
+    safeProduct(unit, quantity);
+    const serial = asset.serial;
+    const animal = Object.hasOwn(byId, asset.id) && byId[asset.id];
+    requireZoo(serial ? quantity === 1 : animal && animal.kind !== 'unique', 'invalid-species');
+    requireZoo(isMarket || serial || animal.kind === 'legacy' || ['L', 'M', 'DV', 'CL'].includes(animal.rank), 'auction-rank');
+    if (!isMarket) requireZoo(limits.auctionHours.includes(hours), 'auction-duration');
     const actor = await loadPlayer(action.actor, context.session);
     requireUnlocked(actor, context.at);
     const count = await Offer.countDocuments({ kind, seller: action.actor, status: 'open' }).session(context.session);
@@ -166,8 +184,8 @@ function listedAssets(offer, quantity) {
 }
 
 async function purchase(action, id, count) {
-  const quantity = positiveInt(count);
-  return transact({ ...action, kind: 'market-purchase' }, async context => {
+  return admit(action, 'market-purchase', async context => {
+    const quantity = positiveInt(count);
     const offer = await requireOffer(id, 'market', context);
     requireZoo(offer.seller !== action.actor && quantity <= offer.terms.remaining, 'invalid-purchase');
     const buyer = await loadPlayer(action.actor, context.session);
@@ -191,8 +209,8 @@ async function purchase(action, id, count) {
 }
 
 async function bid(action, id, amount) {
-  const coins = positiveInt(amount);
-  return transact({ ...action, kind: 'auction-bid' }, async context => {
+  return admit(action, 'auction-bid', async context => {
+    const coins = positiveInt(amount);
     const offer = await requireOffer(id, 'auction', context);
     const { terms } = offer;
     const previous = terms.bid;
@@ -230,10 +248,14 @@ async function close(action, kind, id, expiry = false) {
       'offer-unavailable');
     requireZoo(expired || kind !== 'auction' || !terms.bid, 'auction-has-bid');
     const seller = await refundPlayer(offer.seller, context.session);
+    const buyer = kind === 'trade' ? await refundPlayer(offer.buyer, context.session) : undefined;
+    if (!expiry) {
+      const caller = offer.seller === action.actor ? seller : buyer;
+      requireZoo(isAuthorized(caller) && (!caller.isBanned || isOwner(action.actor)), 'account-unavailable');
+    }
     let burnedCoins = 0;
     let volume = 0;
     if (kind === 'trade') {
-      const buyer = await refundPlayer(offer.buyer, context.session);
       await release(seller.userId, seller, terms.seller, id, action.id, context);
       await release(buyer.userId, buyer, terms.buyer, id, action.id, context);
       await savePlayer(buyer, context.session, context);
@@ -291,4 +313,4 @@ async function recoverExpired(at = new Date(), limit = 25, { clock = Date.now } 
   return report;
 }
 
-module.exports = { Offer, createTrade, tradeStep, makeListing, purchase, bid, close, recoverExpired };
+module.exports = { Offer, tradingEnabled, createTrade, tradeStep, makeListing, purchase, bid, close, recoverExpired };

@@ -55,6 +55,7 @@ async function main() {
   const options = { serverSelectionTimeoutMS: 10000 };
   try {
     const prior = await primary(client);
+    process.env.ZOO_V2_ENABLED = process.env.ZOO_V2_TRADING = '1';
     const fixture = client.db(live);
     const values = Array.from({ length: fixtureCount }, (_, index) => {
       const ant = original.find(animal => animal.id === 'ant');

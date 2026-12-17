@@ -12,6 +12,7 @@ const { newState } = require('../utils/zoo/migration');
 const { initZoo } = require('../utils/zoo/startup');
 const cutover = require('../utils/zoo/cutover');
 const trading = require('../utils/zoo/trading');
+const { commerceEnvironment } = require('../scripts/test-support/zoo-commerce.cjs');
 const unique = require('../utils/zoo/unique');
 const { Operation } = require('../utils/zoo/store');
 const { UniqueInstance } = require('../models/ZooUnique');
@@ -34,7 +35,7 @@ let b;
 
 async function worker() {
   const child = fork(join(__dirname, '..', 'scripts', 'test-support', 'zoo-worker.cjs'), [dbName],
-    { env: { ...process.env, ZOO_V2_ENABLED: '1' }, serialization: 'advanced', stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
+    { env: { ...process.env, ZOO_V2_ENABLED: '1', ZOO_V2_TRADING: '1' }, serialization: 'advanced', stdio: ['ignore', 'ignore', 'inherit', 'ipc'] });
   workers.add(child);
   const [ready] = await once(child, 'message');
   assert.equal(ready.phase, 'ready');
@@ -124,7 +125,8 @@ checking('independent processes cannot double-charge hunts, oversell inventory o
   assert.equal(user.zooV2.claimed.length,1);
 });
 
-checking('independent processes settle direct trade and market inventory once and conserve taxed money', async () => {
+checking('independent processes settle direct trade and market inventory once and conserve taxed money', async t => {
+  commerceEnvironment(t);
   await player('race-seller', { owned: { rabbit:2,ant:1 }, totalHunts:100 });
   await player('race-buyer', { totalHunts:100 });
   await player('race-buyer-2', { totalHunts:100 });
@@ -147,7 +149,8 @@ checking('independent processes settle direct trade and market inventory once an
   assert.equal(await trading.Offer.countDocuments({ _id:{$in:[id,market.id]},status:'settled' }),2);
 });
 
-checking('independent auctions keep only one winning deposit and refund competing bidders', async () => {
+checking('independent auctions keep only one winning deposit and refund competing bidders', async t => {
+  commerceEnvironment(t);
   await player('auction-seller',{owned:{lion:1},totalHunts:100});
   await player('auction-bidder-a',{totalHunts:100});
   await player('auction-bidder-b',{totalHunts:100});
@@ -177,7 +180,8 @@ checking('independent craft requests preserve one grant and the 1,000-shard debi
   assert.equal((await find('race-craft')).zooV2.shards,1000);
 });
 
-checking('one account can settle a hunt, NPC sale, trade, bid and craft across competing processes', async () => {
+checking('one account can settle a hunt, NPC sale, trade, bid and craft across competing processes', async t => {
+  commerceEnvironment(t);
   const actor = 'mixed-race-player';
   const partner = 'mixed-race-partner';
   const seller = 'mixed-race-seller';
@@ -283,7 +287,8 @@ checking('SIGKILL before commit leaves no debit, and SIGKILL after commit replay
   }
 });
 
-checking('a restarted process recovers auction escrow after the bidder process dies after commit', async () => {
+checking('a restarted process recovers auction escrow after the bidder process dies after commit', async t => {
+  commerceEnvironment(t);
   await player('auction-crash-seller', { owned: { lion: 1 }, totalHunts: 100 });
   await player('auction-crash-buyer', { totalHunts: 100 });
   const offer = await trading.makeListing(action('auction-crash-seller'), 'auction', { id: 'lion', quantity: 1 }, 100, 1);

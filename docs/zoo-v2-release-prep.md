@@ -78,7 +78,7 @@ Use the separate `keo-zoo-v2-staging` Node Web Service only after staging servic
 | `ZOO_STAGE_HOSTED_APPROVED` | `1` |
 | `ZOO_STAGE_HOSTED_INIT` | `1` |
 | `ZOO_STAGE_CUTOVER_ID`, `ZOO_STAGE_HOSTED_ACTIVATE_GENERATION`, `ZOO_STAGE_BOT_TOKEN` | Unset during initialization |
-| `ZOO_V2_ENABLED`, `ZOO_V2_FINAL`, `ZOO_V2_RANKED`, `ZOO_V2_BOSS`, `ZOO_V2_TOURNAMENT` | `0` |
+| `ZOO_V2_ENABLED`, `ZOO_V2_TRADING`, `ZOO_V2_FINAL`, `ZOO_V2_RANKED`, `ZOO_V2_BOSS`, `ZOO_V2_TOURNAMENT` | `0` |
 
 Use the `zoo_stage_user` database user on the `KeoZooStage` cluster. It must authenticate against `admin` and have exactly `readWrite` on `zoo_stage_live`. Atlas network access must allow the staging service's outbound addresses. Replace the password placeholder with the URL-encoded staging password only in Render's secret setting.
 
@@ -140,3 +140,67 @@ Retain the fixture seed, provenance and size; dry-run and quarantine tallies; no
 - Dedicated test Discord token in the secret store, test channel selection, permissions, and availability of the two specified testers. Bot, guild and participant IDs are pinned.
 - Approval for separate Render staging, its isolated host and replica, a staging-only credential and synthetic active fixture, and live latency and long-soak memory with the final sprites.
 - Rehearsal operator and timing, acceptance of the generated cohort distribution, and protected staging backup retention. Explicit approval for production Ranked and Unique dates, rollout gates, deployment and merge remains required.
+
+## Migration compatibility and independent commerce approval
+
+The following is a future Core-only configuration example. Application to a real environment requires a separately approved cutover.
+
+```dotenv
+ZOO_V2_ENABLED=1
+ZOO_V2_TRADING=0
+ZOO_V2_FINAL=0
+ZOO_V2_RANKED=0
+ZOO_V2_BOSS=0
+ZOO_V2_TOURNAMENT=0
+```
+
+### Historical migration evidence
+
+The migration resolves exactly two additional keys, `worm` and `တီကောင်လေး (Common)`, to canonical `worm`. Both were defined in `00a79b86d1060fe9f227a68079e7fd28cd6b4893:data/animals.js`, alongside the V1 price of 5. Commit `1062b12caa139c8b9fe2ef2540756e1b04d25e8a` replaced Worm in V1. The current V2 species file contains Worm in the Common section. The aliases affect migration only.
+
+The exact legacy battle gear definitions are from `1c26a7800cd4285dc7d8f5574fd9803c1511ee2e:data/shopItems.js`. Commit `3e2b497f67e1db6a84252fba9c89ccb2428cc08c` independently shows 15 and 20 uses for the earlier `sword` and `shield` definitions. Commit `468d9ffee81474865ff5fb97e4659305154d16b7` removed combat items, effects and durability consumption. The subsequent hunting catalog and supported aliases supply no approved conversion for these seven IDs.
+
+| Original ID | Name in seven-rank definitions | Rank | Historical maximum uses |
+| --- | --- | ---: | ---: |
+| `sword1` | Rusty Sword | 1 | 15 |
+| `shield` | Old Shield | 3 | 20 |
+| `sword` | Old Sword | 2 | 15 |
+| `shield3` | Steel Shield | 3 | 35 |
+| `armor5` | Dragon Armor | 5 | 75 |
+| `blade4` | Flame Blade | 4 | 50 |
+| `sword2` | Iron Sword | 2 | 25 |
+
+### Archive and repair semantics
+
+`zooV2.legacyEquipment[originalId]` stores the historical maximum, `archived` status, and independent records for confirmed storage and equipped ownership. Storage preserves the positive integer quantity and original value from `storedItems`. Equipped ownership preserves the original zero-based positions in `items`. Durability is shared by equipment ID, so two occurrences of one ID and one `itemUses` record stay two occurrences and one durability record.
+
+The archive preserves recorded zero, exact safe integers and digit strings, including cumulative uses above the historical maximum. The seven-rank consumer used the nominal maximum for an absent or undefined equipped-use record. The archive labels that case `missing` with `historical-default` provenance. Stored quantity carries no implied remaining durability. Invalid values remain visible with their original data in quarantine. Orphaned `itemUses` records remain quarantined without creating ownership. A rank match provides no basis for conversion. The archive has no gameplay effect, redemptions or compensation. Any conversion requires explicit gameplay approval.
+
+Inventory aliases add using safe integer arithmetic. Discovery aliases collapse to one canonical record and preserve existing discovery metadata and claimed rewards. Fresh team migration takes the first three valid distinct owned species in original order. Proven duplicate slots are recorded by source position. Unknown, unowned and distinct overflow references stay visible. Legacy duplicate quarantine repair uses the original migration rules and corroborating current membership. It leaves the current team intact.
+
+Existing Zoo V2 repair works from quarantine plus the matching original source only. A Worm inventory row with an unmatched source, duplicate evidence, existing Worm ownership or discovery requires reconciliation before restoring inventory. The operator needs evidence about prior repairs and settled ownership for such cases. Discovery-only evidence can still repair the canonical discovery. Retired gear repairs archive corroborated ownership and retain malformed or ambiguous data. Repairs consume resolved quarantine entries in the same paused, fenced transaction as the repaired state and summary. Repeated apply performs zero writes once the repair is complete. Migration reports retain allowed catalog values, per-animal counts, archive ownership and durability statuses, canonical discoveries, and duplicate slots. The streaming CLI uses run-local row numbers and redacts account identifiers and raw unresolved payloads. The persisted source and quarantine retain the original values.
+
+Historical dry-run observations were 202 players, 28 potential quarantine entries affecting 19 players, 15 Worm inventory entries totaling 717, and two duplicate team slots. The synthetic fixture tests conserve 717 Worms across 15 entries. A separate authorized dry run and per-player conservation review are required for production.
+
+### Commerce gate and recovery
+
+Only the exact string `1` for both Core and Trading admits new Trade, Market and Auction commitments. An absent or malformed Trading value disables admission.
+
+| Core | Trading | Final | Commerce admission |
+| --- | --- | --- | --- |
+| 0 | 0 | 0 | Disabled |
+| 0 | 1 | 0 | Disabled |
+| 0 | 0 | 1 | Disabled |
+| 0 | 1 | 1 | Disabled |
+| 1 | 0 | 0 | Disabled |
+| 1 | 0 | 1 | Disabled |
+| 1 | 1 | 0 | Enabled |
+| 1 | 1 | 1 | Enabled |
+
+The commands and transactional services enforce admission. Existing operation receipts remain replayable by the original actor and operation kind. Authorized participants can view personal escrow with `ktrade view <id>`, `kmarket view <id>` or `kauction view <id>`. Authorized cancellations remain available subject to the existing terms, including the restriction on cancelling auctions with a valid bid. The bounded escrow worker still processes expiries, winnings, asset returns, refunds and Unique ownership restoration, with the same cutover fences, retries and backoff.
+
+### Testing Chat and rollback
+
+In a separately approved Testing Chat run, verify both languages and existing authorization, inspect personal offers as participants and outsiders, and check that disabled commands and help reflect the gate. With separate approval for Trading admission in an isolated test environment, verify Trade revisions and confirmations, Market partial fills, and Auction bidding. Disable admission with held synthetic escrows and verify permissible cancellations, expiry settlement, refunds, and Unique returns against the isolated ledger. Record manual results and sanitized totals. Trading manual acceptance and Quiz manual acceptance are **SKIPPED**. Hosted performance is **UNVERIFIED / SKIPPED**.
+
+Review every unresolved production row and confirm the future flag configuration before cutover. Review archive interpretation and rollback compatibility on a detached restored backup before approving irreversible migration. Preserve an up-to-date backup containing settled Zoo V2 inventory, the archive, receipts and open escrow. Do not restore the original V1 inventory over a settled Zoo V2 account. Roll back application code through the reviewed cutover and recovery procedure, and preserve the archive and quarantine in the rollback copy.
