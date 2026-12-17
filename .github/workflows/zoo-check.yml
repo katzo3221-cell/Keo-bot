@@ -644,3 +644,65 @@ jobs:
       - name: Remove isolated replica
         if: always()
         run: docker rm -fv keo-qualification-mongo keo-kernel-1 keo-kernel-2 || true
+
+
+  render-parity:
+    if: github.ref == 'refs/heads/integration/zoo-v2-production' && contains(github.event.head_commit.message, '[render-parity]')
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+          cache: npm
+      - name: Prepare same-revision diagnostic environments
+        run: |
+          set -euo pipefail
+          npm ci
+          docker build -t keo-render-parity - <<'DOCKER'
+          FROM node:24-bookworm@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624
+          RUN command -v python3 || (apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*)
+          RUN apt-get update && apt-get install -y --no-install-recommends fontconfig libfontconfig1 libfreetype6 fonts-dejavu-core fonts-noto-color-emoji && fc-cache -f && rm -rf /var/lib/apt/lists/*
+          DOCKER
+          mkdir -p /tmp/keo-render-parity/{host,container}
+          docker run -d --name keo-render-parity-mongo -p 127.0.0.1:27029:27029 mongo:7.0 --port 27029 --replSet rsZooPerfLoad --bind_ip_all --setParameter enableTestCommands=1
+          address='mongodb://127.0.0.1:27029/admin?directConnection=true'
+          for attempt in {1..30}; do
+            if docker exec keo-render-parity-mongo mongosh --quiet "$address" --eval 'db.adminCommand({ping:1})' >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec keo-render-parity-mongo mongosh --quiet "$address" --eval 'rs.initiate({_id:"rsZooPerfLoad",members:[{_id:0,host:"localhost:27029"}]})'
+          for attempt in {1..30}; do
+            if docker exec keo-render-parity-mongo mongosh --quiet "$address" --eval 'if (!db.hello().isWritablePrimary) quit(1)' >/dev/null 2>&1; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Capture original renderer fixtures and same-ID replay
+        run: |
+          set -euo pipefail
+          revision=$(git rev-parse HEAD)
+          output=/tmp/keo-render-parity
+          HOME=/tmp MALLOC_ARENA_MAX=2 KEO_RENDER_REVISION="$revision" node --max-old-space-size=128 --max-semi-space-size=2 scripts/test-support/zoo-render-parity-fixtures.cjs "$output/host/fixed"
+          python3 -B scripts/zoo-render-parity-probe.py "$output/host" "$revision"
+          docker run --rm --network none --cgroupns private --cpus=.15 --memory=512m --memory-swap=512m --cap-drop ALL --security-opt no-new-privileges \
+            --user "$(id -u):$(id -g)" -e HOME=/tmp -e LANG=C.UTF-8 -e MALLOC_ARENA_MAX=2 -e KEO_RENDER_REVISION="$revision" \
+            -v "$PWD:/app:ro" -v "$output/container:/results" -w /app keo-render-parity \
+            node --max-old-space-size=128 --max-semi-space-size=2 scripts/test-support/zoo-render-parity-fixtures.cjs /results/fixed
+          docker run --rm --network host --cgroupns private --cpus=.15 --memory=512m --memory-swap=512m --cap-drop ALL --security-opt no-new-privileges \
+            --user "$(id -u):$(id -g)" -e HOME=/tmp -e GIT_OPTIONAL_LOCKS=0 \
+            -v "$PWD:/app:ro" -v "$output/container:/results" -w /app keo-render-parity \
+            python3 -B scripts/zoo-render-parity-probe.py /results "$revision"
+      - name: Compare decoded pixels and retain image evidence
+        run: |
+          node scripts/test-support/zoo-render-parity-compare.cjs /tmp/keo-render-parity
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: render-parity-png-evidence
+          path: /tmp/keo-render-parity/
+      - name: Remove disposable replica
+        if: always()
+        run: docker rm -fv keo-render-parity-mongo || true
