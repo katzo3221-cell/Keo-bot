@@ -482,7 +482,21 @@ testing('real write migration is opt-in, leaves original data intact, and reruns
       claimed: ['milestone-10'], totalHunts: 20, quarantine: [{ area: 'zoo', key: 'worm', value: '15' },
         { area: 'discovery', key: 'တီကောင်လေး (Common)' }, { area: 'items', key: 'sword2', value: 31 },
         { area: 'zoo', key: 'unresolved-private-key', value: 1 }] } };
-  await mongoose.connection.db.collection('users').insertMany([source, patch]);
+  const valid = { userId: 'numeric-evidence-valid', zoo: { ant: '5' },
+    storedItems: { luck1: '2' }, items: ['bow2'], itemUses: { bow2: '6' }, balance: 1234,
+    zooV2: { ...newState(true), owned: { ant: 3 }, totalHunts: 42, claimed: ['milestone-10'],
+      discoveries: { ant: { at, source: 'hunt' } },
+      quarantine: [{ area: 'zoo', key: 'ant', value: '5' },
+        { area: 'storedItems', key: 'luck1', value: '2' }, { area: 'items', key: 'bow2', value: '6' }] } };
+  const blocked = { userId: 'numeric-evidence-blocked', zoo: { ant: 1, bee: '5' },
+    storedItems: { luck1: '1', net1: '2' }, items: ['bow2'], itemUses: { bow2: '1', x1: '8' }, balance: 987,
+    zooV2: { ...newState(true), owned: { ant: 2 }, totalHunts: 43, claimed: ['milestone-10'],
+      quarantine: [{ area: 'zoo', key: 'ant', value: '5' },
+        { area: 'zoo', key: 'bee', value: '5' }, { area: 'zoo', key: 'bee', value: '5' },
+        { area: 'zoo', key: 'rabbit', value: '3' }, { area: 'storedItems', key: 'luck1', value: '5' },
+        { area: 'storedItems', key: 'net1', value: '2' }, { area: 'storedItems', key: 'net1', value: '2' },
+        { area: 'items', key: 'bow2', value: '6' }, { area: 'items', key: 'x1', value: '8' }] } };
+  await mongoose.connection.db.collection('users').insertMany([source, patch, valid, blocked]);
   const environment = { ...process.env, ZOO_MIGRATION_URI: uri, ZOO_MIGRATION_DB: database };
   // The CLI reports every projection. Check the seeded row and the applied database directly.
   const script = ['scripts/zoo-migrate.js'];
@@ -494,12 +508,20 @@ testing('real write migration is opt-in, leaves original data intact, and reruns
     { status: 'recorded', source: 'itemUses', remaining: 31 });
   assert.doesNotMatch(dry.stdout, /quarantine-repair-fixture|unresolved-private-key|migration-test|userId/);
   assert.equal((await read(source.userId)).zooV2, undefined);
+  const rawUsers = mongoose.connection.db.collection('users');
+  for (const fixture of [valid, blocked]) {
+    const raw = await rawUsers.findOne({ userId: fixture.userId });
+    assert.deepEqual(raw.zooV2, fixture.zooV2);
+  }
   const db = mongoose.connection.db;
   const cutoverId = (await cutover.control(db)).id;
   await cutover.pause(db, cutoverId);
   assert.equal(await cutover.readCommandPlayer(db, cutoverId, User.collection.name, source.userId), null);
-  const applied = await run(process.execPath, [...script, '--apply'], { env: environment, maxBuffer: 5 * 1024 * 1024 });
-  assert.match(applied.stderr, /written [1-9][0-9]*/);
+  // Competing paused migration processes must re-read transactionally before
+  // consuming evidence; the source records must not be credited twice.
+  const applied = await Promise.all(Array.from({ length: 2 }, () =>
+    run(process.execPath, [...script, '--apply'], { env: environment, maxBuffer: 5 * 1024 * 1024 })));
+  assert.ok(applied.some(result => /written [1-9][0-9]*/.test(result.stderr)));
   const after = await read(source.userId);
   for (const [key, value] of Object.entries(source)) assert.deepEqual(after[key], value);
   assert.equal(after.zooV2.owned.fairy, 2);
@@ -515,6 +537,17 @@ testing('real write migration is opt-in, leaves original data intact, and reruns
   assert.equal(modern.zooV2.quarantine.length, 1);
   assert.deepEqual(modern.zooV2.quarantine[0], patch.zooV2.quarantine.at(-1));
   assert.equal(modern.collectedCount, 1);
+  const restored = await rawUsers.findOne({ userId: valid.userId });
+  assert.deepEqual(restored.zooV2.owned, { ant: 8 });
+  assert.deepEqual(restored.zooV2.equipment, { '011': { 15: 2 }, '012': { 6: 1 } });
+  assert.deepEqual(restored.zooV2.quarantine, []);
+  assert.deepEqual(restored.zooV2.discoveries, valid.zooV2.discoveries);
+  assert.deepEqual(restored.zooV2.claimed, valid.zooV2.claimed);
+  assert.equal(restored.zooV2.totalHunts, valid.zooV2.totalHunts);
+  for (const key of ['zoo', 'storedItems', 'items', 'itemUses', 'balance']) assert.deepEqual(restored[key], valid[key]);
+  const unresolved = await rawUsers.findOne({ userId: blocked.userId });
+  assert.deepEqual(unresolved.zooV2, blocked.zooV2);
+  for (const key of ['zoo', 'storedItems', 'items', 'itemUses', 'balance']) assert.deepEqual(unresolved[key], blocked[key]);
   const rerun = await run(process.execPath, [...script, '--apply'], { env: environment, maxBuffer: 5 * 1024 * 1024 });
   assert.match(rerun.stderr, /written 0/);
   await cutover.activate(db, await cutover.checkpoint(db));

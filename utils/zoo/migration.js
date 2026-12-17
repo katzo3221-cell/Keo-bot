@@ -111,12 +111,25 @@ function repairQuarantine(user) {
   const { archive, resolved } = legacyEquipment(user, originalState.legacyEquipment, before);
   if (Object.keys(archive).length) state.legacyEquipment = archive;
 
-  const wormEntries = new Map();
-  for (const entry of before) {
-    if (entry.area === 'zoo' && verifiedAliases.has(entry.key)) {
-      wormEntries.set(entry.key, (wormEntries.get(entry.key) ?? 0) + 1);
-    }
+  // Count evidence before any mutation. Each raw source key can justify at
+  // most one repair per area; alias keys with distinct source records remain
+  // independent. Do not let an earlier row make a duplicate appear resolved.
+  const evidenceCounts = new Map();
+  for (const { area, key } of before) {
+    if (!['zoo', 'items', 'storedItems'].includes(area) || typeof key !== 'string') continue;
+    if (!evidenceCounts.has(area)) evidenceCounts.set(area, new Map());
+    const counts = evidenceCounts.get(area);
+    counts.set(key, (counts.get(key) ?? 0) + 1);
   }
+  const uniqueEvidence = (area, key) => evidenceCounts.get(area)?.get(key) === 1;
+  const matchingString = (record, key, value) => typeof value === 'string' &&
+    quantity(value) !== null && Object.hasOwn(record ?? {}, key) && record[key] === value;
+  const equippedOccurrences = new Map();
+  for (const key of user.items ?? []) equippedOccurrences.set(key, (equippedOccurrences.get(key) ?? 0) + 1);
+  const settledEquipment = new Set([
+    ...Object.keys(originalState.equipment ?? {}),
+    ...Object.values(originalState.equipped ?? {}).map(item => item?.code),
+  ]);
   const unexplainedWorm = Object.hasOwn(originalState.owned ?? {}, 'worm') ||
     Object.hasOwn(originalState.discoveries ?? {}, 'worm');
   state.quarantine = before.filter((entry, index) => {
@@ -147,23 +160,39 @@ function repairQuarantine(user) {
       duplicates.push({ slot, id: animal });
       return false;
     }
-    if (area === 'zoo' && verifiedAliases.has(key)) {
+    if (area === 'zoo' && id) {
       const count = migrationQuantity(key, value);
-      if (!count || unexplainedWorm || wormEntries.get(key) !== 1 || !Object.hasOwn(user.zoo ?? {}, key) ||
-          migrationQuantity(key, user.zoo[key]) !== count) {
-        unresolvedRepairs.push({ area, id, reason: !count ? 'invalid-quantity' : 'unproven-worm-ownership' });
+      const worm = verifiedAliases.has(key);
+      // Worm's verified aliases may have numeric source values. For the older
+      // generic numeric-string repair, require the actual original string,
+      // not a number that the historical importer could already have credited.
+      const proven = worm
+        ? !unexplainedWorm && Object.hasOwn(user.zoo ?? {}, key) &&
+          migrationQuantity(key, user.zoo[key]) === count
+        : matchingString(user.zoo, key, value);
+      if (!count || !uniqueEvidence(area, key) || !proven) {
+        unresolvedRepairs.push({ area, id, reason: !count ? 'invalid-quantity' :
+          worm ? 'unproven-worm-ownership' : 'unproven-animal-ownership' });
         return true;
       }
-    } else if (typeof value !== 'string' || !quantity(value)) return true;
-    if (area === 'zoo' && id) {
       copy('owned');
       if (state.discoveries?.[id] == null) copy('discoveries');
       restoreInventory(state, key, value);
-      repairedAnimals[id] = safeAdd(repairedAnimals[id] ?? 0, migrationQuantity(key, value));
+      repairedAnimals[id] = safeAdd(repairedAnimals[id] ?? 0, count);
       return false;
     }
-    const item = ['storedItems', 'items'].includes(area) && findItemById(key);
+    const item = ['storedItems', 'items'].includes(area) && typeof key === 'string' && findItemById(key);
     if (!item) return true;
+    // Stored quantities and equipped uses are different source records. An
+    // itemUses entry alone is not ownership, and repeated equipped IDs have
+    // no unambiguous slot provenance in the old quarantine format.
+    const proven = area === 'storedItems'
+      ? matchingString(user.storedItems, key, value)
+      : equippedOccurrences.get(key) === 1 && matchingString(user.itemUses, key, value);
+    if (!uniqueEvidence(area, key) || !proven || settledEquipment.has(item.code)) {
+      unresolvedRepairs.push({ area, id: item.code, reason: 'unproven-equipment-ownership' });
+      return true;
+    }
     copy('equipment');
     if (!stacks.has(item.code)) {
       state.equipment[item.code] = { ...state.equipment[item.code] };

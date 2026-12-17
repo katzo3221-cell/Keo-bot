@@ -669,3 +669,69 @@ test('BUG-MIG-002: duplicate non-Worm quarantine rows cannot restore ownership t
   assert.deepEqual(result.state.quarantine, user.zooV2.quarantine);
   assert.equal(result.changed, false);
 });
+
+test('non-Worm repair retains missing, mismatching and duplicate raw source evidence', () => {
+  const ant = original.find(animal => animal.id === 'ant');
+  const row = (key, value) => ({ area: 'zoo', key, value });
+  const user = { zoo: { ant: '5', [ant.name]: '2', rabbit: '7', bee: '4', tiger: 6 },
+    zooV2: { ...newState(true), owned: { ant: 3 }, claimed: ['milestone-10'], totalHunts: 42,
+      discoveries: { ant: { at: new Date('2026-01-01T00:00:00Z'), source: 'hunt' } },
+      quarantine: [row('ant', '5'), row(ant.name, '2'), row('rabbit', '7'), row('rabbit', '8'),
+        row('bee', '9'), row('tiger', '6'), row('snail', '3'), row('unknown', '1')] } };
+  const snapshot = structuredClone(user);
+  const result = migrateUser(user);
+  assert.deepEqual(user, snapshot);
+  assert.deepEqual(result.state.owned, { ant: 10 });
+  assert.deepEqual(result.repairedAnimals, { ant: 7 });
+  assert.deepEqual(result.state.quarantine, snapshot.zooV2.quarantine.slice(2));
+  assert.equal(result.state.discoveries.ant, user.zooV2.discoveries.ant);
+  assert.equal(result.state.claimed, user.zooV2.claimed);
+  assert.equal(result.state.totalHunts, 42);
+  assert.equal(result.unresolvedRepairs.length, 5);
+  const second = migrateUser({ ...user, zooV2: result.state });
+  assert.equal(second.changed, false);
+  assert.equal(second.state, result.state);
+});
+
+test('generic equipment repair requires unique exact stored or equipped source evidence', () => {
+  const row = (area, key, value) => ({ area, key, value });
+  const quarantine = [
+    row('storedItems', 'luck1', '2'), row('items', 'bow2', '6'),
+    row('storedItems', 'net1', '4'), row('storedItems', 'net1', '4'),
+    row('storedItems', 'x1', '5'), row('storedItems', 'x2', '3'),
+    row('items', 'net2', '7'), row('items', 'net3', '8'),
+    row('items', 'x3', '9'), row('items', 'x3', '9'),
+    row('items', 'x4', '10'), row('itemUses', 'x5', '11'),
+    row('storedItems', 'luck3', '2'), row('items', 'luck4', '12'),
+    row('storedItems', 'luck5', '5'), row('items', 'luck6', '6'),
+  ];
+  const user = { storedItems: { luck1: '2', net1: '4', x1: '1', luck3: '2', luck5: 5 },
+    items: ['bow2', 'net2', 'x3', 'x4', 'x4', 'luck4', 'luck6'],
+    itemUses: { bow2: '6', net2: '1', net3: '8', x3: '9', x4: '10', x5: '11', luck4: '12', luck6: 6 },
+    zooV2: { ...newState(true), equipment: { '013': { 35: 1 } },
+      equipped: { clover: { code: '014', durability: 4 } }, quarantine, claimed: ['milestone-10'] } };
+  const snapshot = structuredClone(user);
+  const result = migrateUser(user);
+  assert.deepEqual(user, snapshot);
+  assert.deepEqual(result.state.equipment, { '011': { 15: 2 }, '012': { 6: 1 }, '013': { 35: 1 } });
+  assert.deepEqual(result.state.equipped, user.zooV2.equipped);
+  assert.deepEqual(result.state.quarantine, quarantine.slice(2));
+  assert.equal(result.state.claimed, user.zooV2.claimed);
+  assert.equal(result.unresolvedRepairs.length, 13);
+  const second = migrateUser({ ...user, zooV2: result.state });
+  assert.equal(second.changed, false);
+  assert.equal(second.state, result.state);
+});
+
+test('independent historical equipment source records can repair once into the same code', () => {
+  const user = { storedItems: { luck1: '2', bow: '1' }, items: ['bow1'], itemUses: { bow1: '7' },
+    zooV2: { ...newState(true), quarantine: [
+      { area: 'storedItems', key: 'luck1', value: '2' },
+      { area: 'storedItems', key: 'bow', value: '1' },
+      { area: 'items', key: 'bow1', value: '7' },
+    ] } };
+  const result = migrateUser(user);
+  assert.deepEqual(result.state.equipment, { '011': { 15: 3, 7: 1 } });
+  assert.deepEqual(result.state.quarantine, []);
+  assert.equal(migrateUser({ ...user, zooV2: result.state }).changed, false);
+});
