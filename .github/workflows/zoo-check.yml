@@ -552,11 +552,27 @@ jobs:
       - name: Prepare isolated fixture and runtime image
         run: |
           set -euo pipefail
-          docker build -t keo-qualification - <<'DOCKER'
-          FROM node:24-bookworm
+          docker build -t keo-qualification-original - <<'DOCKER'
+          FROM node:24-bookworm@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624
           RUN command -v python3 || (apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*)
           DOCKER
+          docker build -t keo-qualification - <<'DOCKER'
+          FROM keo-qualification-original
+          RUN apt-get update && apt-get install -y --no-install-recommends fontconfig libfontconfig1 libfreetype6 fonts-dejavu-core fonts-noto-color-emoji && fc-cache -f && rm -rf /var/lib/apt/lists/*
+          DOCKER
           docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/app" -w /app keo-qualification npm ci
+          mkdir -p /tmp/keo-kernel-qualification
+          for image in keo-qualification-original keo-qualification; do
+            status=0
+            docker run --rm --network none --cgroupns private --cpus=.15 --memory=512m --memory-swap=512m \
+              --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" -e HOME=/tmp \
+              -v "$PWD:/app:ro" -w /app "$image" env -i PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 MALLOC_ARENA_MAX=2 \
+              node --max-old-space-size=128 --max-semi-space-size=2 scripts/test-support/zoo-native-preflight.cjs \
+              > "/tmp/keo-kernel-qualification/$image.log" 2>&1 || status=$?
+            cat "/tmp/keo-kernel-qualification/$image.log"
+            echo "NATIVE_PREFLIGHT_EXIT $image $status"
+            if [[ "$image" == keo-qualification ]]; then test "$status" = 0; fi
+          done
           docker run -d --name keo-qualification-mongo -p 127.0.0.1:27029:27029 mongo:7.0 --port 27029 --replSet rsZooPerfLoad --bind_ip_all --setParameter enableTestCommands=1
           address='mongodb://127.0.0.1:27029/admin?directConnection=true'
           for attempt in {1..30}; do
