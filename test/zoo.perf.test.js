@@ -370,6 +370,26 @@ function fullFixture(){
     const phase=r.phases[name];phase.cpuStartUsec=cpu;cpu+=Math.round(phase.seconds*phase.serviceVcpu*1e6);phase.cpuEndUsec=cpu;
   }
   r.kernelEvidence.cpuUsec=cpu+100;
+  r.commandEvidence=[...expected.jobs.values()].map(j=>[j.phase,j.id,j.actor,j.kind,j.operation,'accepted',true,true,j.kind==='battle']);
+  r.integrity.receiptIdentities=[...expected.jobs.values(),expected.retry,expected.uncertain].filter(j=>j.operation).map(j=>['zoo:'+j.id,j.actor,j.operation]);
+  let clock=1000;
+  for(const name of ['fixture','cold','idle','normal','sustained','burst','drain','faults','shutdown','audit']){
+    const p=r.phases[name];p.startedMonotonic=clock;p.endedMonotonic=clock+p.seconds;clock=p.endedMonotonic;
+  }
+  const fp=r.phases.faults;
+  r.faults.postFaultDrainTimeline={startedMonotonic:fp.startedMonotonic+10,endedMonotonic:fp.startedMonotonic+135,
+    cpuStartUsec:fp.cpuStartUsec+500000,cpuEndUsec:fp.cpuStartUsec+6750000};
+  r.firstBattle.wallMs=20;r.firstBattle.latencyMs=15;
+  r.faults.originalReplay=structuredClone(r.firstBattle);
+  for(const c of [r.phases.cold.commands,r.phases.cold.byKind.battle])c.p50Ms=c.p95Ms=c.p99Ms=20;
+  r.exitScope={nonce:'a'.repeat(64),inode:1234,bootId:'12345678-1234-1234-1234-123456789abc'};
+  ctx.reportDigest='b'.repeat(64);
+  ctx.exitEvidence={schema:1,complete:true,observerOutside:true,controllerExited:true,exitCode:0,reportSha256:ctx.reportDigest,
+    commit,nonce:r.exitScope.nonce,bootId:r.exitScope.bootId,childInode:1234,parentInode:2345,finalParentInode:2345,
+    childVerified:true,scopeChecks:200000,maxGapMs:100,observerStartMonotonic:999,observerEndMonotonic:clock+1,
+    cpuMax:r.kernelCpu,memoryMax:String(r.kernelMemoryBytes),initialPeakBytes:0,observedPeakBytes:r.peakBytes,
+    finalPeakBytes:r.peakBytes,initialCpuUsec:0,observedCpuUsec:r.kernelEvidence.cpuUsec,finalCpuUsec:r.kernelEvidence.cpuUsec,
+    finalPopulated:0,finalMembers:0,finalDescendants:0,finalDyingDescendants:0};
   return {r,ctx};
 }
 test('full controller requires external validation and an exact approved profile',()=>{
@@ -392,10 +412,21 @@ test('full controller rejects incomplete, contradictory and strict boundary evid
     [r=>r.integrity.proofReceipts[0].outcomeDigest='a'.repeat(64),'explicit-replay-evidence'],
     [r=>delete r.faults.uncertainReplay.commandIdentity,'explicit-replay-evidence'],
     [r=>r.faults.beforeRestart.pool.uncertainCommitFailures=0,'fault-evidence'],[r=>r.faults.postFaultDrain.collectors=1,'fault-evidence'],
+    [r=>r.faults.postFaultDrainSeconds=10000,'post-fault-timeline'],[r=>delete r.faults.postFaultDrainTimeline,'post-fault-timeline'],
+    [r=>r.faults.postFaultDrainTimeline.cpuEndUsec=r.phases.faults.cpuEndUsec+1,'post-fault-timeline'],
+    [r=>r.phases.shutdown.startedMonotonic=r.phases.faults.startedMonotonic,'post-fault-timeline'],
     [r=>r.faults.postFaultDrainSeconds=124.999,'fault-evidence'],[r=>delete r.faults.postFaultDrainSeconds,'fault-evidence'],
     [r=>r.faults.checks.canvasFallback=false,'fault-recovery'],[r=>r.faults.beforeRestart.renders.fallback=2,'fault-evidence'],
     [r=>r.gracefulShutdown=false,'graceful-shutdown'],[r=>r.integrity.missingExpectedReceipts=1,'integrity'],
-    [r=>r.integrity.normalReceipts--,'full-ledger-reconciliation'],[r=>r.phases.idle.peakBytes=160000000,'idle-memory'],
+    [r=>r.integrity.normalReceipts--,'full-ledger-reconciliation'],
+    [r=>{const n=r.integrity.battles;r.normalExpectedReceipts=r.integrity.normalReceipts=n;r.expectedReceipts=r.integrity.expectedReceipts=r.integrity.receipts=r.integrity.matchedReceipts=n+2;},'operation-receipt-reconciliation'],
+    [r=>r.integrity.receiptIdentities.pop(),'operation-receipt-reconciliation'],
+    [r=>r.integrity.receiptIdentities[0][1]='other','operation-receipt-reconciliation'],
+    [r=>r.commandEvidence.find(x=>x[4]==='hunt')[5]='cooldown','operation-receipt-reconciliation'],
+    [r=>r.phases.cold.commands.p95Ms=5000,'cold-response-p95'],
+    [r=>r.firstBattle.wallMs=2000,'cold-response-p95'],
+    [r=>r.acceptance.failed.push('absolute-memory-limit'),'full-mode-not-completed'],
+    [r=>r.acceptance.failed='external-validation-required','full-mode-not-completed'],[r=>r.phases.idle.peakBytes=160000000,'idle-memory'],
     [r=>r.phases.normal.peakBytes=200000000,'normal-memory'],[r=>r.phases.sustained.peakBytes=250000000,'sustained-memory'],
     [r=>{r.peakBytes=300000000;r.kernelEvidence.peakBytes=300000000;},'absolute-memory-limit'],
     [r=>r.phases.sustained.serviceVcpu=.06,'sustained-cpu'],[r=>r.phases.sustained.commands.p95Ms=2000,'response-p95'],
@@ -408,4 +439,28 @@ test('full controller rejects incomplete, contradictory and strict boundary evid
   for(const [mutate,code] of cases){const {r,ctx}=fullFixture();mutate(r);const result=fullAcceptance(r,ctx);
     assert.equal(result.decision,'NOT ACCEPTED',code);assert.ok(result.failed.includes(code),code+': '+JSON.stringify(result));}
   assert.equal(fullAcceptance(null,{}).decision,'NOT ACCEPTED');
+});
+
+test('full controller requires independently retained scope peak through process exit',()=>{
+  for(const mutate of [
+    c=>delete c.exitEvidence,c=>c.exitEvidence.finalPeakBytes=300000000,c=>c.exitEvidence.finalPeakBytes--,
+    c=>c.exitEvidence.reportSha256='c'.repeat(64),c=>c.exitEvidence.finalMembers=1,c=>c.exitEvidence.finalPopulated=1,
+    c=>c.exitEvidence.finalDyingDescendants=1,c=>c.exitEvidence.childInode++,c=>c.exitEvidence.finalParentInode++,
+    c=>c.exitEvidence.observerOutside=false,c=>c.exitEvidence.controllerExited=false,c=>c.exitEvidence.exitCode=1,
+    c=>c.exitEvidence.finalCpuUsec--,c=>c.exitEvidence.maxGapMs=2001,c=>c.exitEvidence.observerEndMonotonic=0
+  ]){
+    const {r,ctx}=fullFixture();mutate(ctx);
+    const result=fullAcceptance(r,ctx);assert.equal(result.decision,'NOT ACCEPTED');assert.ok(result.failed.includes('post-exit-kernel-evidence'),JSON.stringify(result));
+  }
+});
+test('receipt reconciliation preserves read-only, cooldown and same-team accepted receipts',()=>{
+  const {r,ctx}=fullFixture();
+  const row=r.commandEvidence.find(x=>x[4]==='hunt'&&x[0]==='sustained');
+  row[5]='cooldown';row[7]=false;
+  for(const c of [r.phases.sustained.commands,r.phases.sustained.byKind.hunt]){
+    c.accepted--;c.rejected++;c.responded--;c.cooldowns++;c.unrespondedCooldowns++;
+  }
+  r.integrity.receiptIdentities=r.integrity.receiptIdentities.filter(x=>x[0]!=='zoo:'+row[1]);
+  r.normalExpectedReceipts--;r.integrity.normalReceipts--;r.expectedReceipts--;r.integrity.expectedReceipts--;r.integrity.receipts--;r.integrity.matchedReceipts--;
+  assert.equal(fullAcceptance(r,ctx).decision,'PASSED',JSON.stringify(fullAcceptance(r,ctx)));
 });

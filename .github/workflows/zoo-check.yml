@@ -543,7 +543,7 @@ jobs:
 
 
   kernel-qualification:
-    if: github.ref == 'refs/heads/integration/zoo-v2-production' && contains(github.event.head_commit.message, '[kernel-qualification]')
+    if: github.ref == 'refs/heads/integration/zoo-v2-production' && (contains(github.event.head_commit.message, '[kernel-qualification]') || contains(github.event.head_commit.message, '[full-validator-proof]'))
     runs-on: ubuntu-latest
     timeout-minutes: 22
     steps:
@@ -589,6 +589,7 @@ jobs:
           done
           exit 1
       - name: Repeated protected short kernel qualification and recovery
+        if: contains(github.event.head_commit.message, '[kernel-qualification]')
         run: |
           set -euo pipefail
           mkdir -p /tmp/keo-kernel-qualification
@@ -637,6 +638,37 @@ jobs:
           console.log('KERNEL_PARITY',JSON.stringify({schedule:a.normalScheduleDigest,ledger:a.integrity.normalLedgerDigest,png:a.normalRenderDigest}));
           NODE
           test "$failures" = 0
+      - name: Protected short controller exit and receipt proof
+        if: contains(github.event.head_commit.message, '[full-validator-proof]')
+        run: |
+          set -euo pipefail
+          sudo python3 -B scripts/zoo-perf-observe-exit.py --image keo-qualification \
+            --out /tmp/keo-kernel-qualification/exit-proof --uid "$(id -u)" --gid "$(id -g)" --expected-commit "$(git rev-parse HEAD)"
+          node - <<'NODE'
+          const assert=require('node:assert/strict');
+          const fs=require('node:fs'),{createHash}=require('node:crypto');
+          const {expectedSchedule,validOperationLedger,validTimeline,validColdLatency,validFaults,validPngs,validReplayEvidence,fullAcceptance}=require('./scripts/test-support/zoo-full-acceptance.cjs');
+          const {validExitEvidence}=require('./scripts/test-support/zoo-exit-evidence.cjs');
+          const path='/tmp/keo-kernel-qualification/exit-proof/';
+          const bytes=fs.readFileSync(path+'report.json'),r=JSON.parse(bytes),e=require(path+'observer.json');
+          const expected=expectedSchedule(4.5,{players:64,normal:20,normalRate:1,sustained:30});
+          assert.equal(r.qualification.decision,'PASS',JSON.stringify(r.qualification.failures));
+          assert.equal(r.acceptance.decision,'NOT ACCEPTED');
+          assert.equal(fullAcceptance(r,{}).decision,'NOT ACCEPTED');
+          assert.equal(r.measurementComplete,true);
+          assert.equal(r.normalScheduleDigest,expected.normalDigest);
+          assert.equal(r.scheduleDigest,expected.digest);
+          assert.ok(validExitEvidence(r,e,{exitCode:1,reportDigest:createHash('sha256').update(bytes).digest('hex')}),'post-exit proof');
+          assert.ok(validOperationLedger(r,expected),'operation ledger reconciliation');
+          assert.ok(validTimeline(r),'post-fault timeline');
+          assert.ok(validColdLatency(r),'cold response evidence');
+          assert.ok(validPngs(r,expected),'native PNG evidence');
+          assert.ok(validFaults(r),'fault and natural drain evidence');
+          assert.ok(validReplayEvidence(r,expected.cold,expected.uncertain),'explicit replay');
+          assert.equal(r.normalRenderDigestCount,32);
+          assert.equal(r.integrity.violations && Object.keys(r.integrity.violations).length,0);
+          console.log('FULL_VALIDATOR_PROOF',JSON.stringify({commit:r.commit,decision:r.acceptance.decision,exit:e,phases:Object.fromEntries(Object.entries(r.phases).map(([k,p])=>[k,{seconds:p.seconds,peakBytes:p.peakBytes,serviceVcpu:p.serviceVcpu,commands:p.commands}])),faults:r.faults.checks,drain:r.faults.postFaultDrainSeconds,receipts:r.integrity.receipts,normalReceipts:r.integrity.normalReceipts,missing:r.integrity.missingExpectedReceipts,ledger:r.integrity.ledgerDigest}));
+          NODE
       - uses: actions/upload-artifact@v4
         if: always()
         with:

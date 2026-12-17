@@ -242,6 +242,7 @@ function fullAcceptance(report,{approval,approvalDigest,expectedCommit,exitCode,
       a?.battles===pngCount&&a?.matchedReceipts===a?.receipts,'full-ledger-reconciliation');
     add(r.manualAcceptance?.trading==='SKIPPED'&&r.manualAcceptance?.quiz==='SKIPPED','manual-acceptance-scope');
   }catch(error){failed.push('malformed-full-evidence');}
-  return {decision:failed.length?'NOT ACCEPTED':'PASSED',failed:[...new Set(failed)]};
+  return {decision:failed.length?'NOT ACCEPTED':'PASSED',failed:[...new Set(failed)],
+    ...(validExitEvidence(report,exitEvidence,{reportDigest,exitCode})?{exactPeakThroughExitBytes:exitEvidence.finalPeakBytes}:{})};
 }
 module.exports={fullAcceptance,validApproval,expectedSchedule,validReplayEvidence,validPngs,validFaults,validTimeline,validColdLatency,validOperationLedger};
