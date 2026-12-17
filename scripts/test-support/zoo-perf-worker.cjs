@@ -16,10 +16,20 @@ if (!process.send || process.env.DISCORD_TOKEN !== 'isolated-zoo-performance' ||
   throw new Error('Synthetic transport is isolated to the verified performance target');
 }
 
+const detailed = process.env.KEO_PERF_MEMORY_DETAIL === '1';
+const cacheExperiment = process.env.KEO_PERF_RELEASE_CACHE;
+if ((detailed || cacheExperiment) && target.mode !== 'local') throw Error('Memory profiles require local isolation');
+const checkpoints = {};
+const checkpoint = name => {
+  if (detailed) checkpoints[name] = require('./zoo-memory-profile.cjs').heapSnapshot();
+};
+checkpoint('pre-dependencies');
 const load = name => require(join(process.env.KEO_PERF_APP, 'node_modules', name));
 const mongoose = load('mongoose');
+checkpoint('mongoose-loaded');
 load('dotenv').config = () => ({ parsed: {} });
 const { Client, REST } = load('discord.js');
+checkpoint('discord-loaded');
 const scope = new AsyncLocalStorage();
 const random = require(join(process.env.KEO_PERF_APP, 'utils/zoo/random'));
 const originalSeed = random.seed;
@@ -125,7 +135,9 @@ mongoose.connect = async (uri, options) => {
   // This override can only be reached inside the validated synthetic preload.
   const pool4 = process.env.KEO_PERF_EXPERIMENT_POOL4 === '1';
   if (pool4 && target.mode !== 'local') throw Error('Memory probe requires local target');
+  checkpoint('application-modules-loaded');
   await mongooseConnect(uri, { ...options, ...(pool4 ? { maxPoolSize: 4 } : {}), monitorCommands: true });
+  checkpoint('database-connected');
   if (connecting) performance.measure('perf.verified-db-connect', { start: before, end: performance.now() });
   return mongoose;
 };
@@ -139,6 +151,7 @@ Client.prototype.login = async function (token) {
   this.emit('clientReady', this);
   loop.enable();
   connecting = false;
+  checkpoint('application-ready');
   process.send({ phase: 'ready', startupMs: process.uptime() * 1000,
     timings: Object.fromEntries(performance.getEntriesByType('measure').map(row => [row.name, row.duration])) });
   return 'isolated-zoo-performance';
@@ -165,6 +178,13 @@ channel('keo.zoo.render').subscribe(row => {
   renders.requested++;
   if (event === 'rendered') {
     renders.png++;
+    if (cacheExperiment) setImmediate(() => {
+      const renderer = require(join(process.env.KEO_PERF_APP, 'utils/zoo/render'));
+      if (renderer.releaseIdleCache()) {
+        renders.cacheReleases = (renders.cacheReleases ?? 0) + 1;
+        if (cacheExperiment === 'release-cache-gc') global.gc();
+      }
+    });
     renders.cacheHits += Number(row.cacheHit);
     push(pngSizes, row.pngBytes);
     push(encodeTimes, row.encodeMs);
@@ -251,6 +271,7 @@ process.on('message', async packet => {
       const heap = process.memoryUsage();
       const v8 = getHeapStatistics();
       result = { heap, resident: residentBreakdown(), heapPhysical: v8.total_physical_size,
+        ...(detailed ? { heapSpaces: require('./zoo-memory-profile.cjs').heapSnapshot().spaces, checkpoints } : {}),
         canvasLoaded: Object.keys(require.cache).some(path => /[\\/]@napi-rs[\\/]canvas[\\/]/.test(path)),
         otherResidentEstimate: Math.max(0, heap.rss - heap.heapTotal - heap.external),
         resources: process.getActiveResourcesInfo(),

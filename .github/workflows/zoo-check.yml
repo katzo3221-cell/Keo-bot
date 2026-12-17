@@ -24,6 +24,10 @@ on:
         description: Compare the measured runtime settings against the control
         type: boolean
         default: false
+      memory_detail:
+        description: Run mapping profiles and repeated lifecycle/controller probes
+        type: boolean
+        default: false
 
 permissions:
   contents: read
@@ -365,3 +369,71 @@ jobs:
       - name: Remove isolated comparison replica
         if: always()
         run: docker rm -fv keo-runtime-comparison || true
+
+  memory-detail:
+    if: github.ref == 'refs/heads/integration/zoo-v2-production' && (inputs.memory_detail || contains(github.event.head_commit.message, '[memory-detail]'))
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - run: npm ci
+      - name: Start disposable replica
+        run: |
+          set -euo pipefail
+          fixture=keo-memory-detail
+          docker run -d --name "$fixture" -p 127.0.0.1:27029:27029 mongo:7.0 --port 27029 --replSet rsZooPerfLoad --bind_ip_all --setParameter enableTestCommands=1
+          address='mongodb://127.0.0.1:27029/admin?directConnection=true'
+          for attempt in {1..30}; do
+            if docker exec "$fixture" mongosh --quiet "$address" --eval 'db.adminCommand({ping:1})' >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec "$fixture" mongosh --quiet "$address" --eval 'rs.initiate({_id:"rsZooPerfLoad",members:[{_id:0,host:"localhost:27029"}]})'
+          for attempt in {1..30}; do
+            if docker exec "$fixture" mongosh --quiet "$address" --eval 'if (!db.hello().isWritablePrimary) quit(1)' >/dev/null 2>&1; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Repeated identical workload, controller and cache probes
+        run: |
+          set -euo pipefail
+          for item in mapping-profile stat-legacy:1 stat-compact:1 release-cache:1 controller-jitless:1 controller-jitless:2 release-cache:2 stat-compact:2 stat-legacy:2 release-cache-gc; do
+            variant="${item%%:*}"
+            output="/tmp/keo-memory-detail/$item"
+            flags=()
+            nodeflags=()
+            if [[ "$variant" == mapping-profile ]]; then flags=(--memory-detail); fi
+            if [[ "$variant" == controller-jitless ]]; then nodeflags=(--jitless --max-old-space-size=64 --max-semi-space-size=1); fi
+            status=0
+            node "${nodeflags[@]}" scripts/zoo-perf.js --mode local --idle 4 --normal 8 --sustained 12 --drain 4 --normal-rate 1 --rate 4.5 --players 64 --seed keo-zoo-perf-v1 --memory-experiment "$variant" "${flags[@]}" --out "$output" || status=$?
+            test "$status" = 1
+            node - "$output/report.json" "$item" <<'NODE'
+          const assert = require('node:assert/strict');
+          const r = require(process.argv[2]);
+          assert.equal(r.worktreeModified,false);
+          assert.ok(r.acceptance.failed.includes('exact-kernel-peak-required'));
+          assert.ok(r.acceptance.failed.includes('diagnostic-memory-experiment'));
+          assert.ok(!r.failure && r.gracefulShutdown);
+          assert.deepEqual(r.integrity.violations,{});
+          assert.equal(r.latest.renders.maxActive,1);
+          assert.equal(r.latest.renders.fallback,0);
+          console.log('MEMORY_DETAIL',JSON.stringify({variant:process.argv[3],commit:r.commit,node:r.node,
+            initial:r.initial.heap,cold:r.coldApplication.heap,
+            checkpoints:r.initial.checkpoints,peakBytes:r.peakBytes,
+            phases:Object.fromEntries(Object.entries(r.phases).map(([k,v])=>[k,{peak:v.peakBytes,average:v.averageBytes,bot:v.peakBotRssBytes,controller:v.peakControllerRssBytes,cpu:v.serviceVcpu,p95:v.commands?.p95Ms,attempted:v.commands?.attempted}])),
+            renders:r.latest.renders,acceptance:r.acceptance}));
+          NODE
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: memory-mapping-and-repeat-probes
+          path: /tmp/keo-memory-detail/
+      - name: Remove isolated replica
+        if: always()
+        run: docker rm -fv keo-memory-detail || true

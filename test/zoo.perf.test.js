@@ -5,7 +5,7 @@ const { test } = require('node:test');
 const { createMemoryGuard } = require('../utils/zoo/memory');
 const memory = require('../utils/zoo/memory');
 const { targetFor, verifyTarget } = require('../scripts/test-support/zoo-perf-target.cjs');
-const { acceptance, options, random, summarize } = require('../scripts/zoo-perf');
+const { acceptance, options, random, summarize, parseProcStat } = require('../scripts/zoo-perf');
 
 test('memory protection uses exact decimal boundaries and hysteresis', () => {
   let bytes = 249_999_999;
@@ -192,4 +192,51 @@ test('kernel scope proof refuses missing counters, shared cgroups and excluded c
   assert.throws(() => memoryCounters(read), /kernel memory counter/);
   values['memory.peak'] = '999999';
   assert.throws(() => memoryCounters(read), /inconsistent/);
+});
+
+test('compact proc parser matches original exact RSS and CPU including unusual comm', () => {
+  const fields = ['S',...Array.from({length:40},(_,i)=>String(i+1))];
+  fields[11]='101'; fields[12]='27'; fields[21]='12345';
+  const row = Buffer.from('42 (weird ) command) '+fields.join(' ')+'\n');
+  assert.deepEqual(parseProcStat(row,row.length,4096,10),{cpu:1280,rss:12345*4096});
+  const actual = require('node:fs').readFileSync('/proc/self/stat');
+  const entries = actual.toString().slice(actual.toString().lastIndexOf(') ')+2).split(' ',22);
+  assert.deepEqual(parseProcStat(actual,actual.length,4096,10),{cpu:(+entries[11]+ +entries[12])*10,rss:+entries[21]*4096});
+});
+
+test('memory mapping profiles group native files and anonymous pages without paths', () => {
+  const { parseMappings } = require('../scripts/test-support/zoo-memory-profile.cjs');
+  const rows = parseMappings('1000-2000 r-xp 00000000 08:01 1 /private/path/canvas.node\nRss: 8 kB\nPss: 4 kB\n2000-3000 rw-p 00000000 00:00 0\nRss: 3 kB\nAnonymous: 3 kB\n');
+  assert.equal(rows[0].label,'canvas.node');
+  assert.equal(rows[0].Rss,8192);
+  assert.equal(rows[1].Anonymous,3072);
+  assert.ok(!JSON.stringify(rows).includes('/private'));
+});
+
+test('idle cache release retains pixel-identical PNG and never interrupts an active encode', async t => {
+  const renderer = require('../utils/zoo/render');
+  const canvas = require('@napi-rs/canvas');
+  const original = canvas.createCanvas;
+  t.mock.method(memory, 'memoryPressure', () => 'normal');
+  assert.equal(renderer.releaseIdleCache(),true);
+  const gate = Promise.withResolvers(), started = Promise.withResolvers();
+  let encodes=0;
+  t.mock.method(canvas,'createCanvas',(...args)=>{
+    const view=original(...args);
+    return {getContext:(...options)=>view.getContext(...options), async encode(...options) {
+      if (++encodes===1) { started.resolve(); await gate.promise; }
+      return view.encode(...options);
+    }};
+  });
+  const outcome={winner:0,rounds:21,teams:[[{id:'ant',hp:4,maxHp:10}]]};
+  const first=renderer.render(outcome);
+  await started.promise;
+  assert.equal(renderer.releaseIdleCache(),false);
+  gate.resolve();
+  const png=await first;
+  assert.ok(png?.length>0);
+  assert.equal(renderer.releaseIdleCache(),true);
+  const again=await renderer.render(outcome);
+  assert.deepEqual(again,png);
+  assert.equal(encodes,2);
 });

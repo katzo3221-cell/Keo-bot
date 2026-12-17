@@ -233,6 +233,15 @@ async function drain() {
   }
 }
 
+// Only release references between jobs; never disturb an in-flight draw/encode.
+function releaseIdleCache() {
+  if (busy || activeRenders || queue.length) return false;
+  sprites.clear();
+  surface = undefined;
+  lastPng = undefined;
+  return true;
+}
+
 function render(outcome) {
   const limit = pressureLimits().queue;
   if (!limit) {
@@ -255,4 +264,4 @@ function render(outcome) {
   });
 }
 
-module.exports = { render, reportBattleRender };
+module.exports = { render, reportBattleRender, releaseIdleCache };

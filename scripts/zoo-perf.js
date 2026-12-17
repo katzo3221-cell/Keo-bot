@@ -42,7 +42,7 @@ function options(argv) {
   const names = ['mode', 'database', 'seed', 'out', 'app', 'rate', 'normal-rate', 'weights', 'idle', 'normal', 'sustained', 'drain', 'players', 'memory-experiment'];
   const { values } = parseArgs({ args: argv, options: {
     ...Object.fromEntries(names.map(name => [name, { type: 'string' }])),
-    faults: { type: 'boolean' }, 'retain-local': { type: 'boolean' }, profile: { type: 'boolean' },
+    faults: { type: 'boolean' }, 'retain-local': { type: 'boolean' }, profile: { type: 'boolean' }, 'memory-detail': { type: 'boolean' },
   } });
   const mode = values.mode ?? 'budget';
   const database = values.database ?? (mode === 'hosted' ? undefined : 'zoo_perf_' + randomBytes(6).toString('hex'));
@@ -60,9 +60,11 @@ function options(argv) {
   if (memoryExperiment !== undefined) {
     assert.ok(mode === 'local' && Object.values(phases).every(seconds => seconds <= 60) &&
       !values.profile && !values.faults && !values['retain-local'] &&
-      ['control','pool4','arena2','young2','controller-small'].includes(memoryExperiment),
+      ['control','pool4','arena2','young2','controller-small','stat-legacy','stat-compact','release-cache','release-cache-gc','controller-jitless','mapping-profile'].includes(memoryExperiment),
       'Memory experiments require a short disposable local diagnostic run');
   }
+  assert.ok(!values['memory-detail'] || (mode === 'local' && memoryExperiment === 'mapping-profile'),
+    'Detailed memory profiles are diagnostic-only');
   const rate = Number(values.rate ?? 4.5);
   const normalRate = Number(values['normal-rate'] ?? 0.5);
   assert.ok(rate >= 0.1 && rate <= 10 && normalRate >= 0.1 && normalRate <= 5, 'Invalid throughput');
@@ -79,7 +81,7 @@ function options(argv) {
   const kernelEvidence = kernel ? validateDedicatedScope() : undefined;
   const port = Number(process.env.PORT ?? 10000);
   if (mode === 'hosted') assert.ok(Number.isInteger(port) && port >= 1024 && port <= 65535, 'Invalid Render health port');
-  return { target, app, phases, rate, normalRate, players, weights, kernel, cpu, port, memory: memory || null, memoryExperiment, kernelEvidence,
+  return { target, app, phases, rate, normalRate, players, weights, kernel, cpu, port, memory: memory || null, memoryExperiment, kernelEvidence, memoryDetail: values['memory-detail'],
     seed: values.seed ?? 'keo-zoo-perf-v1', out: resolve(values.out ?? join('/tmp', database)),
     faults: values.faults, profile: values.profile, drop: mode !== 'hosted' && !values['retain-local'] };
 }
@@ -112,22 +114,60 @@ function openProcessFiles(pid) {
   }
 }
 
-function processGroup(pid, { pageBytes, tickMs, buffer }, files, includeChildren = true) {
+// /proc/stat's comm field can contain spaces and closing parentheses.
+function parseProcStat(buffer, size, pageBytes, tickMs) {
+  let i = size - 1;
+  while (i >= 0 && buffer[i] !== 41) i--;
+  if (i < 0) return { cpu: 0, rss: 0 };
+  i += 2; // field 3, process state
+  let field = 3, user = 0, system = 0;
+  while (i < size && field <= 24) {
+    while (buffer[i] === 32) i++;
+    const start = i;
+    while (i < size && buffer[i] !== 32 && buffer[i] !== 10) i++;
+    if (field === 14 || field === 15 || field === 24) {
+      let n = 0, sign = 1, j = start;
+      if (buffer[j] === 45) { sign = -1; j++; }
+      if (j >= i) return { cpu: 0, rss: 0 };
+      for (; j < i; j++) {
+        const digit = buffer[j] - 48;
+        if (digit < 0 || digit > 9) return { cpu: 0, rss: 0 };
+        n = n * 10 + digit;
+      }
+      n *= sign;
+      if (field === 14) user = n;
+      else if (field === 15) system = n;
+      else return { cpu: (user + system) * tickMs, rss: Math.max(0,n) * pageBytes };
+    }
+    if (i === start) return { cpu: 0, rss: 0 };
+    field++;
+  }
+  return { cpu: 0, rss: 0 };
+}
+
+function processGroup(pid, { pageBytes, tickMs, buffer, compact }, files, includeChildren = true) {
   if (!pid) return { cpu: 0, rss: 0 };
   try {
-    const stat = files?.stat === undefined ? readFileSync(`/proc/${pid}/stat`, 'utf8') :
-      buffer.toString('utf8', 0, readSync(files.stat, buffer, 0, buffer.length, 0));
-    const entries = stat.slice(stat.lastIndexOf(') ') + 2).split(' ', 22);
-    if (entries.length < 22) return { cpu: 0, rss: 0 };
-    const group = { cpu: (Number(entries[11]) + Number(entries[12])) * tickMs,
-      rss: Math.max(0, Number(entries[21])) * pageBytes };
+    let group;
+    if (compact) {
+      const bytes = files?.stat === undefined ? readFileSync(`/proc/${pid}/stat`) : buffer;
+      const size = files?.stat === undefined ? bytes.length : readSync(files.stat, buffer, 0, buffer.length, 0);
+      group = parseProcStat(bytes,size,pageBytes,tickMs);
+    } else {
+      const stat = files?.stat === undefined ? readFileSync(`/proc/${pid}/stat`, 'utf8') :
+        buffer.toString('utf8', 0, readSync(files.stat, buffer, 0, buffer.length, 0));
+      const entries = stat.slice(stat.lastIndexOf(') ') + 2).split(' ', 22);
+      if (entries.length < 22) return { cpu: 0, rss: 0 };
+      group = { cpu: (Number(entries[11]) + Number(entries[12])) * tickMs,
+        rss: Math.max(0, Number(entries[21])) * pageBytes };
+    }
     if (!includeChildren || !descendantsAvailable) return group;
     const size = files?.children === undefined ? buffer.length : readSync(files.children, buffer, 0, buffer.length, 0);
     if (!size) return group;
     const children = size === buffer.length ? readFileSync(`/proc/${pid}/task/${pid}/children`, 'utf8') :
       buffer.toString('utf8', 0, size);
     for (const child of children.trim().split(/\s+/).filter(Boolean)) {
-      const item = processGroup(child, { pageBytes, tickMs, buffer });
+      const item = processGroup(child, { pageBytes, tickMs, buffer, compact });
       group.cpu += item.cpu;
       group.rss += item.rss;
     }
@@ -140,7 +180,7 @@ function processGroup(pid, { pageBytes, tickMs, buffer }, files, includeChildren
 
 function monitoring(config, report, abort, pressureUpdate) {
   const getconf = key => Number(execFileSync('getconf', [key], { encoding: 'utf8' }).trim());
-  const units = { pageBytes: getconf('PAGESIZE'), tickMs: 1000 / getconf('CLK_TCK'), buffer: Buffer.alloc(4096) };
+  const units = { pageBytes: getconf('PAGESIZE'), tickMs: 1000 / getconf('CLK_TCK'), buffer: Buffer.alloc(4096), compact: config.memoryExperiment === 'stat-compact' };
   assert.ok(units.pageBytes > 0 && units.tickMs > 0, 'Linux process accounting units are unavailable');
   const controllerStat = { stat: openSync('/proc/self/stat', 'r') };
   let child, files, stopped, lastCpu, lastAt, phase, closedCpu = 0, last = 0, credit, interval;
@@ -346,7 +386,7 @@ async function main() {
     kernelEnforced: config.kernel, kernelCpu: config.cpu, kernelMemoryBytes: config.memory,
     kernelEvidence: config.kernelEvidence && { ...config.kernelEvidence, complete: true, childrenVerified: false }, seed: config.seed, players: config.players,
     memoryExperiment: config.memoryExperiment, controllerExecArgv: process.execArgv,
-    botRuntime: botRuntime(config.memoryExperiment),
+    botRuntime: botRuntime(config.memoryExperiment), memoryProfiles: config.memoryDetail ? {} : undefined,
     allocation, phasesRequested: config.phases, weights: config.weights, targetRates: { normal: config.normalRate, sustained: config.rate },
     phases: {}, faults: {}, manualAcceptance: { trading: 'SKIPPED', quiz: 'SKIPPED' },
     peakBytes: 0, peakBotRssBytes: 0, peakControllerRssBytes: 0, governorPauses: 0,
@@ -366,6 +406,7 @@ async function main() {
   });
   const env = { PATH: process.env.PATH, LANG: 'C.UTF-8', KEO_PERF_MODE: target.mode, KEO_PERF_DATABASE: target.database,
     KEO_PERF_PROFILE: config.profile ? '1' : '0', KEO_PERF_SEED: config.seed,
+    ...(config.memoryDetail ? { KEO_PERF_MEMORY_DETAIL: '1' } : {}),
     KEO_PERF_APP: config.app, ...(target.mode === 'hosted' ? {
       KEO_PERF_HOST: target.host, KEO_PERF_REPLICA: target.replica, KEO_PERF_CONFIRM: target.database,
       KEO_PERF_ATLAS_URI: process.env.KEO_PERF_ATLAS_URI,
@@ -377,6 +418,12 @@ async function main() {
   const scheduled = new Map();
   const rand = random(config.seed);
   let lastBattle;
+  function profileMemory(name) {
+    if (!config.memoryDetail) return;
+    const { heapSnapshot, mappings } = require('./test-support/zoo-memory-profile.cjs');
+    const controller = { ...heapSnapshot(), mappings: mappings(process.pid) };
+    report.memoryProfiles[name] = { controller, bot: bot?.pid && bot.exitCode === null ? { mappings: mappings(bot.pid) } : undefined };
+  }
   function startPhase(name) { controls.begin(name); startedPhase = name; }
   function endPhase(rows) {
     const record = controls.end();
@@ -534,6 +581,7 @@ async function main() {
       }).listen(config.port, '0.0.0.0');
       await once(health, 'listening');
     }
+    profileMemory('controller-start');
     startPhase('fixture');
     if (abort.signal.aborted) throw Error('aborted-before-fixture');
     marker = (await fixture('seed', { players: config.players })).cutoverId;
@@ -543,10 +591,12 @@ async function main() {
     startPhase('cold');
     report.startup = await boot();
     report.initial = await call('sample');
+    profileMemory('bot-ready');
     const cold = [await dispatch(request('battle'))];
     report.firstBattle = cold[0];
     endPhase(cold);
     report.coldApplication = await call('sample');
+    profileMemory('first-battle');
 
     for (const phase of ['idle', 'normal', 'sustained', 'burst', 'drain']) {
       if (abort.signal.aborted) break;
@@ -571,6 +621,7 @@ async function main() {
       const current = await call('sample');
       if (current.heap) report.latest = current;
       record.application = current;
+      profileMemory(phase);
     }
 
     if (config.faults && !abort.signal.aborted && lastBattle) {
@@ -642,4 +693,4 @@ if (require.main === module) main().catch(() => {
   process.exitCode = 2;
 });
 
-module.exports = { options, random, summarize, acceptance };
+module.exports = { options, random, summarize, acceptance, parseProcStat };
