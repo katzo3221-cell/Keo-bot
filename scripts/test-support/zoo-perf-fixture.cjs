@@ -76,6 +76,7 @@ async function audit(db, scheduled, { drop, normalOperationIds, proofOperationId
   const proofIds=new Set(proofOperationIds??[]);
   assert.ok(proofIds.size<=2 && [...proofIds].every(id=>fromMap.has(id)),'Invalid proof operation IDs');
   const proofReceipts=[];
+  const receiptIdentities=[];
   let normalReceipts=0;
   if (fromMap.size !== scheduled.length) fail('duplicate-scheduled-operation');
   // The harness admits one command per fixture player at a time during timed load.
@@ -91,6 +92,7 @@ async function audit(db, scheduled, { drop, normalOperationIds, proofOperationId
     if (request.receipt) fail('duplicate-receipt');
     request.receipt = true;
     matchedReceipts++;
+    if(proofOperationIds) receiptIdentities.push([row._id,row.actor,row.kind]);
     if(proofIds.has(row._id)) proofReceipts.push(require('./zoo-replay-evidence.cjs').receiptEvidence(row));
     const digestRow=JSON.stringify([row._id,row.actor,row.kind,row.mintedCoins,row.burnedCoins,row.result]) + '\n';
     ledgerDigest.update(digestRow);
@@ -176,7 +178,7 @@ async function audit(db, scheduled, { drop, normalOperationIds, proofOperationId
   if (drop && target.mode !== 'hosted') await db.dropDatabase();
   return { receipts, battles, checkedPlayers, fences, scheduledOperations: scheduled.length, expectedReceipts,
     matchedReceipts, missingExpectedReceipts, ledgerDigest: ledgerDigest.digest('hex'), normalReceipts,
-    normalLedgerDigest: normalDigest.digest('hex'), ...(proofOperationIds?{proofReceipts}:{}), violations: issues };
+    normalLedgerDigest: normalDigest.digest('hex'), ...(proofOperationIds?{proofReceipts,receiptIdentities}:{}), violations: issues };
 }
 
 module.exports = { seed, audit, ownedFixture };

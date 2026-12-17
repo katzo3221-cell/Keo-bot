@@ -225,6 +225,11 @@ class Probe:
         self.approval = FULL_MODULE.read_approval(args,ROOT) if self.full else None
         self.cold_job = None
         self.proof_ids = []
+        self.command_evidence = {}
+        self.observed_exit = self.full or (args.kernel_qualification and self.replay_proof)
+        self.observer_nonce = os.environ.get("KEO_PERF_OBSERVER_NONCE")
+        if self.observed_exit and (not self.observer_nonce or len(self.observer_nonce)!=64 or any(c not in "0123456789abcdef" for c in self.observer_nonce)):
+            raise ValueError("external retained-scope observer required")
         self.schedule = Schedule(args.seed, args.players)
         self.scheduled = {}
         self.child = None
@@ -282,6 +287,9 @@ class Probe:
             self.scope = SCOPE_MODULE.Scope()
             self.report.update(kernelEvidence=self.scope.evidence, kernelCpu=self.scope.evidence["cpuMax"],
                                kernelMemoryBytes=512*1024**2)
+            if self.observed_exit:
+                self.report["exitScope"]={"nonce":self.observer_nonce,"inode":os.stat("/sys/fs/cgroup").st_ino,
+                                          "bootId":Path("/proc/sys/kernel/random/boot_id").read_text().strip()}
 
     def sample(self):
         bot_cpu, bot_rss = process_group(self.child.proc.pid) if self.child else (0, 0)
@@ -336,12 +344,15 @@ class Probe:
     def end(self, rows=None):
         cpu = self.sample()
         (name, started, initial_cpu), row, values = self.phase
-        seconds = time.monotonic() - started
+        ended=time.monotonic()
+        seconds = ended - started
         row.update(seconds=seconds, serviceVcpu=(cpu-initial_cpu)/max(seconds,.001),
                    averageBytes=round(sum(values)/len(values)), samples=len(values),
                    p95Bytes=sorted(values)[math.ceil(len(values)*.95)-1])
         if self.scope:
             row.update(cpuStartUsec=round(initial_cpu*1_000_000),cpuEndUsec=round(cpu*1_000_000))
+        if self.observed_exit:
+            row.update(startedMonotonic=started,endedMonotonic=ended)
         if rows is not None:
             row["commands"] = summary(rows)
             row["byKind"] = {key: summary([r for r in rows if r["kind"] == key])
@@ -411,6 +422,10 @@ class Probe:
             accepted = row.get("status") == "accepted" and row.get("firstMs") is not None
             self.scheduled[key] = {"id": key, "actor": job["actor"], "kind": job["operation"],
                 "accepted": accepted or self.scheduled.get(key, {}).get("accepted", False)}
+        if self.replay_proof and self.phase and self.phase[0][0] in ("cold","normal","sustained","burst"):
+            if job["id"] in self.command_evidence: raise RuntimeError("duplicate normal dispatch")
+            self.command_evidence[job["id"]]=[self.phase[0][0],job["id"],job["actor"],job["kind"],job["operation"],
+                row.get("status"),row["completed"],row.get("firstMs") is not None,bool(row.get("pngBytes"))]
         if row.get("pngDigest") and not job.get("fault"):
             self.pngs[job["id"]]=row["pngDigest"]
         if job["kind"] == "battle" and row.get("status") == "accepted" and row.get("firstMs") is not None and not job.get("fault"):
@@ -500,13 +515,18 @@ class Probe:
                      "retriedTransaction":r["retry"].get("status")=="accepted" and r["beforeRestart"].get("transactions",{}).get("retries",0)>before.get("transactions",{}).get("retries",0),
                      "uncertainCommitReplay":r["uncertain"].get("status")=="accepted" and r["uncertain"].get("firstMs") is not None and r["uncertainReplay"].get("status")=="accepted" and r["uncertainReplay"].get("firstMs") is not None and r["beforeRestart"].get("pool",{}).get("uncertainCommitFailures",0)>before.get("pool",{}).get("uncertainCommitFailures",0),
                      "restartReplay":r["shutdown"] and r["repeatedAfterRestart"].get("status")=="accepted" and r["repeatedAfterRestart"].get("firstMs") is not None and r["afterRestart"].get("unhandled")==0}
-        if self.full:
-            # The normal 600 s drain has already completed. Fault/replay work
+        if self.observed_exit:
+            # The original drain has already completed. Fault/replay work
             # must also naturally drain before final shutdown (not just forced stop).
+            start_cpu=self.sample()
             drain_started=time.monotonic()
             await self.rest(125)
             r["postFaultDrain"]=await self.bot.call("sample")
-            r["postFaultDrainSeconds"]=time.monotonic()-drain_started
+            end_cpu=self.sample()
+            drain_ended=time.monotonic()
+            r["postFaultDrainSeconds"]=drain_ended-drain_started
+            r["postFaultDrainTimeline"]={"startedMonotonic":drain_started,"endedMonotonic":drain_ended,
+                "cpuStartUsec":round(start_cpu*1_000_000),"cpuEndUsec":round(end_cpu*1_000_000)}
         self.end()
 
     async def run(self):
@@ -587,7 +607,9 @@ class Probe:
                 r["scheduleDigest"] = self.schedule.digest.hexdigest()
                 r["renderDigest"] = hashlib.sha256(json.dumps(sorted(self.pngs.items()),separators=(",",":")).encode()).hexdigest()
                 r["renderDigestCount"] = len(self.pngs)
-                if self.full: r["pngEvidence"]=sorted(self.pngs.items())
+                if self.replay_proof:
+                    r["pngEvidence"]=sorted(self.pngs.items())
+                    r["commandEvidence"]=[self.command_evidence[k] for k in sorted(self.command_evidence)]
                 r["scheduledOperations"] = len(self.scheduled)
                 r["expectedReceipts"] = sum(row["accepted"] for row in self.scheduled.values())
                 git = lambda *argv: subprocess.check_output(["git", "-C", str(ROOT), *argv], text=True).strip()
@@ -609,7 +631,8 @@ class Probe:
                 r["acceptance"]={"decision":"NOT ACCEPTED","failed":reasons+[row["code"] for row in r["qualification"]["failures"]]}
                 self.args.out.mkdir(parents=True, exist_ok=True)
                 output=self.args.out/"report.json"
-                if self.full:
+                if self.observed_exit:
+                    r["measurementComplete"]=False
                     # Account for serializing the evidence before the last kernel read.
                     # An incomplete draft can never be accepted by the external validator.
                     output.write_text(json.dumps(r,indent=2)+"\n")
@@ -625,7 +648,7 @@ class Probe:
                         r["failure"]="kernel-accounting-lost"
                         r["measurementComplete"]=False
                 output.write_text(json.dumps(r, indent=2)+"\n")
-                if self.full and r.get("measurementComplete"):
+                if self.observed_exit and r.get("measurementComplete"):
                     # Verify report serialization did not raise the exact peak.
                     # If it did, include the new peak and recheck, failing closed
                     # rather than accepting incomplete peak evidence.
@@ -679,7 +702,7 @@ def main():
     if args.replay_evidence and not args.faults: parser.error("Replay evidence requires fault checks")
     try:
         probe = Probe(args)
-        asyncio.run(asyncio.wait_for(probe.run(),sum(getattr(args,k) for k in ("idle","normal","sustained","drain"))+(480 if args.full_acceptance else 180)))
+        asyncio.run(asyncio.wait_for(probe.run(),sum(getattr(args,k) for k in ("idle","normal","sustained","drain"))+(480 if args.full_acceptance or (args.kernel_qualification and args.replay_evidence) else 180)))
     except Exception as error:
         print("Qualification failed: "+type(error).__name__,file=sys.stderr)
         return 2
