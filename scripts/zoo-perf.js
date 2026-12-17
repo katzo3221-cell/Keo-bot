@@ -155,6 +155,9 @@ function monitoring(config, report, abort, pressureUpdate) {
     if (observed >= thresholds.peak && !abort.signal.aborted) abort.abort('absolute-memory-limit');
     if (!config.kernel) pressureUpdate(current);
     if (phase && current > 0) {
+      phase.exactSampledPeak = Math.max(phase.exactSampledPeak, current);
+      phase.peakBotRss = Math.max(phase.peakBotRss, bot.rss);
+      phase.peakControllerRss = Math.max(phase.peakControllerRss, controller.rss);
       phase.hist.record(current);
       phase.sum += current;
       phase.samples++;
@@ -183,7 +186,7 @@ function monitoring(config, report, abort, pressureUpdate) {
   return {
     begin(name) {
       phase = { name, started: performance.now(), cpu: cpu(), botCpu: closedCpu + last, hist: createHistogram(),
-        sum: 0, samples: 0, throttles: throttled(), previousAt: performance.now(),
+        sum: 0, samples: 0, exactSampledPeak: 0, peakBotRss: 0, peakControllerRss: 0, throttles: throttled(), previousAt: performance.now(),
         previousCpu: closedCpu + last + processGroup(process.pid, units, controllerStat, false).cpu, peakCpu: 0 };
       sample();
     },
@@ -191,7 +194,8 @@ function monitoring(config, report, abort, pressureUpdate) {
       sample();
       const durationMs = performance.now() - phase.started;
       const serviceVcpu = (cpu() - phase.cpu) / durationMs;
-      const result = { seconds: round(durationMs / 1000), peakBytes: phase.hist.max, averageBytes: Math.round(phase.sum / (phase.samples || 1)),
+      const result = { seconds: round(durationMs / 1000), peakBytes: phase.exactSampledPeak, histogramUpperBytes: phase.hist.max,
+        peakBotRssBytes: phase.peakBotRss, peakControllerRssBytes: phase.peakControllerRss, averageBytes: Math.round(phase.sum / (phase.samples || 1)),
         p95Bytes: phase.hist.percentile(95), serviceVcpu, cpuPercentOfAllocation: round(serviceVcpu / allocation * 100),
         botVcpu: round((closedCpu + last - phase.botCpu) / durationMs * 1000) / 1000,
         peakSampleVcpu: round(phase.peakCpu), cpuThrottles: config.kernel ? throttled() - phase.throttles : null,

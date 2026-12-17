@@ -149,3 +149,73 @@ jobs:
       - name: Remove the disposable replica set
         if: always()
         run: docker rm -fv keo-zoo-remediation-mongo || true
+
+  performance-comparison:
+    if: github.ref == 'refs/heads/integration/zoo-v2-production'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          fetch-depth: 0
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+          cache: npm
+      - name: Prepare exact historical checkouts and isolated replica
+        run: |
+          set -euo pipefail
+          git worktree add --detach /tmp/keo-baseline 8cecf2d5e7aaa5f42d1cdf715b1b400a30fee43f
+          git worktree add --detach /tmp/keo-integrated 6a23c4ba0db397a622924a11220a1dd84279b94f
+          for app in /tmp/keo-baseline /tmp/keo-integrated; do
+            (cd "$app" && npm ci && git diff --exit-code && sha256sum package-lock.json)
+          done
+          fixture=keo-perf-comparison
+          docker run -d --name "$fixture" -p 127.0.0.1:27029:27029 mongo:7.0 --port 27029 --replSet rsZooPerfLoad --bind_ip_all --setParameter enableTestCommands=1
+          address='mongodb://127.0.0.1:27029/admin?directConnection=true'
+          for attempt in {1..30}; do
+            if docker exec "$fixture" mongosh --quiet "$address" --eval 'db.adminCommand({ping:1})' >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec "$fixture" mongosh --quiet "$address" --eval 'rs.initiate({_id:"rsZooPerfLoad",members:[{_id:0,host:"localhost:27029"}]})'
+          for attempt in {1..30}; do
+            if docker exec "$fixture" mongosh --quiet "$address" --eval 'if (!db.hello().isWritablePrimary) quit(1)' >/dev/null 2>&1; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Compare historical candidates on one runner and one harness
+        run: |
+          set -euo pipefail
+          mkdir -p /tmp/keo-perf-comparison
+          for label in baseline integrated; do
+            output="/tmp/keo-perf-comparison/$label"
+            status=0
+            node scripts/zoo-perf.js --mode local --app "/tmp/keo-$label" --idle 12 --normal 20 --sustained 30 --drain 12 --normal-rate 1 --rate 4.5 --players 64 --seed keo-zoo-perf-v1 --out "$output" || status=$?
+            test "$status" = 1
+            node - "$output/report.json" "$label" <<'NODE'
+          const assert = require('node:assert/strict');
+          const result = require(process.argv[2]);
+          const label = process.argv[3];
+          assert.equal(result.commit, label === 'baseline' ? '8cecf2d5e7aaa5f42d1cdf715b1b400a30fee43f' : '6a23c4ba0db397a622924a11220a1dd84279b94f');
+          assert.equal(result.worktreeModified, false);
+          assert.ok(!result.failure && result.gracefulShutdown);
+          assert.deepEqual(result.integrity.violations, {});
+          console.log('CONTROLLED_COMPARISON', JSON.stringify({ label, commit: result.commit, node: result.node,
+            startup: result.startup, initial: result.initial, cold: result.coldApplication,
+            peakBytes: result.peakBytes, peakBotRssBytes: result.peakBotRssBytes, peakControllerRssBytes: result.peakControllerRssBytes,
+            phases: Object.fromEntries(Object.entries(result.phases).map(([name, phase]) => [name, {
+              peakBytes: phase.peakBytes, peakBotRssBytes: phase.peakBotRssBytes, peakControllerRssBytes: phase.peakControllerRssBytes,
+              averageBytes: phase.averageBytes, serviceVcpu: phase.serviceVcpu, commands: phase.commands,
+              application: phase.application ? { heap: phase.application.heap, resident: phase.application.resident, heapPhysical: phase.application.heapPhysical, renders: phase.application.renders } : undefined
+            }])), acceptance: result.acceptance, integrity: result.integrity.violations }));
+          NODE
+          done
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: controlled-memory-comparison
+          path: /tmp/keo-perf-comparison/
+      - name: Remove isolated replica
+        if: always()
+        run: docker rm -fv keo-perf-comparison || true

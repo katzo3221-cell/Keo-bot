@@ -5,6 +5,8 @@ const { AsyncLocalStorage } = require('node:async_hooks');
 const { createHash } = require('node:crypto');
 const { createHistogram, monitorEventLoopDelay } = require('node:perf_hooks');
 const { join } = require('node:path');
+const { readFileSync } = require('node:fs');
+const { getHeapStatistics } = require('node:v8');
 const { channel } = require('node:diagnostics_channel');
 const { fromEnvironment, verifyTarget } = require('./zoo-perf-target.cjs');
 
@@ -51,6 +53,14 @@ let faults;
 let unhandled = 0;
 let connecting = true;
 let profiler;
+
+function residentBreakdown() {
+  try {
+    const fields = {};
+    for (const match of readFileSync('/proc/self/smaps_rollup', 'utf8').matchAll(/^(Rss|Pss|Anonymous|Private_Dirty|Private_Clean|Shared_Clean|Shared_Dirty|Swap):\s+(\d+) kB$/gm)) fields[match[1]] = Number(match[2]) * 1024;
+    return fields;
+  } catch { return null; }
+}
 
 function push(histogram, number) {
   if (Number.isFinite(number) && number >= 0) histogram.record(Math.max(1, Math.round(number * 1000)));
@@ -236,7 +246,10 @@ process.on('message', async packet => {
       profiler = null;
     } else if (type === 'sample') {
       const heap = process.memoryUsage();
-      result = { heap, otherResidentEstimate: Math.max(0, heap.rss - heap.heapTotal - heap.external),
+      const v8 = getHeapStatistics();
+      result = { heap, resident: residentBreakdown(), heapPhysical: v8.total_physical_size,
+        canvasLoaded: Object.keys(require.cache).some(path => /[\\/]@napi-rs[\\/]canvas[\\/]/.test(path)),
+        otherResidentEstimate: Math.max(0, heap.rss - heap.heapTotal - heap.external),
         resources: process.getActiveResourcesInfo(),
         activePlayers: require(join(process.env.KEO_PERF_APP, 'utils/gamblingState')).processingUsers.size, collectors: pendingCollectors.size,
         unhandled, pool, renders, transactions, db: histogram(dbTimes), tx: histogram(txTimes),

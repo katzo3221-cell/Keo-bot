@@ -127,4 +127,9 @@ function cancelPlaying(reason = 'shutdown') {
   for (const session of new Set(byPlayer.values())) session.cancel(reason);
 }
 
-module.exports = { SkmSession, registerDeletionHandlers, unknownMessage, recoverPlayer, cancelPlaying };
+function hasClaimedSettlement() {
+  for (const session of byPlayer.values()) if (session.phase === 'settling') return true;
+  return false;
+}
+
+module.exports = { SkmSession, registerDeletionHandlers, unknownMessage, recoverPlayer, cancelPlaying, hasClaimedSettlement };

@@ -43,7 +43,21 @@ async function lookupCardReceipt(User, id, actor, kind) {
   return { settled: prior.settled };
 }
 
-async function settleCard(User, input) {
+const pendingSettlements = new Set();
+
+function settleCard(User, input) {
+  const pending = executeSettlement(User, input);
+  pendingSettlements.add(pending);
+  const done = () => pendingSettlements.delete(pending);
+  pending.then(done, done);
+  return pending;
+}
+
+function hasPendingSettlement() {
+  return pendingSettlements.size !== 0;
+}
+
+async function executeSettlement(User, input) {
   const request = normalize(input);
   const id = 'card:' + input.id; // Stable original Discord command ID, not a new round/retry UUID.
   const db = User.db.db;
@@ -98,4 +112,4 @@ async function settleCard(User, input) {
   }
 }
 
-module.exports = { initCardSettlements, lookupCardReceipt, settleCard, collectionName };
+module.exports = { initCardSettlements, lookupCardReceipt, settleCard, hasPendingSettlement, collectionName };

@@ -312,3 +312,45 @@ checking('a restarted process recovers auction escrow after the bidder process d
   assert.equal((await find('auction-crash-seller')).balance, 10092);
   assert.equal((await find('auction-crash-buyer')).zooV2.owned.lion, 1);
 });
+
+
+checking('actual bot shutdown waits past 15 seconds for a claimed uncertain card commit and preserves replay', async () => {
+  const { settleCard, initCardSettlements, collectionName } = require('../utils/cardSettlement');
+  const db = mongoose.connection.db;
+  await initCardSettlements(db);
+  const actor = 'shutdown-card-fixture';
+  await player(actor);
+  const marker = await cutover.control(db);
+  const request = { id: randomUUID(), actor, kind: 'bj', mode: 'solo', bet: 100, net: 50 };
+  const child = fork(join(__dirname, '..', 'index.js'), [], {
+    env: { ...process.env, PORT: '0', DISCORD_TOKEN: 'isolated-card-shutdown',
+      MONGO_URI: uri, CARD_SHUTDOWN_DB: dbName, CARD_SHUTDOWN_REQUEST: JSON.stringify(request),
+      ZOO_V2_ENABLED: '1', ZOO_CUTOVER_ID: marker.id, ZOO_V2_FINAL: '0', ZOO_V2_RANKED: '0',
+      ZOO_V2_BOSS: '0', ZOO_V2_TOURNAMENT: '0', ZOO_V2_TRADING: '0' },
+    execArgv: ['--require', join(__dirname, '..', 'scripts', 'test-support', 'card-shutdown.cjs')],
+    stdio: ['ignore', 'ignore', 'inherit', 'ipc'],
+  });
+  const exited = once(child, 'exit');
+  try {
+    const [ready] = await once(child, 'message');
+    assert.equal(ready.phase, 'committed');
+    assert.equal((await find(actor)).balance, 10050);
+    child.kill('SIGTERM');
+    await new Promise(resolve => setTimeout(resolve, 16000));
+    assert.equal(child.exitCode, null, 'driver must remain open after the general drain deadline');
+    assert.equal(child.signalCode, null);
+    const outcome = once(child, 'message');
+    child.send({ type: 'resolve-commit' });
+    assert.deepEqual((await outcome)[0], { phase: 'settled', result: true, lockHeld: true, connected: true });
+    assert.deepEqual(await exited, [0, null]);
+    const receipt = await db.collection(collectionName).findOne({ _id: 'card:' + request.id });
+    assert.equal(receipt.settled, true);
+    assert.equal((await find(actor)).balance, 10050);
+    // Reopen/replay from a different process context, after the original exits.
+    assert.equal(await settleCard(User, request), true);
+    assert.equal((await find(actor)).balance, 10050);
+    assert.equal(await db.collection(collectionName).countDocuments({ _id: 'card:' + request.id }), 1);
+  } finally {
+    if (child.exitCode === null && child.signalCode === null) { child.kill('SIGKILL'); await exited; }
+  }
+});

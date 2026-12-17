@@ -569,7 +569,20 @@ async function shutdown() {
   await connecting;
   const deadline = performance.now() + 15000;
   const { setTimeout: wait } = require('node:timers/promises');
-  while (processingUsers.size && performance.now() < deadline) await wait(25);
+  const { hasPendingSettlement } = require('./utils/cardSettlement');
+  let extended = false;
+  // The general dispatch deadline is soft for claimed card settlements.
+  // Closing the driver while commit/reconciliation is pending can turn a
+  // recoverable uncertainty into a lost outcome. Keep session locks and the
+  // connection until the actual settlement path reaches a terminal result.
+  while (cardSessions.hasClaimedSettlement() || hasPendingSettlement() ||
+      (processingUsers.size && performance.now() < deadline)) {
+    if (!extended && performance.now() >= deadline) {
+      extended = true;
+      console.warn('[Shutdown] Waiting for claimed card settlement beyond dispatch deadline');
+    }
+    await wait(25);
+  }
   if (processingUsers.size) process.exitCode = 1;
   await client.destroy();
   await mongoose.disconnect();

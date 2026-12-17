@@ -121,6 +121,24 @@ test('compatible rollback preserves post-cutover ledger, animals, held coins, es
     const serial=await unique.craft(action('rollback-a'));
     const serialListing=await trading.makeListing(action('rollback-a'),'market',{serial:serial.id,quantity:1},150);
 
+    const { settleCard, initCardSettlements, collectionName } = require('../utils/cardSettlement');
+    const priorEnabled = process.env.ZOO_V2_ENABLED, priorCutover = process.env.ZOO_CUTOVER_ID;
+    process.env.ZOO_V2_ENABLED = '1';
+    process.env.ZOO_CUTOVER_ID = marker.id;
+    t.after(() => {
+      if (priorEnabled === undefined) delete process.env.ZOO_V2_ENABLED; else process.env.ZOO_V2_ENABLED = priorEnabled;
+      if (priorCutover === undefined) delete process.env.ZOO_CUTOVER_ID; else process.env.ZOO_CUTOVER_ID = priorCutover;
+    });
+    await initCardSettlements(source);
+    const card = { id: randomUUID(), actor: 'rollback-a', kind: 'bj', mode: 'solo', bet: 100, net: 50 };
+    const rejected = { id: randomUUID(), actor: 'rollback-a', kind: 'skm', mode: 'pvp', bet: 100000, winnerId: 'rollback-a', loserId: 'rollback-b' };
+    const draw = { id: randomUUID(), actor: 'rollback-a', kind: 'bj', mode: 'draw', bet: 100, opponent: 'rollback-b' };
+    assert.equal(await settleCard(User, card), true);
+    assert.equal(await settleCard(User, rejected), false);
+    assert.equal(await settleCard(User, draw), true);
+    const cardRows = await source.collection(collectionName).find().sort({ _id: 1 }).toArray();
+    assert.equal(cardRows.length, 3);
+
     await cutover.pause(source,marker.id);
     await assert.rejects(hunting.hunt(action('rollback-a')),/zoo-writes-paused/);
     const checkpoint=await cutover.checkpoint(source);
@@ -132,10 +150,18 @@ test('compatible rollback preserves post-cutover ledger, animals, held coins, es
     assert.deepEqual(proof.collections,checkpoint.collections);
     assert.equal(proof.collections.animal_escrows.count,4);
     assert.equal(proof.collections.unique_instances.count,1);
+    assert.equal(proof.collections[collectionName].count, 3);
+    assert.deepEqual(await restored.collection(collectionName).find().sort({ _id: 1 }).toArray(), cardRows);
+    // Removing a single receipt must invalidate the restore proof, even if
+    // both users' balances are correct.
+    const removed = cardRows[0];
+    await restored.collection(collectionName).deleteOne({ _id: removed._id });
+    await assert.rejects(cutover.verifyRestore(source, restored, checkpoint), /zoo-checkpoint-mismatch/);
+    await restored.collection(collectionName).insertOne(removed);
 
     const roster=await restored.collection('users').find().sort({userId:1}).toArray();
     const [seller,buyer]=roster;
-    assert.equal(seller.balance,11024);
+    assert.equal(seller.balance,11074);
     assert.equal(buyer.balance,9870);
     assert.equal(seller.zooV2.totalHunts,101);
     assert.equal(seller.zooV2.equipped.clover.durability,5);
@@ -172,7 +198,15 @@ test('compatible rollback preserves post-cutover ledger, animals, held coins, es
     await mongoose.disconnect();
     await mongoose.connect(uri,{dbName:restoredName});
     assert.deepEqual(await hunting.hunt(huntAction),hunt);
-    assert.equal((await User.findOne({userId:'rollback-a'})).balance,11024);
+    assert.equal((await User.findOne({userId:'rollback-a'})).balance,11074);
+    assert.equal(await settleCard(User, card), true);
+    assert.equal(await settleCard(User, rejected), false);
+    assert.equal(await settleCard(User, draw), true);
+    await assert.rejects(settleCard(User, { ...card, net: 500 }), { code: 'card-operation-conflict' });
+    await assert.rejects(settleCard(User, { ...draw, mode: 'pvp', winnerId: 'rollback-a', loserId: 'rollback-b' }), { code: 'card-operation-conflict' });
+    assert.equal((await User.findOne({userId:'rollback-a'})).balance,11074);
+    assert.equal((await User.findOne({userId:'rollback-b'})).balance,9870);
+    assert.deepEqual(await restored.collection(collectionName).find().sort({ _id: 1 }).toArray(), cardRows);
     await trading.close(action('rollback-a'),'market',market.id);
     assert.equal((await User.findOne({userId:'rollback-a'})).zooV2.owned.rabbit,3+Number(hunt.caught[0]==='rabbit'));
   } finally {
