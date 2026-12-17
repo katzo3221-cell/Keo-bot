@@ -50,5 +50,31 @@ class GateTests(unittest.TestCase):
             self.assertEqual(result.returncode,2)
             self.assertFalse(out.exists())
 
+class ScheduleParityTests(unittest.TestCase):
+    def test_python_full_schedule_matches_node_independent_evaluator(self):
+        spec=importlib.util.spec_from_file_location("controller",ROOT/"scripts/zoo-perf-lean-probe.py")
+        controller=importlib.util.module_from_spec(spec)
+        spec.loader.exec_module(controller)
+        for rate in (4,4.5,5):
+            with self.subTest(rate=rate):
+                schedule=controller.Schedule(profile.SEED,192)
+                jobs=[schedule.request("battle")]
+                for seconds,r in ((600,.5),(1800,rate)):
+                    for _ in range(int(seconds*r)):
+                        schedule.rand()
+                        jobs.append(schedule.request(schedule.kind()))
+                kinds=["hunt","battle","battle","zoo","gear","account"]
+                for i in range(24):
+                    jobs.append(schedule.request(kinds[i%6],controller.roster(168+i)))
+                normal=schedule.digest.copy().hexdigest()
+                operations=sum(job["operation"] is not None for job in jobs)
+                battles=sum(job["kind"]=="battle" for job in jobs)
+                for _ in range(3):
+                    uncertain=schedule.request("hunt")
+                expected=json.loads(subprocess.check_output(["node","-e",
+                    "const e=require('./scripts/test-support/zoo-full-acceptance.cjs').expectedSchedule(Number(process.argv[1])); console.log(JSON.stringify({normal:e.normalDigest,full:e.digest,operations:e.normalIds.size,battles:e.battleIds.size,uncertain:e.uncertain}));",str(rate)],cwd=ROOT,text=True))
+                self.assertEqual({"normal":normal,"full":schedule.digest.hexdigest(),"operations":operations,
+                                  "battles":battles,"uncertain":uncertain},expected)
+
 if __name__=="__main__":
     unittest.main()

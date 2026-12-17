@@ -134,7 +134,8 @@ function validFaults(r) {
     positive(normal)&&after?.renders?.requested===normal+2&&after.renders.png===normal+1&&after.renders.fallback===1&&
     after.renders.maxActive===1&&same(after.renders.causes,{'canvas-draw':1})&&
     restart?.renders?.requested===1&&restart.renders.png===1&&restart.renders.fallback===0&&restart.renders.maxActive===1&&
-    restart.unhandled===0&&drained(drain)&&drained(r.phases?.drain?.application)&&
+    restart.unhandled===0&&finite(f.postFaultDrainSeconds)&&f.postFaultDrainSeconds>=125&&
+    drained(drain)&&drained(r.phases?.drain?.application)&&
     drain.renders?.png===1&&drain.renders.fallback===0;
 }
 function fullAcceptance(report,{approval,approvalDigest,expectedCommit,exitCode}={}) {
@@ -151,6 +152,14 @@ function fullAcceptance(report,{approval,approvalDigest,expectedCommit,exitCode}
     add(validApproval(approval,expectedCommit,rate)&&digest(approvalDigest)&&r.approval?.sha256===approvalDigest&&
       r.approval?.approvalRef===approval?.approvalRef&&r.commit===expectedCommit&&r.harnessCommit===expectedCommit,'approval-revision');
     add(r.seed===seed&&r.qualification?.decision==='PASS'&&Array.isArray(r.qualification.failures)&&r.qualification.failures.length===0,'qualification-evidence');
+    const sustained=r.phases?.sustained;
+    // Reconciliation tolerance must never permit a reported value just below
+    // the limit when the actual kernel counter delta reaches it.
+    add(integer(sustained?.cpuStartUsec)&&integer(sustained?.cpuEndUsec)&&finite(sustained?.seconds)&&sustained.seconds>0&&
+      sustained.cpuEndUsec>=sustained.cpuStartUsec&&
+      (sustained.cpuEndUsec-sustained.cpuStartUsec)/(sustained.seconds*1e6)<.06,'exact-sustained-cpu');
+    add(positive(sustained?.commands?.attempted)&&finite(sustained?.seconds)&&sustained.seconds>0&&
+      sustained.commands.attempted/sustained.seconds>=4&&sustained.commands.attempted/sustained.seconds<=5,'actual-sustained-rate');
     add(same(r.botRuntime,{env:{MALLOC_ARENA_MAX:'2'},args:['--max-old-space-size=128','--max-semi-space-size=2']}),'runtime-settings');
     const expected=expectedSchedule(rate);
     add(r.normalScheduleDigest===expected.normalDigest&&r.scheduleDigest===expected.digest&&validKinds(r,expected),'schedule-evidence');

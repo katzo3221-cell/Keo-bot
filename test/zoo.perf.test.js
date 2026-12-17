@@ -357,7 +357,7 @@ function fullFixture(){
     checks:Object.fromEntries(require('../scripts/test-support/zoo-acceptance.cjs').faultNames.map(k=>[k,true])),
     beforeFaults:{pool:{},transactions:{retries:0}},beforeRestart:{pool:{uncertainCommitFailures:1},transactions:{retries:1},
       renders:{requested:n+2,png:n+1,fallback:1,maxActive:1,causes:{'canvas-draw':1}}},
-    afterRestart:{unhandled:0,renders:{requested:1,png:1,fallback:0,maxActive:1}},postFaultDrain:{...drained,renders:{png:1,fallback:0}}};
+    afterRestart:{unhandled:0,renders:{requested:1,png:1,fallback:0,maxActive:1}},postFaultDrainSeconds:125,postFaultDrain:{...drained,renders:{png:1,fallback:0}}};
   Object.assign(r.integrity,{receipts:r.expectedReceipts,battles:n,scheduledOperations:r.scheduledOperations,expectedReceipts:r.expectedReceipts,
     matchedReceipts:r.expectedReceipts,normalReceipts:r.normalExpectedReceipts,normalLedgerDigest:'3'.repeat(64),
     proofReceipts:[{id:'zoo:'+expected.cold.id,actor:expected.cold.actor,kind:'battle-pve',resultDigest:'4'.repeat(64),...first.renderEvidence},
@@ -392,12 +392,15 @@ test('full controller rejects incomplete, contradictory and strict boundary evid
     [r=>r.integrity.proofReceipts[0].outcomeDigest='a'.repeat(64),'explicit-replay-evidence'],
     [r=>delete r.faults.uncertainReplay.commandIdentity,'explicit-replay-evidence'],
     [r=>r.faults.beforeRestart.pool.uncertainCommitFailures=0,'fault-evidence'],[r=>r.faults.postFaultDrain.collectors=1,'fault-evidence'],
+    [r=>r.faults.postFaultDrainSeconds=124.999,'fault-evidence'],[r=>delete r.faults.postFaultDrainSeconds,'fault-evidence'],
     [r=>r.faults.checks.canvasFallback=false,'fault-recovery'],[r=>r.faults.beforeRestart.renders.fallback=2,'fault-evidence'],
     [r=>r.gracefulShutdown=false,'graceful-shutdown'],[r=>r.integrity.missingExpectedReceipts=1,'integrity'],
     [r=>r.integrity.normalReceipts--,'full-ledger-reconciliation'],[r=>r.phases.idle.peakBytes=160000000,'idle-memory'],
     [r=>r.phases.normal.peakBytes=200000000,'normal-memory'],[r=>r.phases.sustained.peakBytes=250000000,'sustained-memory'],
     [r=>{r.peakBytes=300000000;r.kernelEvidence.peakBytes=300000000;},'absolute-memory-limit'],
     [r=>r.phases.sustained.serviceVcpu=.06,'sustained-cpu'],[r=>r.phases.sustained.commands.p95Ms=2000,'response-p95'],
+    [r=>{const p=r.phases.sustained;p.cpuEndUsec=p.cpuStartUsec+108000000;p.serviceVcpu=.0599999;},'exact-sustained-cpu'],
+    [r=>r.phases.sustained.seconds=2026,'actual-sustained-rate'],
     [r=>r.latest.renders.maxActive=2,'canvas-concurrency-evidence'],[r=>delete r.kernelEvidence.cpuUsec,'exact-kernel-peak-required'],
     [r=>r.kernelEvidence.reapedChildren=3,'exact-kernel-peak-required'],[r=>r.controller='python-stdlib-qualification','full-mode-not-completed'],
     [r=>r.measurementComplete=false,'full-mode-not-completed'],[r=>r.finalWorktreeModified=true,'unverified-worktree']

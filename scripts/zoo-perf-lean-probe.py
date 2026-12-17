@@ -503,8 +503,10 @@ class Probe:
         if self.full:
             # The normal 600 s drain has already completed. Fault/replay work
             # must also naturally drain before final shutdown (not just forced stop).
+            drain_started=time.monotonic()
             await self.rest(125)
             r["postFaultDrain"]=await self.bot.call("sample")
+            r["postFaultDrainSeconds"]=time.monotonic()-drain_started
         self.end()
 
     async def run(self):
