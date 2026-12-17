@@ -8,6 +8,7 @@ const mongoose = require('mongoose');
 const {
   Client,
   GatewayIntentBits,
+  Partials,
 } = require('discord.js');
 
 const { User, getUser } = require('./models/User');
@@ -29,6 +30,7 @@ const {
 // ==========================================
 
 const client = new Client({
+  partials: [Partials.Message],
   intents: [
     GatewayIntentBits.Guilds,
     GatewayIntentBits.GuildMessages,
@@ -39,6 +41,8 @@ const client = new Client({
 // ==========================================
 // COMMAND SETTINGS
 // ==========================================
+
+require('./utils/skmSessions').registerDeletionHandlers(client);
 
 const cooldowns = new Map();
 
@@ -190,8 +194,10 @@ client.on('messageCreate', async message => {
   // DATABASE CHECK
   // ========================================
 
+  const ownerRecovery = commandName === 'unlockgame' && isOwner(uid);
+
   if (
-    mongoose.connection.readyState !== 1
+    !ownerRecovery && mongoose.connection.readyState !== 1
   ) {
     return reply(
       L(
@@ -207,7 +213,7 @@ client.on('messageCreate', async message => {
   // ========================================
 
   if (
-    activeGambling.has(uid) &&
+    !ownerRecovery && activeGambling.has(uid) &&
     !DURING_GAME.has(commandName)
   ) {
     return reply(
@@ -223,7 +229,7 @@ client.on('messageCreate', async message => {
   // COMMAND LOCK
   // ========================================
 
-  if (processingUsers.has(uid)) {
+  if (!ownerRecovery && processingUsers.has(uid)) {
     return reply(
       L(
         uid,
@@ -308,6 +314,13 @@ client.on('messageCreate', async message => {
   // EXECUTE COMMAND
   // ========================================
 
+  // Recovery is in-memory only; do not acquire or release another command's dispatch lock.
+  if (ownerRecovery) {
+    try { await commandObj.execute(message, args, uid, commandName); }
+    catch (err) { console.error('[SKM admin] recovery error:', err?.code || err?.name); await reply(L(uid, '⚠️ လုပ်ဆောင်မှု မအောင်မြင်ပါ။', '⚠️ Recovery failed.')); }
+    return;
+  }
+
   processingUsers.add(uid);
 
   try {
@@ -339,7 +352,7 @@ client.on('messageCreate', async message => {
     // အသစ်ရရှိခဲ့ခြင်း ရှိမရှိ ပြန်စစ်ခြင်း
 
     if (
-      activeGambling.has(uid) &&
+      !ownerRecovery && activeGambling.has(uid) &&
       !DURING_GAME.has(commandName)
     ) {
       return await reply(

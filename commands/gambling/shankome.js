@@ -1,3 +1,4 @@
+const { SkmSession, unknownMessage } = require('../../utils/skmSessions');
 const { isAuthorized, authorizationRequired } = require('../../utils/authorization');
 const {
   EmbedBuilder,
@@ -292,6 +293,7 @@ async function acknowledge(
     return true;
 
   } catch (err) {
+    unknownMessage(err, interaction.message?.id);
     logError(
       'Interaction ACK',
       err
@@ -341,6 +343,7 @@ async function safeEdit(
     return true;
 
   } catch (err) {
+    unknownMessage(err, msg.id);
     logError(
       'Message Edit',
       err
@@ -639,6 +642,7 @@ async function settlePvp(
 // ==========================================
 
 async function collectRound(
+  session,
   msg,
   timeout,
   allowedUsers,
@@ -646,11 +650,13 @@ async function collectRound(
   handler,
   payload
 ) {
+  if (session.phase !== 'playing') return 'cancelled';
   const collector =
     msg.createMessageComponentCollector({
       time: timeout,
     });
 
+  session.collector = collector;
   const busyUsers = new Set();
   const pendingTasks = new Set();
 
@@ -683,6 +689,8 @@ async function collectRound(
         async (_, reason) => {
 
           closing = true;
+          if (session.collector === collector) session.collector = null;
+          if (['messageDelete', 'channelDelete', 'guildDelete', 'threadDelete'].includes(reason)) session.cancel();
 
           await Promise.allSettled([
             ...pendingTasks,
@@ -772,7 +780,7 @@ async function collectRound(
     // ======================================
 
     if (
-      closing ||
+      session.phase !== 'playing' || closing ||
       collector.ended
     ) {
 
@@ -842,7 +850,7 @@ async function collectRound(
       .then(async () => {
 
         if (
-          closing ||
+          session.phase !== 'playing' || closing ||
           collector.ended
         ) {
 
@@ -939,6 +947,7 @@ async function collectRound(
 
   } catch (err) {
 
+    unknownMessage(err, msg.id);
     failed = true;
 
     logError(
@@ -960,6 +969,7 @@ async function collectRound(
 // ==========================================
 
 async function playSolo(
+  session,
   message,
   user,
   bet
@@ -974,6 +984,7 @@ async function playSolo(
     );
   }
 
+  if (session.phase !== 'playing') return;
   const deck =
     createShuffledDeck();
 
@@ -1115,6 +1126,7 @@ async function playSolo(
           )
       );
 
+  if (!session.beforeSend(message.channelId || message.channel?.id)) return;
   const gameMsg =
     await message.reply({
       embeds: [
@@ -1132,6 +1144,7 @@ async function playSolo(
       components: [],
     });
 
+  if (!session.attach(gameMsg)) return;
   let reason = 'natural';
 
   // ========================================
@@ -1145,6 +1158,7 @@ async function playSolo(
   ) {
 
     reason = await collectRound(
+          session,
       gameMsg,
 
       SOLO_TIMEOUT,
@@ -1163,7 +1177,7 @@ async function playSolo(
 
         if (
           !acknowledged ||
-          collector.ended
+          collector.ended || session.phase !== 'playing'
         ) {
           return;
         }
@@ -1209,6 +1223,7 @@ async function playSolo(
   // CANCELLED SOLO
   // ========================================
 
+  if (session.phase !== 'playing') return;
   if (
     ![
       'natural',
@@ -1289,6 +1304,7 @@ async function playSolo(
 
   try {
 
+    if (!session.beginSettlement()) return;
     settled = await settleSolo(
       uid,
       bet,
@@ -1425,6 +1441,7 @@ async function playSolo(
 // ==========================================
 
 async function playPvp(
+  session,
   message,
   user,
   opponent,
@@ -1433,7 +1450,6 @@ async function playPvp(
   const uid = message.author.id;
   const oid = opponent.id;
 
-  let opponentToken = null;
 
   if (
     activeGambling.has(oid) ||
@@ -1457,6 +1473,7 @@ async function playPvp(
       opponent.username
     );
 
+  if (session.phase !== 'playing') return;
   if (!isAuthorized(oppUser)) return message.reply(authorizationRequired(user));
 
   if (
@@ -1524,6 +1541,7 @@ async function playPvp(
           )
       );
 
+  if (!session.beforeSend(message.channelId || message.channel?.id)) return;
   const gameMsg =
     await message.reply({
       content: `<@${oid}>`,
@@ -1535,6 +1553,7 @@ async function playPvp(
       components: [],
     });
 
+  if (!session.attach(gameMsg)) return;
   try {
 
     // ======================================
@@ -1543,6 +1562,7 @@ async function playPvp(
 
     const inviteReason =
       await collectRound(
+          session,
         gameMsg,
 
         INVITE_TIMEOUT,
@@ -1638,23 +1658,14 @@ async function playPvp(
             return;
           }
 
+          session.trackPlayer(oid, token);
           const acknowledged =
             await acknowledge(i);
 
-          if (
-            !acknowledged ||
-            collector.ended
-          ) {
-
-            activeGambling.release(
-              oid,
-              token
-            );
-
+          if (!acknowledged || collector.ended || session.phase !== 'playing') {
+            session.releasePlayer(oid);
             return;
           }
-
-          opponentToken = token;
 
           return 'accepted';
         },
@@ -1674,6 +1685,7 @@ async function playPvp(
     // INVITATION FAILED
     // ======================================
 
+    if (session.phase !== 'playing') return;
     if (
       inviteReason !== 'accepted'
     ) {
@@ -1711,6 +1723,7 @@ async function playPvp(
         eligible(oid, bet),
       ]);
 
+    if (session.phase !== 'playing') return;
     if (!checks.every(Boolean)) {
 
       return await safeEdit(
@@ -1930,7 +1943,7 @@ async function playPvp(
         .then(async () => {
 
           if (
-            collector.ended ||
+            session.phase !== 'playing' || collector.ended ||
 
             (p1.done && p2.done)
           ) {
@@ -1952,6 +1965,7 @@ async function playPvp(
 
         .catch(err => {
 
+          unknownMessage(err, gameMsg.id);
           logError(
             'PvP Board Update',
             err
@@ -1971,6 +1985,7 @@ async function playPvp(
 
       reason =
         await collectRound(
+          session,
           gameMsg,
 
           PVP_TIMEOUT,
@@ -2084,7 +2099,7 @@ async function playPvp(
               return;
             }
 
-            if (collector.ended) {
+            if (collector.ended || session.phase !== 'playing') {
 
               await editPrivate(
                 i,
@@ -2249,6 +2264,7 @@ async function playPvp(
     // CANCELLED PVP
     // ======================================
 
+    if (session.phase !== 'playing') return;
     if (
       ![
         'finished',
@@ -2294,6 +2310,7 @@ async function playPvp(
     // DRAW RESULT
     // ======================================
 
+    if (!session.beginSettlement()) return;
     if (cmp === 0) {
 
       status = L(
@@ -2457,19 +2474,6 @@ async function playPvp(
       errorPayload(user)
     );
 
-  } finally {
-
-    // ======================================
-    // RELEASE OPPONENT LOCK
-    // ======================================
-
-    if (opponentToken) {
-
-      activeGambling.release(
-        oid,
-        opponentToken
-      );
-    }
   }
 }
 
@@ -2625,30 +2629,16 @@ module.exports = [
         }
       );
 
+      const session = new SkmSession(uid, token);
       try {
-
-        // PvP mode
-
-        if (opponent) {
-
-          return await playPvp(
-            message,
-            user,
-            opponent,
-            bet
-          );
-        }
-
-        // Solo mode
-
-        return await playSolo(
-          message,
-          user,
-          bet
-        );
+        const game = opponent
+          ? playPvp(session, message, user, opponent, bet)
+          : playSolo(session, message, user, bet);
+        return await Promise.race([game, session.cancelled]);
 
       } catch (err) {
 
+        if (session.phase === 'cancelled') return;
         logError(
           'Command Error',
           err
@@ -2668,10 +2658,7 @@ module.exports = [
 
         // Release only own token
 
-        activeGambling.release(
-          uid,
-          token
-        );
+        session.close();
 
         debugLog(
           'Command ended',

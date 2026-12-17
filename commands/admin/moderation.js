@@ -3,7 +3,32 @@ const { isOwner } = require('../../utils/helpers');
 const { resolveAdminTarget } = require('../../utils/adminHelper');
 const { L } = require('../../utils/i18n');
 
+const { recoverPlayer } = require('../../utils/skmSessions');
+
 module.exports = [
+  {
+    names: ['unlockgame'],
+    async execute(message, args, user) {
+      if (!isOwner(message.author.id)) {
+        console.info('[SKM admin] unlockgame denied');
+        return message.reply(L(user, '🚫 Bot Owner သာ အသုံးပြုနိုင်ပါသည်။', '🚫 Bot Owner only.'));
+      }
+      const match = /^(?:<@!?(\d{17,20})>|(\d{17,20}))$/.exec(args[0] || '');
+      if (!match || args.length !== 1) {
+        return message.reply(L(user, 'အသုံးပြုပုံ: Kunlockgame <@user/ID>', 'Usage: Kunlockgame <@user/ID>'));
+      }
+      const outcome = recoverPlayer(match[1] || match[2]);
+      console.info('[SKM admin] unlockgame', outcome);
+      if (outcome === 'settling') {
+        return message.reply(L(user, 'ငွေရှင်းနေဆဲ ဖြစ်ပါသည်။ ပြီးဆုံးသည်အထိ စောင့်ပါ။', 'Settlement is in progress. Wait for it to finish.'));
+      }
+      if (outcome === 'absent') {
+        return message.reply(L(user, 'လက်ရှိ ရှမ်းကိုးမီးပွဲ မရှိပါ။', 'No active SKM session.'));
+      }
+      return message.reply(L(user, 'ရှမ်းကိုးမီးပွဲကို ပယ်ဖျက်ပြီးပါပြီ။', 'SKM session cancelled.'));
+    },
+  },
+
   // ၁။ Bot အသုံးပြုခွင့် ပိတ်ပင်ခြင်း (Kban <@user/ID>)
   {
     names: ['ban', 'banuser'],

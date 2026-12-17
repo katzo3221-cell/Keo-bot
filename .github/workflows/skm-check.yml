@@ -1,0 +1,27 @@
+name: SKM hotfix verification
+on:
+  push:
+    branches: ['hotfix/skm-message-deletion']
+  pull_request:
+    paths:
+      - 'commands/gambling/shankome.js'
+      - 'utils/skmSessions.js'
+      - 'utils/gamblingState.js'
+      - 'commands/admin/moderation.js'
+      - 'commands/admin/system.js'
+      - 'index.js'
+      - 'test/skm*.test.js'
+      - '.github/workflows/skm-check.yml'
+permissions:
+  contents: read
+jobs:
+  skm:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --check index.js && node --check commands/gambling/shankome.js && node --check utils/skmSessions.js && node --check commands/admin/moderation.js && node --check commands/admin/system.js
+      - run: node --test test/skm-sessions.test.js
