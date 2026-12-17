@@ -1,5 +1,5 @@
-const { settleCard } = require('../../utils/cardSettlement');
-const { acknowledge, privateReply, editPrivate, editBoard, collectRound } = require('../../utils/cardInteractions');
+const { lookupCardReceipt, settleCard } = require('../../utils/cardSettlement');
+const { acknowledge, privateReply, editPrivate, editBoard, sendBoard, collectRound, deadline, DELIVERY_MS } = require('../../utils/cardInteractions');
 const { SkmSession, unknownMessage } = require('../../utils/skmSessions');
 const { isAuthorized, authorizationRequired } = require('../../utils/authorization');
 const {
@@ -305,7 +305,7 @@ async function publishResult(
     return;
   }
 
-  await message.reply(payload)
+  await deadline(() => message.reply(payload), DELIVERY_MS, 'result-reply')
     .catch(err =>
       logError('Result Reply', err)
     );
@@ -568,9 +568,7 @@ async function playSolo(
           )
       );
 
-  if (!session.beforeSend(message.channelId || message.channel?.id)) return;
-  const gameMsg =
-    await message.reply({
+  const gameMsg = await sendBoard(session, message, {
       embeds: [
         buildEmbed(
           L(
@@ -584,9 +582,8 @@ async function playSolo(
       ],
 
       components: [],
-    });
-
-  if (!session.attach(gameMsg)) return;
+  });
+  if (!gameMsg) return;
   let reason = 'natural';
 
   // ========================================
@@ -984,9 +981,7 @@ async function playPvp(
           )
       );
 
-  if (!session.beforeSend(message.channelId || message.channel?.id)) return;
-  const gameMsg =
-    await message.reply({
+  const gameMsg = await sendBoard(session, message, {
       content: `<@${oid}>`,
 
       embeds: [
@@ -994,9 +989,8 @@ async function playPvp(
       ],
 
       components: [],
-    });
-
-  if (!session.attach(gameMsg)) return;
+  });
+  if (!gameMsg) return;
   try {
 
     // ======================================
@@ -2080,6 +2074,13 @@ module.exports = [
 
       const session = new SkmSession(uid, token, 'skm', user.lang);
       try {
+        const prior = await lookupCardReceipt(User, message.id, uid, 'skm');
+        if (session.phase !== 'playing') return;
+        if (prior) {
+          return await deadline(() => message.reply(L(user,
+            'ဤပွဲကို အပြီးသတ်ထားပြီးပါပြီ။ လက်ကျန်ငွေ စစ်ဆေးပါ။',
+            'This round is already finalized. Check your balance.')), DELIVERY_MS, 'receipt-reply');
+        }
         const game = opponent
           ? playPvp(session, message, user, opponent, bet)
           : playSolo(session, message, user, bet);

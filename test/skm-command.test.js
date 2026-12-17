@@ -73,7 +73,7 @@ async function until(predicate) {
   assert.fail('Expected asynchronous state was not reached');
 }
 let seq = 0;
-function fixture({ opponent = false, deleteBeforeReply = false, game = 'skm' } = {}) {
+function fixture({ opponent = false, deleteBeforeReply = false, game = 'skm', replyGate, replyError } = {}) {
   const id = String(++seq);
   const uid = 'player-' + id;
   const oid = 'opponent-' + id;
@@ -95,6 +95,8 @@ function fixture({ opponent = false, deleteBeforeReply = false, game = 'skm' } =
     channelId: board.channelId,
     mentions: { users: { first: () => opponent ? { id: oid, username: oid } : null } },
     async reply() {
+      if (replyError) throw replyError;
+      if (replyGate) await replyGate.promise;
       if (deleteBeforeReply) client.emit('messageDelete', board);
       return board;
     },
@@ -102,7 +104,7 @@ function fixture({ opponent = false, deleteBeforeReply = false, game = 'skm' } =
   function interaction(customId, actor, ack = async () => {}) {
     return { customId, user: { id: actor }, message: board, deferUpdate: ack, deferReply: ack, editReply: async () => {}, reply: async () => {}, followUp: async () => {} };
   }
-  return { uid, oid, board, collectors, interaction, play: () => (game === 'bj' ? blackjack : command).execute(message, ['100'], account) };
+  return { uid, oid, board, collectors, interaction, message, play: () => (game === 'bj' ? blackjack : command).execute(message, ['100'], account) };
 }
 test('deleted solo board releases dispatcher while Draw acknowledgement is pending', { timeout: 3000 }, async () => {
   writes = 0;
@@ -286,5 +288,47 @@ for (const kind of ['bj', 'skm']) {
     await game;
     assert.equal(writes, 0);
     assert.equal(state.activeGambling.has(f.uid), false);
+  });
+}
+
+for (const kind of ['bj', 'skm']) {
+  test(kind + ' initial Discord send rejection never creates a settlement', { timeout: 3000 }, async () => {
+    writes = 0;
+    const f = fixture({ game: kind, replyError: Object.assign(new Error('unknown message'), { code: 10008 }) });
+    await f.play();
+    assert.equal(writes, 0);
+    assert.equal(state.activeGambling.has(f.uid), false);
+    assert.equal(f.collectors.length, 0);
+  });
+  test(kind + ' cancelled pending board cannot attach when the send resolves', { timeout: 3000 }, async () => {
+    writes = 0;
+    const gate = deferred();
+    const f = fixture({ game: kind, replyGate: gate });
+    const game = f.play();
+    await until(() => state.activeGambling.has(f.uid));
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(recoverPlayer(f.uid), 'cancelled');
+    await game;
+    gate.resolve();
+    await new Promise(resolve => setImmediate(resolve));
+    assert.equal(writes, 0);
+    assert.equal(f.collectors.length, 0);
+    assert.equal(state.activeGambling.has(f.uid), false);
+  });
+  test(kind + ' duplicate action and redelivered command cannot settle twice', { timeout: 3000 }, async () => {
+    writes = 0;
+    deckRanks = ['K', 'K', 'K', '2', '3', '4', '6', '5', '7'];
+    const f = fixture({ game: kind });
+    const game = f.play();
+    await until(() => f.collectors.length === 1);
+    const action = kind === 'bj' ? 'bj_stand' : 'skm_stay';
+    f.collectors[0].emit('collect', f.interaction(action, f.uid));
+    f.collectors[0].emit('collect', f.interaction(action, f.uid));
+    await game;
+    assert.equal(writes, 1);
+    assert.equal(receipts.get('card:' + f.message.id).settled, true);
+    await f.play();
+    assert.equal(writes, 1);
+    assert.equal(f.collectors.length, 1);
   });
 }

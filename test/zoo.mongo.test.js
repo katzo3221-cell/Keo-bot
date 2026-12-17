@@ -843,3 +843,142 @@ testing('card game receipts fence both participants and settle exactly once acro
     if (originalId === undefined) delete process.env.ZOO_CUTOVER_ID; else process.env.ZOO_CUTOVER_ID = originalId;
   }
 });
+
+testing('card settlement aborts both balance writes on failure and fences an in-flight pause', async () => {
+  const { settleCard, initCardSettlements, collectionName } = require('../utils/cardSettlement');
+  const db = mongoose.connection.db;
+  const oldCore = process.env.ZOO_V2_ENABLED, oldId = process.env.ZOO_CUTOVER_ID;
+  process.env.ZOO_V2_ENABLED = '1';
+  process.env.ZOO_CUTOVER_ID = (await cutover.control(db)).id;
+  try {
+    await initCardSettlements(db);
+    const a = await player({ balance: 1000 }), b = await player({ balance: 1000 });
+    const request = { id: randomUUID(), actor: a, kind: 'bj', mode: 'pvp', bet: 100, winnerId: a, loserId: b };
+    let writes = 0;
+    const aborting = { db: User.db, findOne: User.findOne.bind(User),
+      updateOne: async (...args) => { if (++writes === 2) throw Error('synthetic credit failure'); return User.updateOne(...args); } };
+    await assert.rejects(settleCard(aborting, request), /synthetic credit failure/);
+    assert.equal((await read(a)).balance, 1000);
+    assert.equal((await read(b)).balance, 1000);
+    assert.equal(await db.collection(collectionName).countDocuments({ _id: 'card:' + request.id }), 0);
+
+    let enter, release;
+    const entered = new Promise(resolve => { enter = resolve; });
+    const proceed = new Promise(resolve => { release = resolve; });
+    const racing = { db: User.db, findOne: User.findOne.bind(User),
+      updateOne: async (...args) => { enter(); await proceed; return User.updateOne(...args); } };
+    const settlement = settleCard(racing, request);
+    await entered;
+    const pause = cutover.pause(db, process.env.ZOO_CUTOVER_ID);
+    release();
+    const [outcome, paused] = await Promise.allSettled([settlement, pause]);
+    assert.equal(paused.status, 'fulfilled');
+    try {
+      const receipt = await db.collection(collectionName).findOne({ _id: 'card:' + request.id });
+      assert.equal((await read(a)).balance, receipt ? 1100 : 1000);
+      assert.equal((await read(b)).balance, receipt ? 900 : 1000);
+      if (receipt) {
+        assert.equal(outcome.status, 'fulfilled');
+        assert.equal(await settleCard(User, request), true);
+      } else assert.equal(outcome.status, 'rejected');
+      const snapshot = await cutover.checkpoint(db);
+      assert.ok(snapshot.collections[collectionName]);
+      await assert.rejects(settleCard(User, { ...request, id: randomUUID() }), { code: 'zoo-writes-paused' });
+      assert.deepEqual(await cutover.checkpoint(db), snapshot);
+    } finally { await cutover.activate(db, await cutover.checkpoint(db)); }
+  } finally {
+    if (oldCore === undefined) delete process.env.ZOO_V2_ENABLED; else process.env.ZOO_V2_ENABLED = oldCore;
+    if (oldId === undefined) delete process.env.ZOO_CUTOVER_ID; else process.env.ZOO_CUTOVER_ID = oldId;
+  }
+});
+
+testing('settlement receipt survives a fresh process and interoperates with User economy, gear, rings, crates, profiles and Quiz', async () => {
+  const { settleCard, initCardSettlements, collectionName } = require('../utils/cardSettlement');
+  const { getOrCreateProfile } = require('../models/Profile');
+  const { isAuthorized } = require('../utils/authorization');
+  const quiz = require('../utils/quizStore');
+  const { promisify } = require('node:util');
+  const run = promisify(require('node:child_process').execFile);
+  const oldCore = process.env.ZOO_V2_ENABLED, oldId = process.env.ZOO_CUTOVER_ID;
+  const db = mongoose.connection.db;
+  process.env.ZOO_V2_ENABLED = '1';
+  process.env.ZOO_CUTOVER_ID = (await cutover.control(db)).id;
+  try {
+    await initCardSettlements(db);
+    const id = await player({ balance: 50000, boxes: 2 }, { owned: { ant: 2 }, claimed: ['milestone-10'] });
+    const stale = await User.findOne({ userId: id });
+    const request = { id: randomUUID(), kind: 'skm', actor: id, mode: 'solo', bet: 100, net: 100 };
+    assert.equal(await settleCard(User, request), true);
+    const program = `const mongoose = require('mongoose');
+      const { User } = require('./models/User');
+      const { settleCard } = require('./utils/cardSettlement');
+      (async () => { await mongoose.connect(process.env.CARD_TEST_URI, { dbName: process.env.CARD_TEST_DB });
+      try { if (!await settleCard(User, JSON.parse(process.env.CARD_TEST_REQUEST))) process.exitCode = 1; }
+      finally { await mongoose.disconnect(); } })().catch(error => { console.error(error.code || error.name); process.exitCode = 1; });`;
+    await run(process.execPath, ['-e', program], { env: { ...process.env, CARD_TEST_URI: uri,
+      CARD_TEST_DB: database, CARD_TEST_REQUEST: JSON.stringify(request) } });
+    assert.equal((await read(id)).balance, 50100);
+    assert.equal(await db.collection(collectionName).countDocuments({ _id: 'card:' + request.id }), 1);
+    stale.balance += 20;
+    await assert.rejects(stale.save(), error => error.name === 'DocumentNotFoundError');
+    await hunting.buyEquipment(action(id), '011');
+    await hunting.equipItem(action(id), '011');
+    const fresh = await User.findOne({ userId: id });
+    const buy = require('../commands/economy/shop').find(c => c.names.includes('buy'));
+    await buy.execute({ reply: async value => value }, ['041', '1'], fresh);
+    assert.equal((await read(id)).balance, 40000);
+    assert.equal((await read(id)).rings.ring1, 1);
+    assert.equal((await read(id)).zooV2.equipped.clover.code, '011');
+    const crate = action(id);
+    const opened = await hunting.openCrates(crate, 1);
+    assert.deepEqual(await hunting.openCrates(crate, 1), opened);
+    assert.equal((await read(id)).boxes, 1 + (opened.levelUpText ? 1 : 0));
+    const profile = await getOrCreateProfile(id, 'Card fixture');
+    assert.equal(profile.userId, id);
+    assert.ok(isAuthorized(await read(id)));
+    const beforeQuiz = (await read(id)).balance;
+    await quiz.init();
+    const quizId = randomUUID();
+    assert.equal(await quiz.answer(quizId, id, true, 100), 100);
+    assert.equal(await quiz.answer(quizId, id, true, 100), null);
+    const final = await read(id);
+    assert.equal(final.balance, beforeQuiz + 100);
+    assert.equal(final.rings.ring1, 1);
+    assert.deepEqual(final.zooV2.claimed, ['milestone-10']);
+    assert.ok(final.zooV2.owned.ant >= 2);
+    const wallet = require('../commands/economy/wallet').find(c => c.names.includes('bal'));
+    const payload = await wallet.execute({ author: { username: 'Fixture', displayAvatarURL: () => 'https://example.test/avatar.png' },
+      reply: async value => value }, [], final);
+    assert.ok(payload.embeds[0].toJSON().description.includes(final.balance.toLocaleString()));
+  } finally {
+    if (oldCore === undefined) delete process.env.ZOO_V2_ENABLED; else process.env.ZOO_V2_ENABLED = oldCore;
+    if (oldId === undefined) delete process.env.ZOO_CUTOVER_ID; else process.env.ZOO_CUTOVER_ID = oldId;
+  }
+});
+
+testing('legacy card receipts are durable before Zoo preparation and block new writes afterwards', async () => {
+  const { settleCard, initCardSettlements } = require('../utils/cardSettlement');
+  const old = process.env.ZOO_V2_ENABLED;
+  delete process.env.ZOO_V2_ENABLED;
+  const name = 'zoo_v2_test_card_' + randomUUID().replaceAll('-', '');
+  const conn = await mongoose.createConnection(uri, { dbName: name, serverSelectionTimeoutMS: 6000 }).asPromise();
+  try {
+    const LegacyUser = conn.model('LegacyCardUser', User.schema, 'users');
+    await LegacyUser.init();
+    await initCardSettlements(conn.db);
+    const actor = 'legacy-card-fixture';
+    await conn.db.collection('users').insertOne({ userId: actor, balance: 1000, rulesAcceptedVersion: 1 });
+    const request = { id: randomUUID(), kind: 'bj', actor, mode: 'solo', bet: 100, net: 50 };
+    assert.equal(await settleCard(LegacyUser, request), true);
+    assert.equal(await settleCard(LegacyUser, request), true);
+    assert.equal((await LegacyUser.findOne({ userId: actor })).balance, 1050);
+    await cutover.prepare(conn.db);
+    assert.equal(await settleCard(LegacyUser, request), true);
+    await assert.rejects(settleCard(LegacyUser, { ...request, id: randomUUID() }), { code: 'zoo-legacy-rollback-blocked' });
+    assert.equal((await LegacyUser.findOne({ userId: actor })).balance, 1050);
+  } finally {
+    await conn.dropDatabase();
+    await conn.close();
+    if (old !== undefined) process.env.ZOO_V2_ENABLED = old;
+  }
+});

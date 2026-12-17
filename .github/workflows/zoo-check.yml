@@ -135,6 +135,16 @@ jobs:
           assert.equal(result.phases.burst.commands.responded, 24);
           assert.equal(result.latest.renders.maxActive, 1);
           assert.ok(result.faults.checks && Object.values(result.faults.checks).every(Boolean), JSON.stringify(result.faults.checks));
+          console.log('PERF_DIAGNOSTIC', JSON.stringify({
+            commit: result.commit, node: result.node, worktreeModified: result.worktreeModified,
+            acceptance: result.acceptance, peakBytes: result.peakBytes,
+            peakBotRssBytes: result.peakBotRssBytes, peakControllerRssBytes: result.peakControllerRssBytes,
+            initialHeap: result.initial?.heap, coldHeap: result.coldApplication?.heap,
+            phases: Object.fromEntries(Object.entries(result.phases).map(([name, phase]) => [name, {
+              peakBytes: phase.peakBytes, averageBytes: phase.averageBytes, serviceVcpu: phase.serviceVcpu,
+              p95Ms: phase.commands?.p95Ms, attempted: phase.commands?.attempted, heap: phase.application?.heap,
+            }])), renders: result.latest?.renders, violations: result.integrity.violations
+          }));
           NODE
       - name: Remove the disposable replica set
         if: always()

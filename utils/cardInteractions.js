@@ -67,6 +67,27 @@ function editBoard(msg, payload) {
   return deadline(() => msg.edit(payload), DELIVERY_MS, 'board-edit');
 }
 
+// Initial sends also need a deadline. A late reply must never attach a
+// playable board after cancellation; its initial components are empty.
+async function sendBoard(session, message, payload) {
+  if (!session.beforeSend(message.channelId || message.channel?.id)) return null;
+  try {
+    const board = await deadline(async () => {
+      const sent = await message.reply(payload);
+      if (session.phase !== 'playing') {
+        void editBoard(sent, { content: session.lang === 'en' ? 'Game cancelled.' : 'ပွဲပျက်ပြယ်သွားပါပြီ။',
+          embeds: [], components: [] }).catch(() => {});
+      }
+      return sent;
+    }, DELIVERY_MS, 'board-send');
+    return session.attach(board) ? board : null;
+  } catch (error) {
+    diagnostic(session, 'board-send', error);
+    session.cancel('send_failure');
+    return null;
+  }
+}
+
 async function collectRound(session, msg, timeout, allowedUsers, actions, handler, payload) {
   if (session.phase !== 'playing') return 'cancelled';
   const collector = msg.createMessageComponentCollector({ time: timeout });
@@ -140,4 +161,4 @@ async function collectRound(session, msg, timeout, allowedUsers, actions, handle
   }
   return completed;
 }
-module.exports = { deadline, ACK_MS, DELIVERY_MS, acknowledge, privateReply, editPrivate, editBoard, collectRound, diagnostic };
+module.exports = { deadline, ACK_MS, DELIVERY_MS, acknowledge, privateReply, editPrivate, editBoard, sendBoard, collectRound, diagnostic };

@@ -2,7 +2,7 @@ const test = require('node:test');
 const assert = require('node:assert/strict');
 const { EventEmitter } = require('node:events');
 const { activeGambling } = require('../utils/gamblingState');
-const { SkmSession, registerDeletionHandlers, unknownMessage, recoverPlayer } = require('../utils/skmSessions');
+const { SkmSession, registerDeletionHandlers, unknownMessage, recoverPlayer, cancelPlaying } = require('../utils/skmSessions');
 
 const client = new EventEmitter();
 registerDeletionHandlers(client);
@@ -101,4 +101,15 @@ test('deletion flood is bounded and fails closed', () => {
   assert.equal(session.phase, 'cancelled');
   assert.equal(activeGambling.has(uid), false);
   assert.equal(session.attach(message), false);
+});
+
+test('shutdown cancels only playing sessions and leaves in-flight settlement locks intact', async () => {
+  const playing = setup(), settling = setup();
+  settling.session.beginSettlement();
+  cancelPlaying();
+  await playing.session.cancelled;
+  assert.equal(activeGambling.has(playing.uid), false);
+  assert.equal(activeGambling.has(settling.uid), true);
+  assert.equal(settling.session.phase, 'settling');
+  settling.session.close();
 });

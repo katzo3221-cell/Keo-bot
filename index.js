@@ -387,6 +387,8 @@ client.on('messageCreate', async message => {
       { projection, commandRead }
     );
 
+    if (stopping) return unavailable();
+
     if (
       user.isBanned &&
       !isOwner(uid)

@@ -32,6 +32,17 @@ function replay(receipt, request) {
   return receipt.settled;
 }
 
+async function lookupCardReceipt(User, id, actor, kind) {
+  if (!validId(id) || !validId(actor) || !['bj', 'skm'].includes(kind)) throw new RangeError('Invalid card settlement');
+  const prior = await User.db.db.collection(collectionName).findOne({ _id: 'card:' + id },
+    { readConcern: { level: 'majority' } });
+  if (!prior) return null;
+  if (prior.request?.actor !== actor || prior.request?.kind !== kind || typeof prior.settled !== 'boolean') {
+    throw new CutoverError('card-operation-conflict');
+  }
+  return { settled: prior.settled };
+}
+
 async function settleCard(User, input) {
   const request = normalize(input);
   const id = 'card:' + input.id; // Stable original Discord command ID, not a new round/retry UUID.
@@ -87,4 +98,4 @@ async function settleCard(User, input) {
   }
 }
 
-module.exports = { initCardSettlements, settleCard, collectionName };
+module.exports = { initCardSettlements, lookupCardReceipt, settleCard, collectionName };

@@ -13,7 +13,9 @@ const { User } = require('../models/User');
 const { getLang } = require('../utils/i18n');
 const { handleRulesInteraction, isAuthorized } = require('../utils/authorization');
 const [authorizationCommand] = require('../commands/utility/authorization');
-const [banCommand] = require('../commands/admin/moderation');
+const moderation = require('../commands/admin/moderation');
+const banCommand = moderation.find(command => command.names.includes('ban'));
+const unlockCommand = moderation.find(command => command.names.includes('unlockgame'));
 
 const CREATOR = '100000000000000001';
 const PLAYER = '100000000000000002';
@@ -446,6 +448,8 @@ test('authorization does not confer access to an owner-only command', async t =>
   assert.ok(isAuthorized(user));
   const reply = await banCommand.execute({ author: { id: PLAYER }, reply: content => content }, [], user);
   assert.match(reply, /Bot Owners only/);
+  assert.match(await unlockCommand.execute({ author: { id: PLAYER }, reply: content => content }, [SECOND_PLAYER], user), /Bot Owner only/);
+  assert.match(await unlockCommand.execute({ author: { id: PLAYER }, reply: content => content }, [SECOND_PLAYER], { ...user, lang: 'mm' }), /Bot Owner/);
 });
 
 test('authorization acknowledges before checking cutover maintenance and leaves the account untouched', async t => {
@@ -460,4 +464,22 @@ test('authorization acknowledges before checking cutover maintenance and leaves 
   assert.deepEqual(select.calls, ['deferReply', 'editReply']);
   assert.match(select.payload.content, /maintenance|ထိန်းသိမ်း/);
   assert.equal(User.collection.findOne.mock.callCount(), 0);
+});
+
+test('owner card recovery is in-memory, respects session ownership and protects claimed settlements', async t => {
+  const { SkmSession } = require('../utils/skmSessions');
+  const { activeGambling } = require('../utils/gamblingState');
+  const previous = process.env.OWNER_ID;
+  process.env.OWNER_ID = CREATOR;
+  t.after(() => { if (previous === undefined) delete process.env.OWNER_ID; else process.env.OWNER_ID = previous; });
+  const playing = new SkmSession(PLAYER, activeGambling.acquire(PLAYER), 'bj', 'en');
+  const settling = new SkmSession(SECOND_PLAYER, activeGambling.acquire(SECOND_PLAYER), 'skm', 'en');
+  settling.beginSettlement();
+  t.after(() => { playing.close(); settling.close(); });
+  const message = { author: { id: CREATOR }, reply: content => content };
+  assert.match(await unlockCommand.execute(message, [PLAYER], 'en'), /cancelled/);
+  assert.equal(activeGambling.has(PLAYER), false);
+  assert.match(await unlockCommand.execute(message, [SECOND_PLAYER], 'en'), /Settlement is in progress/);
+  assert.equal(activeGambling.has(SECOND_PLAYER), true);
+  assert.match(await unlockCommand.execute(message, ['invalid'], 'en'), /Usage/);
 });

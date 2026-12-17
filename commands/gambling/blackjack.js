@@ -1,6 +1,6 @@
-const { settleCard } = require('../../utils/cardSettlement');
+const { lookupCardReceipt, settleCard } = require('../../utils/cardSettlement');
 const { SkmSession, unknownMessage } = require('../../utils/skmSessions');
-const { acknowledge, privateReply, editPrivate, editBoard, collectRound } = require('../../utils/cardInteractions');
+const { acknowledge, privateReply, editPrivate, editBoard, sendBoard, collectRound, deadline, DELIVERY_MS } = require('../../utils/cardInteractions');
 const { isAuthorized, authorizationRequired } = require('../../utils/authorization');
 const {
   EmbedBuilder,
@@ -152,7 +152,7 @@ async function safeEdit(msg, payload) {
     unknownMessage(err, msg.id);
     console.error(
       'Blackjack Message Edit:',
-      err
+      { code: err?.code, name: err?.name, stage: err?.stage }
     );
 
     return false;
@@ -381,8 +381,7 @@ async function playSolo(
     '🃏 Choose Hit or Stand within 30 seconds.'
   );
 
-  if (!session.beforeSend(message.channelId || message.channel?.id)) return;
-  const gameMsg = await message.reply({
+  const gameMsg = await sendBoard(session, message, {
     embeds: [
       buildEmbed(
         L(
@@ -395,8 +394,7 @@ async function playSolo(
 
     components: [],
   });
-
-  if (!session.attach(gameMsg)) return;
+  if (!gameMsg) return;
   let reason = 'natural';
 
   // ========================================
@@ -530,7 +528,7 @@ async function playSolo(
   } catch (err) {
     console.error(
       'Blackjack Solo Settlement:',
-      err
+      { code: err?.code, name: err?.name, stage: err?.stage }
     );
 
     return safeEdit(
@@ -750,15 +748,12 @@ async function playPvp(
           .setStyle(ButtonStyle.Danger)
       );
 
-  if (!session.beforeSend(message.channelId || message.channel?.id)) return;
-  const gameMsg =
-    await message.reply({
+  const gameMsg = await sendBoard(session, message, {
       content: `<@${oid}>`,
       embeds: [inviteEmbed],
       components: [],
-    });
-
-  if (!session.attach(gameMsg)) return;
+  });
+  if (!gameMsg) return;
   try {
 
     // ======================================
@@ -1267,7 +1262,7 @@ async function playPvp(
 
         console.error(
           'Blackjack PvP Settlement:',
-          err
+          { code: err?.code, name: err?.name, stage: err?.stage }
         );
 
         return await safeEdit(
@@ -1370,7 +1365,7 @@ async function playPvp(
 
     console.error(
       'Blackjack PvP Error:',
-      err
+      { code: err?.code, name: err?.name, stage: err?.stage }
     );
 
     await safeEdit(
@@ -1507,6 +1502,13 @@ module.exports = [
 
       const session = new SkmSession(uid, token, 'bj', user.lang);
       try {
+        const prior = await lookupCardReceipt(User, message.id, uid, 'bj');
+        if (session.phase !== 'playing') return;
+        if (prior) {
+          return await deadline(() => message.reply(L(user,
+            'ဤပွဲကို အပြီးသတ်ထားပြီးပါပြီ။ လက်ကျန်ငွေ စစ်ဆေးပါ။',
+            'This round is already finalized. Check your balance.')), DELIVERY_MS, 'receipt-reply');
+        }
         const game = opponent
           ? playPvp(session, message, user, opponent, bet)
           : playSolo(session, message, user, bet);
@@ -1517,7 +1519,7 @@ module.exports = [
         if (session.phase === 'cancelled') return;
         console.error(
           'Blackjack Command Error:',
-          err
+          { code: err?.code, name: err?.name, stage: err?.stage }
         );
 
         return message.reply(
