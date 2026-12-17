@@ -41,7 +41,7 @@ async function seed(db, target, count) {
   return { cutoverId: marker.id, players: count };
 }
 
-async function audit(db, scheduled, { drop } = {}) {
+async function audit(db, scheduled, { drop, normalOperationIds } = {}) {
   const target = fromEnvironment(process.env);
   await verifyTarget(db, target);
   const { config } = load('data/zoo/config');
@@ -71,6 +71,9 @@ async function audit(db, scheduled, { drop } = {}) {
   let missingExpectedReceipts = 0;
   const expectedReceipts = scheduled.filter(row => row.accepted).length;
   const ledgerDigest = createHash('sha256');
+  const normalDigest = createHash('sha256');
+  const normalIds = new Set(normalOperationIds ?? scheduled.map(row=>row.id));
+  let normalReceipts=0;
   if (fromMap.size !== scheduled.length) fail('duplicate-scheduled-operation');
   // The harness admits one command per fixture player at a time during timed load.
   // Sort by the creation order encoded in deterministic message IDs.
@@ -85,7 +88,9 @@ async function audit(db, scheduled, { drop } = {}) {
     if (request.receipt) fail('duplicate-receipt');
     request.receipt = true;
     matchedReceipts++;
-    ledgerDigest.update(JSON.stringify([row._id,row.actor,row.kind,row.mintedCoins,row.burnedCoins,row.result]) + '\n');
+    const digestRow=JSON.stringify([row._id,row.actor,row.kind,row.mintedCoins,row.burnedCoins,row.result]) + '\n';
+    ledgerDigest.update(digestRow);
+    if (normalIds.has(row._id)) { normalDigest.update(digestRow); normalReceipts++; }
     if (!Number.isSafeInteger(row.mintedCoins) || !Number.isSafeInteger(row.burnedCoins)) fail('invalid-ledger');
     player.balance += row.mintedCoins - row.burnedCoins;
     if (row.kind === 'hunt') {
@@ -165,7 +170,8 @@ async function audit(db, scheduled, { drop } = {}) {
   // Hosted fixtures remain available for separate review and cleanup.
   if (drop && target.mode !== 'hosted') await db.dropDatabase();
   return { receipts, battles, checkedPlayers, fences, scheduledOperations: scheduled.length, expectedReceipts,
-    matchedReceipts, missingExpectedReceipts, ledgerDigest: ledgerDigest.digest('hex'), violations: issues };
+    matchedReceipts, missingExpectedReceipts, ledgerDigest: ledgerDigest.digest('hex'), normalReceipts,
+    normalLedgerDigest: normalDigest.digest('hex'), violations: issues };
 }
 
 module.exports = { seed, audit, ownedFixture };
@@ -179,7 +185,7 @@ if (require.main === module) {
       const db = client.db(target.database);
       process.once('message', async message => {
         try { process.send({ result: process.argv[2] === 'seed' ? await seed(db, target, message.players) :
-          await audit(db, message.schedule, { drop: message.drop }) }); }
+          await audit(db, message.schedule, { drop: message.drop, normalOperationIds: message.normalOperationIds }) }); }
         catch (error) { process.send({ error: Number.isSafeInteger(error.code) ? error.code : 'fixture-check-failed' }); }
         finally { await client.close(); process.disconnect(); }
       });

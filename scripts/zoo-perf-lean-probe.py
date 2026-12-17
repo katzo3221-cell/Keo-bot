@@ -35,6 +35,9 @@ LIMIT = 300_000_000
 SCOPE_SPEC = importlib.util.spec_from_file_location("zoo_kernel_qualification", SUPPORT / "zoo-kernel-qualification.py")
 SCOPE_MODULE = importlib.util.module_from_spec(SCOPE_SPEC)
 SCOPE_SPEC.loader.exec_module(SCOPE_MODULE)
+RESULT_SPEC=importlib.util.spec_from_file_location("zoo_qualification_result",SUPPORT/"zoo-qualification-result.py")
+RESULT_MODULE=importlib.util.module_from_spec(RESULT_SPEC)
+RESULT_SPEC.loader.exec_module(RESULT_MODULE)
 
 
 def encode(packet):
@@ -229,6 +232,7 @@ class Probe:
         self.spawning = False
         self.last_battle = None
         self.pngs = {}
+        self.normal_operation_ids=[]
         database = "zoo_perf_" + secrets.token_hex(6)
         self.uri = f"mongodb://127.0.0.1:27029/{database}?replicaSet=rsZooPerfLoad&directConnection=true"
         self.env = {"PATH": os.environ["PATH"], "LANG": "C.UTF-8", "KEO_PERF_MODE": "kernel" if args.kernel_qualification else "local",
@@ -332,10 +336,10 @@ class Probe:
         self.child = child
         self.last_class = None
 
-    async def spawn(self, file, args, env, flags):
+    async def spawn(self, file, args, env, flags, role):
         self.spawning = True
         try:
-            child = await Child.start(file, args, env, flags, self.scope.register if self.scope else None)
+            child = await Child.start(file, args, env, flags, (lambda pid:self.scope.register(pid,role)) if self.scope else None)
             self.watch(child)
             self.sample()
             return child
@@ -345,12 +349,12 @@ class Probe:
     async def reap(self, child, stop=False):
         result = await child.close(stop=stop)
         if self.scope:
-            self.scope.unregister(child.proc.pid)
+            self.scope.unregister(child.proc.pid,child.proc.returncode)
         return result
 
     async def fixture(self, action, packet):
         child = await self.spawn(SUPPORT / "zoo-perf-fixture.cjs", [action], self.env,
-                                  ["--max-old-space-size=128", "--max-semi-space-size=8"])
+                                  ["--max-old-space-size=128", "--max-semi-space-size=8"], action)
         try:
             if not (await child.receive()).get("ready"):
                 raise RuntimeError("fixture-not-ready")
@@ -371,7 +375,7 @@ class Probe:
                "ZOO_CUTOVER_ID": marker, "MALLOC_ARENA_MAX": "2"}
         self.bot = await self.spawn(ROOT / "index.js", [], env,
                                     ["--require", str(SUPPORT / "zoo-perf-worker.cjs"),
-                                     "--max-old-space-size=128", "--max-semi-space-size=2"])
+                                     "--max-old-space-size=128", "--max-semi-space-size=2"], "bot")
         ready = await self.bot.receive()
         if ready.get("phase") != "ready":
             raise RuntimeError("bot-startup-failed")
@@ -506,6 +510,10 @@ class Probe:
                     raise RuntimeError("missing-sample")
                 record["application"] = current
                 r["latest"] = current
+            r["normalScheduleDigest"]=self.schedule.digest.copy().hexdigest()
+            r["normalRenderDigest"]=hashlib.sha256(json.dumps(sorted(self.pngs.items()),separators=(",",":")).encode()).hexdigest()
+            r["normalRenderDigestCount"]=len(self.pngs)
+            self.normal_operation_ids=list(self.scheduled)
             if self.args.faults and not self.aborted:
                 await self.faults(marker)
         except Exception:
@@ -526,7 +534,7 @@ class Probe:
                     self.end()
                 if marker and not self.aborted and not r.get("failure"):
                     self.begin("audit")
-                    r["integrity"] = await self.fixture("audit", {"schedule": list(self.scheduled.values()), "drop": True})
+                    r["integrity"] = await self.fixture("audit", {"schedule": list(self.scheduled.values()), "normalOperationIds":self.normal_operation_ids, "drop": True})
                     self.end()
                 self.sample()
             finally:
@@ -552,8 +560,10 @@ class Probe:
                     except Exception:
                         self.scope.evidence["complete"]=False
                         r["failure"]="kernel-accounting-lost"
-                if self.scope:
-                    r["acceptance"]["failed"] = ["qualification-not-approved", "short-or-nonstandard-run", "sustained-workload-count"]
+                r["qualification"]=RESULT_MODULE.assess(r,self.args)
+                reasons=["qualification-not-approved" if self.scope else "diagnostic-lean-controller","short-or-nonstandard-run","sustained-workload-count"]
+                if not self.scope: reasons.append("exact-kernel-peak-required")
+                r["acceptance"]={"decision":"NOT ACCEPTED","failed":reasons+[row["code"] for row in r["qualification"]["failures"]]}
                 self.args.out.mkdir(parents=True, exist_ok=True)
                 (self.args.out/"report.json").write_text(json.dumps(r, indent=2)+"\n")
 
@@ -585,7 +595,10 @@ def main():
     r = probe.report
     if r.get("failure") or not r.get("gracefulShutdown") or r.get("integrity",{}).get("violations") != {} or r.get("unexpectedExits") != 0 or r.get("finalWorktreeModified") or r.get("finalCommit") != r.get("commit") or (args.faults and not all(r.get("faults",{}).get("checks",{}).get(k) is True for k in ("attachmentFallback","canvasFallback","databaseUnavailableReply","timeoutReply","retriedTransaction","uncertainCommitReplay","restartReplay"))) or (args.kernel_qualification and not (r["kernelEvidence"]["complete"] and r["kernelEvidence"]["finalScopeVerified"])):
         return 2
-    print(json.dumps({"output":str(args.out),"decision":"NOT ACCEPTED","peakBytes":r["peakBytes"]}))
+    if args.kernel_qualification and r.get("qualification",{}).get("decision")!="PASS":
+        print(json.dumps(r.get("qualification",{})),file=sys.stderr)
+        return 2
+    print(json.dumps({"output":str(args.out),"decision":"NOT ACCEPTED","qualification":r["qualification"],"peakBytes":r["peakBytes"]}))
     return 1
 
 

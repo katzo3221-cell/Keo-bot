@@ -173,7 +173,7 @@ test('candidate bot and measured launch path share runtime flags; diagnostics re
 test('kernel scope proof refuses missing counters, shared cgroups and excluded children', () => {
   const { validateDedicatedScope, memoryCounters, verifyMember } = require('../scripts/test-support/zoo-kernel-evidence.cjs');
   const values = { 'cgroup.type':'domain','cgroup.procs':'123','cgroup.stat':'nr_descendants 0',
-    'cpu.max':'15000 100000','memory.max':'536870912','memory.current':'1000000','memory.peak':'2000000' };
+    'cpu.max':'15000 100000','memory.max':'536870912','memory.current':'1000000','memory.peak':'2000000','cpu.stat':'usage_usec 100' };
   const read = key => values[key] ?? '';
   assert.equal(validateDedicatedScope(read,123).initialPeakBytes,2000000);
   values['cgroup.procs'] = '123\n456';
@@ -245,7 +245,8 @@ function acceptanceFixture() {
     scheduleDigest:'b'.repeat(64),players:192,weights:{hunt:35,zoo:15,gear:10,account:10,battle:20,animal:5,team:5},
     phasesRequested:config.phases,targetRates:{normal:.5,sustained:4.5},
     peakBytes:299999999,kernelEvidence:{version:2,dedicatedAtStart:true,controllerIncluded:true,childrenVerified:true,
-      complete:true,isolationProtected:true,scopeChecks:200000,maxScopeGapMs:30,finalScopeVerified:true,cpuMax:'15000 100000',memoryMax:'536870912',initialPeakBytes:1000000,peakBytes:299999999},
+      complete:true,isolationProtected:true,scopeChecks:200000,maxScopeGapMs:30,finalScopeVerified:true,cpuMax:'15000 100000',memoryMax:'536870912',initialPeakBytes:1000000,peakBytes:299999999,initialCpuUsec:100,cpuUsec:200000000,
+      registeredChildren:3,reapedChildren:3,childLifecycle:['seed','bot','audit'].map((role,i)=>({sequence:i+1,pid:100+i,role,reaped:true,exitCode:0,signal:null}))},
     phases:{fixture:phase(1,100000000),cold:phase(1,140000000,command(1,1)),idle:phase(300,159999999),
       normal:phase(600,199999999,command(300)),sustained:phase(1800,249999999,command(8100,1000)),
       burst:phase(1,200000000,command(24)),drain:{...phase(600,200000000),application:{activePlayers:0,collectors:0,unhandled:0,heap:{rss:100000000}}},
@@ -272,6 +273,14 @@ test('acceptance rejects absent, malformed and contradictory evidence', () => {
     ['missing receipt',r=>r.integrity.missingExpectedReceipts=1,'integrity'],
     ['wrong fence count',r=>r.integrity.fences=31,'integrity'],
     ['mismatched harness',r=>r.finalHarnessCommit='b'.repeat(40),'unverified-worktree'],
+    ['missing CPU',r=>delete r.kernelEvidence.cpuUsec,'exact-kernel-peak-required'],
+    ['malformed CPU',r=>r.kernelEvidence.cpuUsec='200000000','exact-kernel-peak-required'],
+    ['reversed CPU',r=>r.kernelEvidence.cpuUsec=99,'exact-kernel-peak-required'],
+    ['missing lifecycle',r=>delete r.kernelEvidence.childLifecycle,'exact-kernel-peak-required'],
+    ['missing reaped count',r=>delete r.kernelEvidence.reapedChildren,'exact-kernel-peak-required'],
+    ['unreaped child',r=>r.kernelEvidence.childLifecycle[1].reaped=false,'exact-kernel-peak-required'],
+    ['wrong role',r=>r.kernelEvidence.childLifecycle[2].role='bot','exact-kernel-peak-required'],
+    ['failed child',r=>r.kernelEvidence.childLifecycle[1].exitCode=2,'exact-kernel-peak-required'],
     ['lost scope',r=>r.kernelEvidence.finalScopeVerified=false,'exact-kernel-peak-required'],
     ['insufficient scope samples',r=>r.kernelEvidence.scopeChecks=1,'incomplete-scope-coverage'],
     ['long monitor gap',r=>r.kernelEvidence.maxScopeGapMs=2001,'exact-kernel-peak-required'],

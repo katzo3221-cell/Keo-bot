@@ -34,7 +34,7 @@ class Scope:
         self.evidence = {"version":2,"dedicatedAtStart":False,"controllerIncluded":True,
                          "childrenVerified":False,"complete":False,"scopeChecks":0,
                          "maxScopeGapMs":0,"finalScopeVerified":False,
-                         "isolationProtected":False,"registeredChildren":0}
+                         "isolationProtected":False,"registeredChildren":0,"reapedChildren":0,"childLifecycle":[]}
         if not (readonly_private_scope() if protected is None else protected):
             raise ValueError("private read-only cgroup, no capabilities and no-new-privileges required")
         cpu = self.read("cpu.max")
@@ -45,26 +45,36 @@ class Scope:
             raise ValueError("scope must start with controller only")
         self.evidence.update(cpuMax=cpu,memoryMax=str(MEMORY),dedicatedAtStart=True,
                              isolationProtected=True,initialPeakBytes=number(self.read("memory.peak")))
-        self.sample()
+        _,_,_=self.sample()
+        self.evidence["initialCpuUsec"]=self.evidence["cpuUsec"]
         self.evidence["complete"]=True
 
     def members(self):
         return {number(x) for x in self.read("cgroup.procs").split()}
 
-    def register(self,pid):
+    def register(self,pid,role="bot"):
         if self.active or pid==self.pid or pid not in self.members():
             self.evidence["complete"]=False
             raise ValueError("unexpected or escaped child")
         self.active.add(pid)
         self.evidence["registeredChildren"]+=1
+        self.evidence["childLifecycle"].append({"sequence":self.evidence["registeredChildren"],"pid":pid,"role":role,"reaped":False,"exitCode":None,"signal":None})
         self.evidence["childrenVerified"]=True
         self.sample()
 
-    def unregister(self,pid):
+    def unregister(self,pid,returncode=0):
         if pid not in self.active or pid in self.members():
             self.evidence["complete"]=False
             raise ValueError("child not reaped")
         self.active.remove(pid)
+        row=self.evidence["childLifecycle"][-1]
+        if row["pid"]!=pid or row["reaped"] or type(returncode) is not int:
+            self.evidence["complete"]=False
+            raise ValueError("invalid child lifecycle")
+        row.update(reaped=True,exitCode=returncode if returncode>=0 else None,signal=None if returncode>=0 else -returncode)
+        self.evidence["reapedChildren"]+=1
+        if returncode!=0:
+            self.evidence["complete"]=False
         self.sample()
 
     def sample(self):
@@ -107,7 +117,7 @@ class Scope:
             raise
 
     def finish(self):
-        if self.active or self.members()!={self.pid}:
+        if self.active or self.members()!={self.pid} or self.evidence["registeredChildren"]!=self.evidence["reapedChildren"]:
             self.evidence["complete"]=False
             raise ValueError("scope not drained")
         self.sample()

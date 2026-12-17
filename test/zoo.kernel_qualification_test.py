@@ -24,6 +24,9 @@ class ScopeTests(unittest.TestCase):
         self.assertTrue(s.evidence["complete"])
         self.assertTrue(s.evidence["finalScopeVerified"])
         self.assertEqual(s.evidence["registeredChildren"],1)
+        self.assertEqual(s.evidence["reapedChildren"],1)
+        self.assertEqual(s.evidence["childLifecycle"][0]["exitCode"],0)
+        self.assertEqual(s.evidence["initialCpuUsec"],100)
     def test_foreign_nested_limits_and_counters(self):
         for key,value in [("cgroup.procs","123\n789"),("cgroup.stat","nr_descendants 1"),
                           ("cpu.max","20000 100000"),("memory.max","600000000"),("memory.peak","1500000"),

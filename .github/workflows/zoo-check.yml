@@ -589,6 +589,7 @@ jobs:
         run: |
           set -euo pipefail
           mkdir -p /tmp/keo-kernel-qualification
+          failures=0
           for item in kernel-1 kernel-2; do
             status=0
             docker run --rm --name "keo-$item" --network host --cgroupns private --cpus=.15 --memory=512m --memory-swap=512m \
@@ -597,8 +598,8 @@ jobs:
               keo-qualification python3 -B scripts/zoo-perf-lean-probe.py --kernel-qualification --expected-commit "$(git rev-parse HEAD)" \
               --idle 12 --normal 20 --sustained 30 --drain 125 --normal-rate 1 --players 64 --faults --out "/results/$item" || status=$?
             echo "QUALIFICATION_EXIT $item $status"
-            test "$status" = 1
-            node - "/tmp/keo-kernel-qualification/$item/report.json" <<'NODE'
+            if [[ "$status" != 1 ]]; then failures=1; fi
+            node - "/tmp/keo-kernel-qualification/$item/report.json" <<'NODE' || failures=1
           const assert=require('node:assert/strict');
           const r=require(process.argv[2]),e=r.kernelEvidence;
           assert.equal(r.acceptance.decision,'NOT ACCEPTED');
@@ -608,6 +609,14 @@ jobs:
           assert.equal(e.isolationProtected,true);
           assert.equal(e.finalScopeVerified,true);
           assert.equal(e.registeredChildren,4);
+          assert.equal(e.reapedChildren,4);
+          assert.equal(r.qualification.decision,"PASS",JSON.stringify(r.qualification.failures));
+          assert.equal(r.phases.cold.commands.battlePngs,1);
+          assert.equal(r.latest.renders.png,32);
+          assert.equal(r.latest.renders.fallback,0);
+          assert.equal(r.normalRenderDigestCount,32);
+          assert.match(r.normalRenderDigest,/^[a-f0-9]{64}$/);
+          assert.equal(r.integrity.normalReceipts,102);
           assert.equal(r.peakBytes,e.peakBytes);
           assert.ok(e.scopeChecks>0 && e.maxScopeGapMs<=2000);
           assert.deepEqual(r.integrity.violations,{});
@@ -617,6 +626,14 @@ jobs:
           console.log('KERNEL_QUALIFICATION',JSON.stringify({commit:r.commit,evidence:e,peakBytes:r.peakBytes,phases:Object.fromEntries(Object.entries(r.phases).map(([k,p])=>[k,{seconds:p.seconds,peak:p.peakBytes,cpu:p.serviceVcpu,commands:p.commands}])),integrity:r.integrity,faults:r.faults.checks}));
           NODE
           done
+          node - <<'NODE' || failures=1
+          const assert=require('node:assert/strict');
+          const [a,b]=['kernel-1','kernel-2'].map(k=>require('/tmp/keo-kernel-qualification/'+k+'/report.json'));
+          for(const key of ['normalScheduleDigest','normalRenderDigest','normalRenderDigestCount','scheduleDigest']) assert.equal(a[key],b[key],key);
+          assert.equal(a.integrity.ledgerDigest,b.integrity.ledgerDigest);
+          console.log('KERNEL_PARITY',JSON.stringify({schedule:a.normalScheduleDigest,ledger:a.integrity.normalLedgerDigest,png:a.normalRenderDigest}));
+          NODE
+          test "$failures" = 0
       - uses: actions/upload-artifact@v4
         if: always()
         with:

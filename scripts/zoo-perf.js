@@ -272,7 +272,7 @@ function monitoring(config, report, abort, pressureUpdate) {
       phase = null;
       return result;
     },
-    watch(process) {
+    watch(process, role) {
       // The new fork already exists; register it before the next scope check.
       closeProcessFiles(files);
       closedCpu += last;
@@ -281,7 +281,18 @@ function monitoring(config, report, abort, pressureUpdate) {
       credit = 15;
       child = process;
       if (config.kernel) {
-        try { verifyMember(child.pid); report.kernelEvidence.childrenVerified = true; }
+        try {
+          verifyMember(child.pid);
+          const e = report.kernelEvidence;
+          e.childrenVerified = true;
+          const lifecycle = { sequence: ++e.registeredChildren, pid: child.pid, role, reaped: false, exitCode: null, signal: null };
+          e.childLifecycle.push(lifecycle);
+          child.once('exit', (code, signal) => {
+            lifecycle.reaped = true; lifecycle.exitCode = code; lifecycle.signal = signal;
+            e.reapedChildren++;
+            if (code !== 0 || signal !== null) e.complete = false;
+          });
+        }
         catch { report.kernelEvidence.complete = false; abort.abort('kernel-membership-lost'); }
       }
       files = openProcessFiles(child.pid);
@@ -297,6 +308,7 @@ function monitoring(config, report, abort, pressureUpdate) {
       if (config.kernel) {
         try {
           const final = verifyScope([process.pid], report.kernelEvidence);
+          if (report.kernelEvidence.registeredChildren !== report.kernelEvidence.reapedChildren) throw Error('Unreaped child');
           report.kernelEvidence.peakBytes = final.peak;
           report.kernelEvidence.cpuUsec = final.cpuUsec;
           report.peakBytes = Math.max(report.peakBytes, final.peak);
@@ -432,7 +444,7 @@ async function main() {
       { env: {}, args: ['--max-old-space-size=128', '--max-semi-space-size=8'] };
     const child = fork(file, args, { env: { ...env, ...extra, ...runtime.env }, stdio: ['ignore','ignore','ignore','ipc'],
       execArgv: [...(preload ? ['--require', preload] : []), ...runtime.args] });
-    controls.watch(child);
+    controls.watch(child, preload ? 'bot' : args[0]);
     return child;
   }
   async function fixture(action, packet) {
