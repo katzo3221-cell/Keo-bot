@@ -24,4 +24,4 @@ jobs:
         with:
           node-version: '24'
       - run: node --check index.js && node --check commands/gambling/shankome.js && node --check utils/skmSessions.js && node --check commands/admin/moderation.js && node --check commands/admin/system.js
-      - run: node --test test/skm-sessions.test.js
+      - run: node --test test/skm*.test.js
