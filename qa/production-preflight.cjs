@@ -40,7 +40,7 @@ async function main() {
   stage = 'uri-policy';
   const uri = process.env.ZOO_MIGRATION_URI;
   requireCheck(process.env.ZOO_MIGRATION_DB === DB && typeof uri === 'string' && uri.startsWith('mongodb://'), 'explicit-standard-uri-required');
-  client = new MongoClient(uri, { tls: true, tlsInsecure: false, tlsAllowInvalidCertificates: false,
+  client = new MongoClient(uri, { tls: true, tlsAllowInvalidCertificates: false,
     tlsAllowInvalidHostnames: false, serverSelectionTimeoutMS: 15000, connectTimeoutMS: 10000,
     maxPoolSize: 2, retryWrites: false, readPreference: 'primary' });
   const o = client.options;
@@ -90,7 +90,7 @@ async function main() {
   };
   const totals = { players: 0, legacyPlayers: 0, v2Players: 0, legacyWormEntries: 0, legacyWormQuantity: 0,
     priorQuarantineEntries: 0, projectedQuarantineEntries: 0, affectedPlayers: 0, newDuplicateSlots: 0,
-    projectedPass: 0, review: 0, fail: 0, historicalGearIdsPresent: [], ownershipEvidenceUnknown: 0 };
+    projectedPass: 0, review: 0, fail: 0, historicalGearIdsPresent: [] };
   const gearSeen = new Set(), owners = new Set();
   const issues = (row, ok, code) => { if (!ok && !row.issues.includes(code)) row.issues.push(code); };
   const auditGear = (u, raw, state, row, old) => {
@@ -108,8 +108,8 @@ async function main() {
       const preservedArchive = !previous || Object.keys(previous).every(k => equal(previous[k],archive?.[k]));
       const quantityMatch = (!stored || q === 0 || (q !== null && archive?.stored?.quantity === q)) &&
         (!equipped || archive?.equipped?.slots?.length === equipped);
-      result[id] = { originalStoredQuantity: q, originalEquipped: equipped, archivedStoredQuantity: archive?.stored?.quantity ?? 0,
-        archivedEquipped: archive?.equipped?.slots?.length ?? 0, rawStoredBsonMatch: rawStored, rawDurabilityBsonMatch: rawUses,
+      result[id] = { originalStoredQuantity: q, originalEquipped: equipped, archivedStoredQuantity: qty(archive?.stored?.quantity) ?? 0,
+        archivedEquipped: Array.isArray(archive?.equipped?.slots) ? archive.equipped.slots.length : 0, rawStoredBsonMatch: rawStored, rawDurabilityBsonMatch: rawUses,
         durabilityStatus: ['missing','recorded','unresolved'].includes(archive?.equipped?.durability?.status) ?
           archive.equipped.durability.status : 'not-archived', preservedArchive, quarantined: hasQuarantine };
       issues(row, preservedArchive, 'archive-overwrite');
