@@ -154,6 +154,12 @@ async function main() {
       totals.projectedQuarantineEntries += row.quarantineAfter;
       if (row.quarantineAfter) { totals.affectedPlayers++; row.review.push('unresolved-quarantine'); }
       row.originalAnimals = sumSpecies(entries(u.zoo));
+      row.legacyWormDiscoveryEntries = (u.collectedAnimals ?? []).filter(k => migrationAnimal(k) === 'worm').length;
+      row.projectedWormDiscovery = own(state.discoveries,'worm');
+      if (!old) for (const k of u.collectedAnimals ?? []) {
+        const id = migrationAnimal(k);
+        if (id) issues(row,own(state.discoveries,id),'legacy-discovery-missing');
+      }
       row.activeAnimals = sumSpecies(entries(state.owned));
       row.quarantinedAnimals = sumSpecies((state.quarantine ?? []).filter(q => q.area === 'zoo').map(q => [q.key,q.value]));
       if (!old) {
@@ -254,8 +260,9 @@ async function main() {
   report.crossCollection = { counts:cross, unknownUniqueOwners:unknownOwners, duplicateUniqueSerials:duplicateSerials,
     escrowReferences, receiptPreservation:'Projection does not modify receipt collections; actual post-migration equality requires paused checkpoint verification.' };
   report.checks.snapshotCompleted = true;
-  report.status = totals.fail || unknownOwners || duplicateSerials || !escrowReferences ? 'FAIL' :
-    totals.review ? 'REVIEW_REQUIRED' : 'PROJECTED_PASS';
+  report.comparison.historicalBaselineReviewRequired = totals.players !== 202 || totals.legacyWormEntries !== 15 || totals.legacyWormQuantity !== 717;
+  report.status = !totals.players || totals.fail || unknownOwners || duplicateSerials || !escrowReferences ? 'FAIL' :
+    totals.review || report.comparison.historicalBaselineReviewRequired ? 'REVIEW_REQUIRED' : 'PROJECTED_PASS';
   if (report.status !== 'PROJECTED_PASS') process.exitCode = 2;
 }
 (async () => {
