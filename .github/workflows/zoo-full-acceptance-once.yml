@@ -10,7 +10,8 @@ concurrency:
   cancel-in-progress: false
 jobs:
   full-acceptance:
-    if: github.run_attempt == 1 && github.event.before == 'f75948cfa397a1e119adc1bb4e16636ae944bfa5' && github.event.head_commit.message == 'qa: run owner-authorized synthetic full acceptance once'
+    if: >-
+      github.run_attempt == 1 && github.event.before == '74cdc048032ba379d2b1108512532039c71cf765' && github.event.head_commit.message == 'qa: correct one-shot workflow YAML and execute authorized benchmark'
     runs-on: ubuntu-latest
     timeout-minutes: 95
     env:
