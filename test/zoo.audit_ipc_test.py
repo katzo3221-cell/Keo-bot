@@ -87,9 +87,38 @@ async def qualify(out, protected):
     print(json.dumps({"legacy":log["legacy"], "cases":log["cases"], "protected": protected}))
 
 
+async def audit_database(out, plan):
+    packet = json.loads(plan.read_text())
+    assert len(packet["schedule"]) == 5141
+    runner = object.__new__(probe.Probe)
+    runner.args = SimpleNamespace(players=192, out=out)
+    runner.scope = probe.SCOPE_MODULE.Scope()
+    runner.env = {key: os.environ[key] for key in ("PATH", "KEO_PERF_APP", "KEO_PERF_DATABASE", "KEO_PERF_MODE")}
+    runner.report = {"peakBytes": 0, "peakControllerRssBytes": 0, "peakBotRssBytes": 0}
+    runner.phase = runner.child = None
+    runner.closed_cpu = runner.last_child_cpu = 0
+    runner.spawning = runner.aborted = False
+    monitor = asyncio.create_task(runner.monitor())
+    try:
+        result = await runner.fixture("audit", packet)
+        runner.scope.finish()
+        assert not runner.aborted and runner.scope.evidence["complete"]
+        assert runner.scope.evidence["peakBytes"] < probe.LIMIT
+        assert result == json.loads((out / "audit-integrity.json").read_bytes())
+        assert result["normalReceipts"] == 5139 and result["receipts"] == 5141
+        (out / "database-qualification.json").write_text(json.dumps(runner.scope.evidence, indent=2))
+    finally:
+        monitor.cancel()
+        await asyncio.gather(monitor, return_exceptions=True)
+
+
 if __name__ == "__main__":
     parser = argparse.ArgumentParser()
     parser.add_argument("out", type=Path)
     parser.add_argument("--protected", action="store_true")
+    parser.add_argument("--database-plan", type=Path)
     opts = parser.parse_args()
-    asyncio.run(qualify(opts.out.resolve(), opts.protected))
+    if opts.database_plan:
+        asyncio.run(audit_database(opts.out.resolve(), opts.database_plan))
+    else:
+        asyncio.run(qualify(opts.out.resolve(), opts.protected))

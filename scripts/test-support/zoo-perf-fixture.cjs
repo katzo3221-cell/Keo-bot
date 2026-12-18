@@ -185,18 +185,23 @@ async function audit(db, scheduled, { normalOperationIds, proofOperationIds } = 
 module.exports = { seed, audit, ownedFixture };
 
 if (require.main === module) {
+  let stage = 'connect';
   (async () => {
     const target = fromEnvironment(process.env);
     const { MongoClient } = load('node_modules/mongoose').mongo;
     const client = await new MongoClient(target.uri, { maxPoolSize: 2, serverSelectionTimeoutMS: 5000 }).connect();
     try {
       const db = client.db(target.database);
+      stage = 'ready';
       const [[message]] = await Promise.all([once(process, 'message'), send({ ready: true })]);
-      if (process.argv[2] === 'seed') {
+      stage = process.argv[2] === 'seed' ? 'seed' : 'audit';
+      if (stage === 'seed') {
         await send({ result: await seed(db, target, message.players) });
       } else {
         const result = await audit(db, message.schedule, message);
+        stage = 'evidence';
         await deliverAudit(result, message.evidencePath, message.drop && target.mode !== 'hosted' && (async () => {
+          stage = 'cleanup';
           await verifyTarget(db, target);
           await db.dropDatabase();
         }));
@@ -206,7 +211,9 @@ if (require.main === module) {
     process.exitCode = 1;
     const code = Number.isSafeInteger(error.code) ? error.code :
       error.message === 'audit-ack-invalid' ? error.message :
-      error.name === 'AbortError' ? 'audit-ack-lost' : 'fixture-check-failed';
-    if (process.connected) await send({ error: code }).catch(() => {});
+      error.name === 'AbortError' ? 'audit-ack-lost' :
+      ['EACCES','ENOENT','ENOSPC','EROFS','EPIPE','ERR_IPC_CHANNEL_CLOSED','ERR_ASSERTION'].includes(error.code)
+        ? error.code : 'fixture-check-failed';
+    if (process.connected) await send({ error: code, stage }).catch(() => {});
   }).finally(() => { if (process.connected) process.disconnect(); });
 }

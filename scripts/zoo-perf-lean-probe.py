@@ -105,6 +105,17 @@ class AuditFailure(RuntimeError):
     """Messages are fixed diagnostic codes, never server or player data."""
 
 
+def fixture_error(response):
+    code = response.get("error")
+    stage = response.get("stage")
+    allowed = {"ipc-truncated-frame", "ipc-invalid-frame", "ipc-connection-lost", "child-exit",
+               "fixture-check-failed", "audit-ack-invalid", "audit-ack-lost", "EACCES", "ENOENT",
+               "ENOSPC", "EROFS", "EPIPE", "ERR_IPC_CHANNEL_CLOSED", "ERR_ASSERTION"}
+    label = code if isinstance(code, str) and code in allowed else (
+        f"mongo-{code}" if type(code) is int else "fixture-response")
+    return AuditFailure(f"{stage}-{label}" if stage in ("connect","ready","seed","audit","evidence","cleanup") else label)
+
+
 def verify_audit(packet, response, players):
     result = response.get("result")
     raw = Path(packet["evidencePath"]).read_bytes()
@@ -444,24 +455,23 @@ class Probe:
         child = await self.spawn(SUPPORT / "zoo-perf-fixture.cjs", [action], self.env,
                                   ["--max-old-space-size=128", "--max-semi-space-size=8"], action)
         try:
-            if not (await child.receive()).get("ready"):
-                raise AuditFailure("fixture-not-ready")
+            ready = await child.receive()
+            if not ready.get("ready"):
+                raise fixture_error(ready)
             if action == "audit":
                 packet["evidencePath"] = str((self.args.out / "audit-integrity.json").resolve())
             child.send(packet)
             await child.writer.drain()
             result = await child.receive(60)
             if "result" not in result:
-                code = result.get("error")
-                safe = {"ipc-truncated-frame", "ipc-invalid-frame", "ipc-connection-lost", "child-exit",
-                        "fixture-check-failed", "audit-ack-invalid", "audit-ack-lost"}
-                raise AuditFailure(code if code in safe else f"mongo-{code}" if type(code) is int else "fixture-response")
+                raise fixture_error(result)
             if action == "audit":
                 verify_audit(packet, result, self.args.players)
                 child.send({"auditStored": result["digest"]})
                 await child.writer.drain()
             if not await self.reap(child):
-                raise AuditFailure("fixture-nonzero-exit")
+                detail = await child.receive()
+                raise fixture_error(detail) if detail.get("stage") else AuditFailure("fixture-nonzero-exit")
             return result["result"]
         except BaseException as error:
             self.report.setdefault("failure", str(error) if isinstance(error, AuditFailure) else

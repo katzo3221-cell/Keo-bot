@@ -30,6 +30,25 @@ jobs:
             --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
             -v "$(which node):/usr/local/bin/node:ro" -v "$PWD:/app:ro" -v /tmp/ipc-results:/results \
             -w /app python:3.11-slim-bookworm python3 -B test/zoo.audit_ipc_test.py --protected /results
+      - name: Verify the actual audit and cleanup on disposable MongoDB
+        run: |
+          set -eu
+          npm ci
+          docker run -d --name ipc-db -p 127.0.0.1:27029:27029 mongo:7.0 --replSet rsZooPerfLoad --port 27029 --bind_ip_all
+          for i in {1..40}; do docker exec ipc-db mongosh --port 27029 --quiet --eval 'db.adminCommand({ping:1})' >/dev/null 2>&1 && break; sleep 1; done
+          docker exec ipc-db mongosh --port 27029 --quiet --eval 'rs.initiate({_id:"rsZooPerfLoad",members:[{_id:0,host:"localhost:27029"}]})'
+          for i in {1..40}; do docker exec ipc-db mongosh --port 27029 --quiet --eval 'if (!db.hello().isWritablePrimary) quit(1)' && break; sleep 1; done
+          export KEO_PERF_MODE=local KEO_PERF_DATABASE=zoo_perf_$(openssl rand -hex 6) KEO_PERF_APP="$PWD"
+          node scripts/test-support/zoo-audit-ipc-db.cjs /tmp/qa-audit-plan.json
+          docker run --rm --network host --read-only --cgroupns private --cpus=.15 --memory=512m --memory-swap=512m \
+            --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
+            -v "$(which node):/usr/local/bin/node:ro" -v "$PWD:/app:ro" -v /tmp/ipc-results:/results \
+            -v /tmp/qa-audit-plan.json:/plan.json:ro -e KEO_PERF_MODE -e KEO_PERF_DATABASE -e KEO_PERF_APP=/app \
+            -w /app python:3.11-slim-bookworm python3 -B test/zoo.audit_ipc_test.py /results/database --database-plan /plan.json
+          node scripts/test-support/zoo-audit-ipc-db.cjs verify-cleanup
+      - name: Remove disposable replica
+        if: always()
+        run: docker rm -fv ipc-db || true
       - uses: actions/upload-artifact@v4
         if: always()
         with:
