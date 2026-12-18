@@ -13,6 +13,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import secrets
 import socket
 import subprocess
@@ -100,6 +101,42 @@ def process_group(pid, descendants=True):
         return 0, 0
 
 
+class AuditFailure(RuntimeError):
+    """Messages are fixed diagnostic codes, never server or player data."""
+
+
+def verify_audit(packet, response, players):
+    result = response.get("result")
+    raw = Path(packet["evidencePath"]).read_bytes()
+    if hashlib.sha256(raw).hexdigest() != response.get("digest") or json.loads(raw) != result:
+        raise AuditFailure("audit-storage-mismatch")
+    schedule = packet["schedule"]
+    accepted = sorted([row["id"], row["actor"], row["kind"]] for row in schedule if row["accepted"])
+    normal = set(packet["normalOperationIds"])
+    counts = {"scheduledOperations": len(schedule), "expectedReceipts": len(accepted),
+              "matchedReceipts": len(accepted), "receipts": len(accepted), "missingExpectedReceipts": 0,
+              "checkedPlayers": players, "fences": 32, "battles": sum(r[2] == "battle-pve" for r in accepted),
+              "normalReceipts": sum(r[0] in normal for r in accepted)}
+    if len({r[0] for r in accepted}) != len(accepted) or not isinstance(result, dict) or result.get("violations") != {} or any(
+        type(result.get(k)) is not int or result[k] != v for k, v in counts.items()
+    ) or not all(re.fullmatch("[0-9a-f]{64}", str(result.get(k))) for k in ("ledgerDigest", "normalLedgerDigest")):
+        raise AuditFailure("audit-integrity-incomplete")
+    if "proofOperationIds" in packet:
+        rows = result.get("receiptIdentities")
+        proofs = result.get("proofReceipts")
+        if not isinstance(rows, list) or sorted(rows) != accepted or not isinstance(proofs, list) or sorted(
+            p["id"] for p in proofs) != sorted(packet["proofOperationIds"]):
+            raise AuditFailure("audit-identities-incomplete")
+        for proof in proofs:
+            if [proof["id"], proof.get("actor"), proof.get("kind")] not in accepted or not re.fullmatch(
+                "[0-9a-f]{64}", str(proof.get("resultDigest"))):
+                raise AuditFailure("audit-proof-incomplete")
+            if proof["kind"] == "battle-pve" and (not proof.get("input") or
+                hashlib.sha256(encode(proof["input"])[:-1]).hexdigest() != proof.get("inputDigest") or
+                not re.fullmatch("[0-9a-f]{64}", str(proof.get("outcomeDigest")))):
+                raise AuditFailure("audit-replay-incomplete")
+
+
 class Child:
     def __init__(self, proc, reader, writer):
         self.proc, self.reader, self.writer = proc, reader, writer
@@ -109,7 +146,7 @@ class Child:
         self.pump = asyncio.create_task(self.read())
 
     @classmethod
-    async def start(cls, file, args, env, flags, register=None):
+    async def start(cls, file, args, env, flags, register=None, unregister=None):
         parent, child = socket.socketpair()
         try:
             proc = await asyncio.create_subprocess_exec(
@@ -118,33 +155,45 @@ class Child:
                      "NODE_CHANNEL_SERIALIZATION_MODE": "json"},
                 pass_fds=(child.fileno(),), stdin=subprocess.DEVNULL,
                 stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+            reader, writer = await asyncio.open_connection(sock=parent, limit=1_048_576)
             if register:
                 register(proc.pid)
-            reader, writer = await asyncio.open_connection(sock=parent, limit=1_048_576)
             return cls(proc, reader, writer)
         except BaseException:
             parent.close()
             if "proc" in locals() and proc.returncode is None:
                 proc.kill()
                 await proc.wait()
+            if unregister and "proc" in locals():
+                unregister(proc.pid, proc.returncode)
             raise
         finally:
             child.close()
 
     async def read(self):
+        terminal = "child-exit"
         try:
             while line := await self.reader.readline():
+                if not line.endswith(b"\n"):
+                    terminal = "ipc-truncated-frame"
+                    break
                 packet = json.loads(line)
+                if not isinstance(packet, dict):
+                    raise ValueError()
                 future = self.pending.get(packet.get("request"))
                 if future is not None and not future.done():
                     future.set_result(packet.get("result", {"error": packet.get("error", "ipc-error")}))
                 elif "request" not in packet:
                     await self.inbox.put(packet)
+        except (ValueError, UnicodeError):
+            terminal = "ipc-invalid-frame"
+        except OSError:
+            terminal = "ipc-connection-lost"
         finally:
             for future in self.pending.values():
                 if not future.done():
                     future.set_result({"error": "bot-exit"})
-            await self.inbox.put({"error": "child-exit"})
+            await self.inbox.put({"error": terminal})
 
     def send(self, packet):
         self.writer.write(encode(packet))
@@ -370,17 +419,25 @@ class Probe:
     async def spawn(self, file, args, env, flags, role):
         self.spawning = True
         try:
-            child = await Child.start(file, args, env, flags, (lambda pid:self.scope.register(pid,role)) if self.scope else None)
+            child = await Child.start(file, args, env, flags, (lambda pid:self.scope.register(pid,role)) if self.scope else None, self.unregister)
             self.watch(child)
-            self.sample()
+            try:
+                self.sample()
+            except BaseException:
+                await child.kill()
+                self.unregister(child.proc.pid, child.proc.returncode)
+                raise
             return child
         finally:
             self.spawning = False
 
+    def unregister(self, pid, code):
+        if self.scope and pid in self.scope.active:
+            self.scope.unregister(pid, code)
+
     async def reap(self, child, stop=False):
         result = await child.close(stop=stop)
-        if self.scope:
-            self.scope.unregister(child.proc.pid,child.proc.returncode)
+        self.unregister(child.proc.pid, child.proc.returncode)
         return result
 
     async def fixture(self, action, packet):
@@ -388,16 +445,33 @@ class Probe:
                                   ["--max-old-space-size=128", "--max-semi-space-size=8"], action)
         try:
             if not (await child.receive()).get("ready"):
-                raise RuntimeError("fixture-not-ready")
+                raise AuditFailure("fixture-not-ready")
+            if action == "audit":
+                packet["evidencePath"] = str((self.args.out / "audit-integrity.json").resolve())
             child.send(packet)
             await child.writer.drain()
             result = await child.receive(60)
-            if "result" not in result or not await self.reap(child):
-                raise RuntimeError("fixture-failure")
+            if "result" not in result:
+                code = result.get("error")
+                safe = {"ipc-truncated-frame", "ipc-invalid-frame", "ipc-connection-lost", "child-exit",
+                        "fixture-check-failed", "audit-ack-invalid", "audit-ack-lost"}
+                raise AuditFailure(code if code in safe else f"mongo-{code}" if type(code) is int else "fixture-response")
+            if action == "audit":
+                verify_audit(packet, result, self.args.players)
+                child.send({"auditStored": result["digest"]})
+                await child.writer.drain()
+            if not await self.reap(child):
+                raise AuditFailure("fixture-nonzero-exit")
             return result["result"]
+        except BaseException as error:
+            self.report.setdefault("failure", str(error) if isinstance(error, AuditFailure) else
+                                   f"fixture-{action}-{type(error).__name__}")
+            raise
         finally:
-            if child.proc.returncode is None:
+            try:
                 await child.kill()
+            finally:
+                self.unregister(child.proc.pid, child.proc.returncode)
 
     async def boot(self, marker):
         env = {**self.env, "PORT": "0", "DISCORD_TOKEN": "isolated-zoo-performance",
@@ -588,6 +662,7 @@ class Probe:
                     self.bot_ready = False
                     self.begin("shutdown")
                     if self.bot.proc.returncode is not None:
+                        await self.reap(self.bot)
                         r["unexpectedExits"] += 1
                         r["gracefulShutdown"] = False
                     else:
@@ -602,8 +677,9 @@ class Probe:
             finally:
                 monitor.cancel()
                 await asyncio.gather(monitor, return_exceptions=True)
-                if self.child and self.child.proc.returncode is None:
+                if self.child:
                     await self.child.kill()
+                    self.unregister(self.child.proc.pid, self.child.proc.returncode)
                 r["scheduleDigest"] = self.schedule.digest.hexdigest()
                 r["renderDigest"] = hashlib.sha256(json.dumps(sorted(self.pngs.items()),separators=(",",":")).encode()).hexdigest()
                 r["renderDigestCount"] = len(self.pngs)
@@ -624,7 +700,7 @@ class Probe:
                         r["peakBytes"]=max(r["peakBytes"],self.scope.evidence["peakBytes"])
                     except Exception:
                         self.scope.evidence["complete"]=False
-                        r["failure"]="kernel-accounting-lost"
+                        r.setdefault("failure", "kernel-accounting-lost")
                 r["qualification"]=RESULT_MODULE.assess(r,self.args)
                 reasons=(["external-validation-required"] if self.full else ["qualification-not-approved" if self.scope else "diagnostic-lean-controller","short-or-nonstandard-run","sustained-workload-count"])
                 if not self.scope: reasons.append("exact-kernel-peak-required")
@@ -645,7 +721,7 @@ class Probe:
                             r["measurementComplete"]=False
                     except Exception:
                         self.scope.evidence["complete"]=False
-                        r["failure"]="kernel-accounting-lost"
+                        r.setdefault("failure", "kernel-accounting-lost")
                         r["measurementComplete"]=False
                 output.write_text(json.dumps(r, indent=2)+"\n")
                 if self.observed_exit and r.get("measurementComplete"):
@@ -661,7 +737,7 @@ class Probe:
                             r["peakBytes"]=peak
                             output.write_text(json.dumps(r,indent=2)+"\n")
                         except Exception:
-                            r["failure"]="kernel-accounting-lost"
+                            r.setdefault("failure", "kernel-accounting-lost")
                             r["measurementComplete"]=False
                             break
                     else:
@@ -704,7 +780,7 @@ def main():
         probe = Probe(args)
         asyncio.run(asyncio.wait_for(probe.run(),sum(getattr(args,k) for k in ("idle","normal","sustained","drain"))+(480 if args.full_acceptance or (args.kernel_qualification and args.replay_evidence) else 180)))
     except Exception as error:
-        print("Qualification failed: "+type(error).__name__,file=sys.stderr)
+        print("Qualification failed:", str(error) if isinstance(error, AuditFailure) else type(error).__name__, file=sys.stderr)
         return 2
     r = probe.report
     if r.get("failure") or not r.get("gracefulShutdown") or r.get("integrity",{}).get("violations") != {} or r.get("unexpectedExits") != 0 or r.get("finalWorktreeModified") or r.get("finalCommit") != r.get("commit") or (args.faults and not all(r.get("faults",{}).get("checks",{}).get(k) is True for k in ("attachmentFallback","canvasFallback","databaseUnavailableReply","timeoutReply","retriedTransaction","uncertainCommitReplay","restartReplay"))) or (args.kernel_qualification and not (r["kernelEvidence"]["complete"] and r["kernelEvidence"]["finalScopeVerified"])):

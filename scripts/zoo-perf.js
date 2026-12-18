@@ -461,10 +461,18 @@ async function main() {
       const ready = await Promise.race([once(child, 'message').then(([data]) => data), ended.then(() => ({}))]);
       if (!ready.ready) throw Error(`fixture-${action}-failed`);
       const answerPromise = once(child, 'message').then(([data]) => data);
-      child.send(packet);
+      const evidencePath = join(config.out, 'audit-integrity.json');
+      child.send(action === 'audit' ? { ...packet, evidencePath } : packet);
       const answer = await Promise.race([answerPromise, ended.then(() => ({}))]);
       if (answer.error || !answer.result) throw Error(`fixture-${action}-failed`);
-      await ended;
+      if (action === 'audit') {
+        const bytes = readFileSync(evidencePath);
+        assert.equal(createHash('sha256').update(bytes).digest('hex'), answer.digest);
+        assert.deepEqual(JSON.parse(bytes), answer.result);
+        child.send({ auditStored: answer.digest });
+      }
+      const [code] = await ended;
+      if (code !== 0) throw Error(`fixture-${action}-exit`);
       return answer.result;
     } finally {
       clearTimeout(timeout);

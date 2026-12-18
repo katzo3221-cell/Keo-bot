@@ -5,6 +5,9 @@ const { join } = require('node:path');
 const { createHash } = require('node:crypto');
 const { fromEnvironment, verifyTarget, markerId } = require('./zoo-perf-target.cjs');
 
+const { send, deliverAudit } = require('./zoo-audit-ipc.cjs');
+const { once } = require('node:events');
+
 const app = process.env.KEO_PERF_APP;
 const load = file => require(join(app, file));
 const balance = 100_000;
@@ -41,7 +44,7 @@ async function seed(db, target, count) {
   return { cutoverId: marker.id, players: count };
 }
 
-async function audit(db, scheduled, { drop, normalOperationIds, proofOperationIds } = {}) {
+async function audit(db, scheduled, { normalOperationIds, proofOperationIds } = {}) {
   const target = fromEnvironment(process.env);
   await verifyTarget(db, target);
   const { config } = load('data/zoo/config');
@@ -174,8 +177,6 @@ async function audit(db, scheduled, { drop, normalOperationIds, proofOperationId
   if (checkedPlayers !== proof.players) fail('player-count');
   const fences = await db.collection('zoo_cutover').countDocuments({ _id: /^writer:/, id: proof.cutoverId, phase: 'active' });
   if (fences !== 32) fail('writer-fences');
-  // Hosted fixtures remain available for separate review and cleanup.
-  if (drop && target.mode !== 'hosted') await db.dropDatabase();
   return { receipts, battles, checkedPlayers, fences, scheduledOperations: scheduled.length, expectedReceipts,
     matchedReceipts, missingExpectedReceipts, ledgerDigest: ledgerDigest.digest('hex'), normalReceipts,
     normalLedgerDigest: normalDigest.digest('hex'), ...(proofOperationIds?{proofReceipts,receiptIdentities}:{}), violations: issues };
@@ -190,15 +191,22 @@ if (require.main === module) {
     const client = await new MongoClient(target.uri, { maxPoolSize: 2, serverSelectionTimeoutMS: 5000 }).connect();
     try {
       const db = client.db(target.database);
-      process.once('message', async message => {
-        try { process.send({ result: process.argv[2] === 'seed' ? await seed(db, target, message.players) :
-          await audit(db, message.schedule, { drop: message.drop, normalOperationIds: message.normalOperationIds, proofOperationIds: message.proofOperationIds }) }); }
-        catch (error) { process.send({ error: Number.isSafeInteger(error.code) ? error.code : 'fixture-check-failed' }); }
-        finally { await client.close(); process.disconnect(); }
-      });
-      process.send({ ready: true });
-    } catch (error) { await client.close(); throw error; }
-  })().catch(error => {
-    process.send({ error: Number.isSafeInteger(error.code) ? error.code : 'fixture-connection-failed' }, () => { process.exitCode = 1; process.disconnect(); });
-  });
+      const [[message]] = await Promise.all([once(process, 'message'), send({ ready: true })]);
+      if (process.argv[2] === 'seed') {
+        await send({ result: await seed(db, target, message.players) });
+      } else {
+        const result = await audit(db, message.schedule, message);
+        await deliverAudit(result, message.evidencePath, message.drop && target.mode !== 'hosted' && (async () => {
+          await verifyTarget(db, target);
+          await db.dropDatabase();
+        }));
+      }
+    } finally { await client.close(); }
+  })().catch(async error => {
+    process.exitCode = 1;
+    const code = Number.isSafeInteger(error.code) ? error.code :
+      error.message === 'audit-ack-invalid' ? error.message :
+      error.name === 'AbortError' ? 'audit-ack-lost' : 'fixture-check-failed';
+    if (process.connected) await send({ error: code }).catch(() => {});
+  }).finally(() => { if (process.connected) process.disconnect(); });
 }

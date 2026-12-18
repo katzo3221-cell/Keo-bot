@@ -1,0 +1,37 @@
+name: Protected audit IPC qualification
+on:
+  push:
+    branches: [integration/zoo-v2-production]
+    paths:
+      - '.github/workflows/zoo-audit-ipc.yml'
+      - 'scripts/test-support/zoo-audit-ipc*.cjs'
+      - 'test/zoo.audit_ipc_test.py'
+permissions:
+  contents: read
+jobs:
+  audit-transport:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+      - name: Exercise full-scale evidence transport in a private cgroup
+        run: |
+          set -eu
+          mkdir -p /tmp/ipc-results
+          node --version | tee /tmp/ipc-results/node-version
+          test "$(node -v)" = v24.24.0
+          git rev-parse HEAD > /tmp/ipc-results/revision
+          docker run --rm --network none --read-only --cgroupns private --cpus=.15 --memory=512m --memory-swap=512m \
+            --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" \
+            -v "$(which node):/usr/local/bin/node:ro" -v "$PWD:/app:ro" -v /tmp/ipc-results:/results \
+            -w /app python:3.11-slim-bookworm python3 -B test/zoo.audit_ipc_test.py --protected /results
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: qa-full-006-protected-audit-ipc
+          path: /tmp/ipc-results/
