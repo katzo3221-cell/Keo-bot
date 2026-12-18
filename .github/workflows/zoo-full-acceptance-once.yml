@@ -1,0 +1,172 @@
+name: Authorized Zoo V2 synthetic full-duration benchmark
+on:
+  push:
+    branches: [qa/full-duration-d99e850]
+    paths: ['.github/workflows/zoo-full-acceptance-once.yml']
+permissions:
+  contents: read
+concurrency:
+  group: zoo-full-acceptance-d99e850-once
+  cancel-in-progress: false
+jobs:
+  full-acceptance:
+    if: >-
+      github.run_attempt == 1 && github.event.before == 'd99e850c62f19370808002e56fcad10ddd8cfc69' && github.event.head_commit.message == 'qa: execute authorized final synthetic benchmark rerun'
+    runs-on: ubuntu-latest
+    timeout-minutes: 95
+    env:
+      APPROVED_COMMIT: d99e850c62f19370808002e56fcad10ddd8cfc69
+      MONGO_IMAGE: mongo:7.0@sha256:2e7d41a1f44c2298ee549ab9be485f1e09fc80864b39d55b2a738d7bd8651208
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: d99e850c62f19370808002e56fcad10ddd8cfc69
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+      - name: Verify pinned revision and isolated host
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/keo-zoo-full-$GITHUB_RUN_ID"
+          mkdir "$evidence"
+          {
+            printf 'approved=%s\nworkflow=%s\n' "$APPROVED_COMMIT" "$GITHUB_SHA"
+            git rev-parse HEAD
+            cat /etc/os-release
+            uname -sr
+            docker version
+            docker info --format '{{.CgroupVersion}} {{.CgroupDriver}}'
+          } | tee "$evidence/host-preflight.log"
+          test "$(git rev-parse HEAD)" = "$APPROVED_COMMIT"
+          test -z "$(git status --porcelain)"
+          test "$(git ls-remote origin refs/heads/integration/zoo-v2-production | cut -f1)" = "$APPROVED_COMMIT"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "edae20c97594b56671b1b0b0835e567246f64ac5"
+          test "$(git ls-remote origin refs/heads/feature/zoo-v2 | cut -f1)" = "8cecf2d5e7aaa5f42d1cdf715b1b400a30fee43f"
+          test "$(docker info --format '{{.CgroupVersion}}')" = 2
+          test "$(docker info --format '{{.CgroupDriver}}')" = systemd
+          test "$(node -v)" = v24.24.0
+          test "$(id -u)" -gt 0
+          sudo -n true
+          test -z "$(docker ps -aq)"
+      - name: Reproduce approved image and verify exact native environment
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/keo-zoo-full-$GITHUB_RUN_ID"
+          docker build -t keo-qualification - <<'DOCKER' 2>&1 | tee "$evidence/image-build.log"
+          FROM node:24-bookworm@sha256:2eff7bfe375e165896a9398f15ec98647a1882909c9fb31fca16dd3e1dfe3624
+          RUN command -v python3 || (apt-get update && apt-get install -y --no-install-recommends python3 && rm -rf /var/lib/apt/lists/*)
+          RUN apt-get update && apt-get install -y --no-install-recommends fontconfig=2.14.1-4 libfontconfig1=2.14.1-4 libfreetype6=2.12.1+dfsg-5+deb12u4 fonts-dejavu-core=2.37-6 fonts-noto-color-emoji=2.042-0+deb12u1 && fc-cache -f && rm -rf /var/lib/apt/lists/*
+          DOCKER
+          docker image inspect --format '{{.Id}}' keo-qualification | tee "$evidence/runtime-image-id.txt"
+          docker run --rm --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/app" -w /app keo-qualification npm ci 2>&1 | tee "$evidence/npm-ci.log"
+          test -z "$(git status --porcelain)"
+          docker run --rm --network none --cgroupns private --cpus=.15 --memory=512m --memory-swap=512m --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/app:ro" -w /app keo-qualification sh -ec '
+            node -v
+            dpkg-query -W fontconfig libfontconfig1 libfreetype6 fonts-dejavu-core fonts-noto-color-emoji
+            sha256sum /usr/share/fonts/truetype/dejavu/DejaVuSans.ttf /usr/share/fonts/truetype/dejavu/DejaVuSans-Bold.ttf /usr/share/fonts/truetype/noto/NotoColorEmoji.ttf
+            sha256sum "$(node -p "require.resolve(\"@napi-rs/canvas-linux-x64-gnu\")")"
+          ' 2>&1 | tee "$evidence/native-environment.log"
+          grep -F 'abdc775b21b1bc470d50c97e790d276f2054b7504e56e5bd3e64f48d68582322' "$evidence/native-environment.log"
+          grep -F '0d977336a6d5fba34eab8e3199eb218327161b5143749f802982c2bc34df0c96' "$evidence/native-environment.log"
+          grep -F 'e5899ed38b8ed83e08bd3ac5de09791e9d19d288333a796de1d35ad17396f1ec' "$evidence/native-environment.log"
+          grep -F '977c9c18c8e634c19a91fe322dcced7ff0f8de14b1436b1aae86164bcd6f85e4' "$evidence/native-environment.log"
+          docker run --rm --network none --cgroupns private --cpus=.15 --memory=512m --memory-swap=512m --cap-drop ALL --security-opt no-new-privileges --user "$(id -u):$(id -g)" -e HOME=/tmp -v "$PWD:/app:ro" -w /app keo-qualification env -i PATH=/usr/local/bin:/usr/bin:/bin LANG=C.UTF-8 MALLOC_ARENA_MAX=2 HOME=/tmp node --max-old-space-size=128 --max-semi-space-size=2 scripts/test-support/zoo-native-preflight.cjs 2>&1 | tee "$evidence/native-preflight.log"
+          grep -F 'NATIVE_PNG {"bytes":13551,"digest":"d6553364db9608f657d484674a531d7f5319d8621c35fe154968c5895ca7d15a"}' "$evidence/native-preflight.log"
+      - name: Prepare disposable synthetic MongoDB
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/keo-zoo-full-$GITHUB_RUN_ID"
+          docker run -d --name keo-full-mongo -p 127.0.0.1:27029:27029 "$MONGO_IMAGE" --port 27029 --replSet rsZooPerfLoad --bind_ip_all --setParameter enableTestCommands=1 | tee "$evidence/mongo-container.txt"
+          docker image inspect --format '{{.Id}}' "$MONGO_IMAGE" > "$evidence/mongo-image-id.txt"
+          address='mongodb://127.0.0.1:27029/admin?directConnection=true'
+          for attempt in {1..30}; do
+            if docker exec keo-full-mongo mongosh --quiet "$address" --eval 'db.adminCommand({ping:1})' >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec keo-full-mongo mongosh --quiet "$address" --eval 'rs.initiate({_id:"rsZooPerfLoad",members:[{_id:0,host:"localhost:27029"}]})'
+          for attempt in {1..30}; do
+            if docker exec keo-full-mongo mongosh --quiet "$address" --eval 'if (!db.hello().isWritablePrimary) quit(1)' >/dev/null 2>&1; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Create explicit owner-authorized external manifest
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/keo-zoo-full-$GITHUB_RUN_ID"
+          python3 - "$evidence/approval.json" <<'PY'
+          import json, os, sys
+          from pathlib import Path
+          sha=os.environ["APPROVED_COMMIT"]
+          manifest={"schema":1,"authorized":True,"purpose":"zoo-v2-full-duration-local","commit":sha,"harnessCommit":sha,"phases":{"idle":300,"normal":600,"sustained":1800,"drain":600},"players":192,"normalRate":0.5,"rate":4.5,"seed":"keo-zoo-perf-v1","faults":True,"approvalRef":"Owner explicitly authorized this synthetic benchmark; independent QA approved "+sha+"; GitHub run "+os.environ["GITHUB_RUN_ID"]}
+          Path(sys.argv[1]).write_text(json.dumps(manifest,indent=2)+"\n")
+          PY
+          chmod 644 "$evidence/approval.json"
+          sha256sum "$evidence/approval.json" | tee "$evidence/approval.sha256"
+          test "$(git rev-parse HEAD)" = "$APPROVED_COMMIT"
+          test -z "$(git status --porcelain)"
+      - name: Execute approved full-duration observer once
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/keo-zoo-full-$GITHUB_RUN_ID"
+          status=0
+          sudo -n python3 -B scripts/zoo-perf-observe-exit.py --image keo-qualification --out "$evidence/measurement" --uid "$(id -u)" --gid "$(id -g)" --expected-commit "$APPROVED_COMMIT" --full-acceptance --approval-file "$evidence/approval.json" --rate 4.5 > "$evidence/observer-execution.log" 2>&1 || status=$?
+          cat "$evidence/observer-execution.log"
+          printf '%s\n' "$status" > "$evidence/observer-exit-status.txt"
+          test "$status" = 0
+      - name: External acceptance evaluator after controller exit
+        if: always()
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/keo-zoo-full-$GITHUB_RUN_ID"
+          mkdir -p "$evidence"
+          status=2
+          if [[ -f "$evidence/measurement/report.json" && -f "$evidence/measurement/observer.json" && -f "$evidence/approval.json" ]]; then
+            status=0
+            node scripts/zoo-perf-validate-full.cjs "$evidence/measurement/report.json" "$evidence/approval.json" "$APPROVED_COMMIT" "$evidence/measurement/observer.json" > "$evidence/acceptance.json" 2>&1 || status=$?
+          else
+            printf '%s\n' '{"decision":"NOT ACCEPTED","failed":["required-execution-evidence-unavailable"]}' > "$evidence/acceptance.json"
+          fi
+          cat "$evidence/acceptance.json"
+          printf '%s\n' "$status" > "$evidence/evaluator-exit-status.txt"
+          test "$status" = 0
+          test "$(cat "$evidence/observer-exit-status.txt")" = 0
+      - name: Independently reconcile persisted audit evidence with final report
+        if: always()
+        run: |
+          set -euo pipefail
+          evidence="$RUNNER_TEMP/keo-zoo-full-$GITHUB_RUN_ID"
+          python3 - "$evidence/measurement" <<'PY' | tee "$evidence/audit-file-verification.log"
+          import hashlib, json, sys
+          from pathlib import Path
+          directory=Path(sys.argv[1])
+          raw=(directory/"audit-integrity.json").read_bytes()
+          audit=json.loads(raw)
+          report=json.loads((directory/"report.json").read_bytes())
+          assert audit==report["integrity"], "Persisted audit must exactly match final report"
+          assert audit["violations"]=={} and audit["missingExpectedReceipts"]==0
+          assert audit["receipts"]==audit["matchedReceipts"]==audit["expectedReceipts"]==report["expectedReceipts"]
+          assert audit["checkedPlayers"]==192
+          assert len(audit["receiptIdentities"])==audit["receipts"]
+          assert len({row[0] for row in audit["receiptIdentities"]})==audit["receipts"]
+          assert len(audit["proofReceipts"])==2
+          print(json.dumps({"decision":"PASS","auditSha256":hashlib.sha256(raw).hexdigest(),"bytes":len(raw),"receiptIdentities":len(audit["receiptIdentities"]),"matchesReport":True}))
+          PY
+      - name: Preserve fixture logs and hashes
+        if: always()
+        run: |
+          evidence="$RUNNER_TEMP/keo-zoo-full-$GITHUB_RUN_ID"
+          mkdir -p "$evidence"
+          if docker inspect keo-full-mongo >/dev/null 2>&1; then
+            docker logs keo-full-mongo > "$evidence/mongo.log" 2>&1
+          fi
+          (cd "$evidence" && find . -type f ! -name SHA256SUMS -print0 | sort -z | xargs -0 -r sha256sum > SHA256SUMS)
+      - uses: actions/upload-artifact@v4
+        if: always()
+        with:
+          name: authorized-full-duration-evidence
+          path: ${{ runner.temp }}/keo-zoo-full-${{ github.run_id }}/
+          if-no-files-found: error
+      - name: Remove disposable synthetic MongoDB
+        if: always()
+        run: docker rm -fv keo-full-mongo || true
