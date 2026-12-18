@@ -1,0 +1,127 @@
+name: Authorized Zoo V2 production read-only preflight
+
+# Preparation commits do not trigger this workflow. A separately authorized,
+# single request-file commit on the QA branch is required.
+on:
+  push:
+    branches: [qa/production-preflight-d99e850]
+    paths: ['qa/production-preflight.request']
+
+permissions:
+  contents: read
+
+concurrency:
+  group: zoo-production-preflight-d99e850
+  cancel-in-progress: false
+
+jobs:
+  preflight:
+    if: >-
+      github.run_attempt == 1 &&
+      github.event.head_commit.message == 'qa: authorize production read-only preflight d99e850'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: zoo-production-preflight
+    env:
+      APPROVED_COMMIT: d99e850c62f19370808002e56fcad10ddd8cfc69
+      APPROVED_MAIN: edae20c97594b56671b1b0b0835e567246f64ac5
+      ZOO_MIGRATION_DB: test
+      PREFLIGHT_REPORT: ${{ runner.temp }}/keo-preflight/report.json
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: ${{ github.sha }}
+          path: qa-harness
+          fetch-depth: 2
+          persist-credentials: false
+      - name: Verify one authorized request and unchanged harness
+        env:
+          BEFORE: ${{ github.event.before }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          cd qa-harness
+          test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
+          test "$(git rev-parse HEAD^)" = "$BEFORE"
+          test "$(git rev-list --count "$BEFORE..HEAD")" = 1
+          test "$(git diff --name-only "$BEFORE" HEAD)" = qa/production-preflight.request
+          test "$(git diff --diff-filter=A --name-only "$BEFORE" HEAD)" = qa/production-preflight.request
+          printf 'candidate=%s\nprepared=%s\n' "$APPROVED_COMMIT" "$BEFORE" | cmp - qa/production-preflight.request
+          test -z "$(git status --porcelain)"
+          test "$(git ls-remote origin refs/heads/integration/zoo-v2-production | cut -f1)" = "$APPROVED_COMMIT"
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$APPROVED_MAIN"
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: d99e850c62f19370808002e56fcad10ddd8cfc69
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - name: Verify candidate and QA scripts without secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C candidate rev-parse HEAD)" = "$APPROVED_COMMIT"
+          test -z "$(git -C candidate status --porcelain)"
+          node --check qa-harness/qa/production-preflight.cjs
+          node --check qa-harness/qa/production-preflight-report.cjs
+          node <<'NODE'
+          const assert=require('node:assert/strict');
+          const {transform}=require('./qa-harness/qa/production-preflight-report.cjs');
+          const input=Buffer.from('synthetic test only');
+          const key='synthetic-test-key-not-a-production-secret';
+          const enc=transform('encrypt',input,key);
+          assert.deepEqual(transform('decrypt',enc,key),input);
+          assert.throws(()=>transform('decrypt',enc,key+'wrong'));
+          const damaged=Buffer.from(enc); damaged[damaged.length-1]^=1;
+          assert.throws(()=>transform('decrypt',damaged,key));
+          console.log('Encryption round-trip and tamper checks passed.');
+          NODE
+      - name: Install pinned candidate dependencies without secrets
+        working-directory: candidate
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Require both environment secrets before any database access
+        env:
+          ZOO_MIGRATION_URI: ${{ secrets.ZOO_MIGRATION_URI }}
+          ZOO_PREFLIGHT_REPORT_PASSPHRASE: ${{ secrets.ZOO_PREFLIGHT_REPORT_PASSPHRASE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          test -n "$ZOO_MIGRATION_URI"
+          test "${#ZOO_PREFLIGHT_REPORT_PASSPHRASE}" -ge 32
+          test "$ZOO_MIGRATION_URI" != "$ZOO_PREFLIGHT_REPORT_PASSPHRASE"
+          umask 077
+          mkdir -m 700 "$RUNNER_TEMP/keo-preflight"
+      - name: Guarded read-only snapshot and candidate migration projection
+        id: audit
+        env:
+          ZOO_MIGRATION_URI: ${{ secrets.ZOO_MIGRATION_URI }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          node qa-harness/qa/production-preflight.cjs candidate
+      - name: Encrypt sanitized report before public artifact upload
+        id: encrypt
+        if: always() && (steps.audit.outcome == 'success' || steps.audit.outcome == 'failure')
+        env:
+          ZOO_PREFLIGHT_REPORT_PASSPHRASE: ${{ secrets.ZOO_PREFLIGHT_REPORT_PASSPHRASE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          trap 'rm -f "$PREFLIGHT_REPORT"' EXIT
+          test -f "$PREFLIGHT_REPORT"
+          node qa-harness/qa/production-preflight-report.cjs encrypt "$PREFLIGHT_REPORT" "$RUNNER_TEMP/keo-preflight/report.enc"
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: always() && steps.encrypt.outcome == 'success'
+        with:
+          name: encrypted-zoo-production-preflight-d99e850
+          path: ${{ runner.temp }}/keo-preflight/report.enc
+          if-no-files-found: error
+          retention-days: 3
+      - name: Remove runner-local plaintext
+        if: always()
+        shell: bash
+        run: rm -f "$PREFLIGHT_REPORT"
