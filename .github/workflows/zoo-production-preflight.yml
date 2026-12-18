@@ -26,7 +26,6 @@ jobs:
       APPROVED_COMMIT: d99e850c62f19370808002e56fcad10ddd8cfc69
       APPROVED_MAIN: edae20c97594b56671b1b0b0835e567246f64ac5
       ZOO_MIGRATION_DB: test
-      PREFLIGHT_REPORT: ${{ runner.temp }}/keo-preflight/report.json
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
@@ -101,6 +100,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
+          export PREFLIGHT_REPORT="$RUNNER_TEMP/keo-preflight/report.json"
           node qa-harness/qa/production-preflight.cjs candidate
       - name: Encrypt sanitized report before public artifact upload
         id: encrypt
@@ -111,6 +111,7 @@ jobs:
         run: |
           set -euo pipefail
           umask 077
+          PREFLIGHT_REPORT="$RUNNER_TEMP/keo-preflight/report.json"
           trap 'rm -f "$PREFLIGHT_REPORT"' EXIT
           test -f "$PREFLIGHT_REPORT"
           node qa-harness/qa/production-preflight-report.cjs encrypt "$PREFLIGHT_REPORT" "$RUNNER_TEMP/keo-preflight/report.enc"
@@ -124,4 +125,4 @@ jobs:
       - name: Remove runner-local plaintext
         if: always()
         shell: bash
-        run: rm -f "$PREFLIGHT_REPORT"
+        run: rm -f "$RUNNER_TEMP/keo-preflight/report.json"
