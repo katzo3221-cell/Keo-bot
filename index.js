@@ -16,9 +16,18 @@ const { AUTH_COMMANDS, isAuthorized, sendRules, handleRulesInteraction } = requi
 const { isOwner } = require('./utils/helpers');
 const { bridge: drain } = require('./utils/legacyDrain');
 drain.arm();
-let stopping = false;
+const { createWriterGuard } = require('./utils/legacyWriterGuard');
+let guardClient, writerGuard, startupComplete = false, stopping = false;
+let closePromise;
+async function persistClosure() {
+  drain.close();
+  if (!startupComplete || !writerGuard) throw Error('legacy-startup-not-complete');
+  closePromise ??= writerGuard.close();
+  await closePromise;
+}
 let persistentRoundsVerified = false;
 async function drainWitness() {
+  try { await persistClosure(); } catch { drain.uncertain(); return {...drain.status(),readyForStop:false,reason:'durable-close-failed'}; }
   const result = await drain.drain({timeoutMs: 180000});
   persistentRoundsVerified = false;
   if (!result.safe) return {...result, readyForStop:false};
@@ -197,7 +206,7 @@ client.on('messageCreate', async message => {
   const commandName =
     args.shift().toLowerCase();
 
-  // Owner-only, in-memory control. No getUser or database writes.
+  // Owner-only control; closure is majority-persisted before a stop witness.
   if (commandName === 'maintenance') {
     if (!isOwner(message.author.id)) return;
     const action = args[0]?.toLowerCase();
@@ -213,6 +222,7 @@ client.on('messageCreate', async message => {
 
   const commandObj = commandMap.get(commandName);
   if (!commandObj) return;
+  if (!startupComplete || stopping) return message.reply('Maintenance: writer unavailable.').catch(()=>{});
   return drain.run('command', async () => {
 
   const uid = message.author.id;
@@ -428,6 +438,7 @@ client.on('messageCreate', async message => {
 
 client.on('interactionCreate', interaction => {
   if (!interaction.isButton() || !interaction.customId.startsWith('keo_rules:')) return;
+  if (!startupComplete || stopping) return interaction.reply({content:'Maintenance in progress.',flags:64}).catch(()=>{});
   Promise.resolve(drain.run('interaction', () => handleRulesInteraction(interaction),
     () => interaction.reply({content:'Maintenance in progress.',flags:64}).catch(()=>{})))
     .catch(err => console.error('[Authorization] interaction error:', err));
@@ -457,7 +468,7 @@ process.on(
 
 const healthServer = http.createServer((req, res) => {
   const ready =
-    !stopping && client.isReady() &&
+    startupComplete && !stopping && client.isReady() &&
     mongoose.connection.readyState === 1;
 
   res.writeHead(
@@ -491,6 +502,15 @@ async function start() {
     );
   }
 
+  // No application database initialization or Discord login before the
+  // exclusive one-use ticket is claimed on the URI's selected database.
+  if (!process.env.LEGACY_WRITER_TICKET) throw Error('legacy-ticket-required');
+  guardClient = await new mongoose.mongo.MongoClient(process.env.MONGO_URI,{
+    serverSelectionTimeoutMS:10000
+  }).connect();
+  writerGuard = createWriterGuard(guardClient.db());
+  await writerGuard.claim(process.env.LEGACY_WRITER_TICKET);
+  if (stopping) throw Error('legacy-startup-interrupted');
   await mongoose.connect(
     process.env.MONGO_URI,
     {
@@ -506,24 +526,28 @@ async function start() {
   await LuckEvent.removeLegacyExpiryIndex();
   console.log('✅ MongoDB connected');
 
-  await client.login(
-    process.env.DISCORD_TOKEN
-  );
+  await writerGuard.checkRunning();
+  if (stopping) throw Error('legacy-startup-interrupted');
+  await client.login(process.env.DISCORD_TOKEN);
+  if (stopping) throw Error('legacy-startup-interrupted');
+  startupComplete = true;
 }
 
 const connecting = drain.run('background', start);
-connecting.catch(err => {
-  console.error(
-    'Bot Startup Failed:',
-    err
-  );
-
-  process.exit(1);
+connecting.catch(async err => {
+  // Do not release a claimed ticket on startup failure: outcomes may be unknown.
+  drain.close();
+  console.error('Bot Startup Failed:', err?.name);
+  try { await client.destroy(); await mongoose.disconnect(); await guardClient?.close(); } finally {
+    process.exit(1);
+  }
 });
 async function shutdown() {
   if (stopping) return;
   stopping = true;
   drain.close();
+  // An interrupted startup cannot provide a trustworthy clean-stop witness.
+  if (!startupComplete) { process.exitCode=1; return; }
   // Do not cancel existing collectors: some legacy games settle on end.
   // SIGTERM is a fallback; the owner must first obtain an explicit drain witness.
   const result = await drainWitness();
@@ -537,7 +561,11 @@ async function shutdown() {
   healthServer.close();
   await client.destroy();
   await mongoose.disconnect();
-  console.info('[LegacyDrain] disconnected');
+  // Seal only after application database and Discord gateway are disconnected.
+  // A crash or uncertain seal leaves the ticket unusable for automatic restart.
+  await writerGuard.seal();
+  await guardClient.close();
+  console.info('[LegacyDrain] disconnected and ticket sealed');
 }
 for (const sig of ['SIGTERM','SIGINT']) {
   process.once(sig,()=>void shutdown().catch(()=>{
