@@ -9,7 +9,7 @@ const FLAGS = 64;
 
 function deadline(operation, ms, stage) {
   let timer;
-  const request = Promise.resolve(legacyDrain.child('interaction', operation));
+  const request = Promise.resolve().then(() => legacyDrain.child('interaction', operation));
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(() => {
       const err = new Error('Card request deadline exceeded');
