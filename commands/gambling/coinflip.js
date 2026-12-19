@@ -1,3 +1,4 @@
+const { bridge: legacyDrain } = require('../../utils/legacyDrain');
 const {
   ActionRowBuilder,
   ButtonBuilder,
@@ -549,9 +550,9 @@ module.exports = [
       }
 
       const collector =
-        gameMsg.createMessageComponentCollector({
+        legacyDrain.createCollector(gameMsg, {
           idle: 45000,
-        });
+        }, { newWork: true });
 
       let flipping = false;
 
@@ -559,8 +560,7 @@ module.exports = [
       // REPLAY INTERACTION
       // ====================================
 
-      collector.on(
-        'collect',
+      legacyDrain.on(collector, 'collect',
         async i => {
 
           if (i.user.id !== userId) {
@@ -707,8 +707,7 @@ module.exports = [
       // COLLECTOR END
       // ====================================
 
-      collector.on(
-        'end',
+      legacyDrain.on(collector, 'end',
         async () => {
 
           if (!flipping) {
