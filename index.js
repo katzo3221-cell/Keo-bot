@@ -14,6 +14,9 @@ const {
 const { User, getUser } = require('./models/User');
 const { AUTH_COMMANDS, isAuthorized, sendRules, handleRulesInteraction } = require('./utils/authorization');
 const { isOwner } = require('./utils/helpers');
+const { bridge: drain } = require('./utils/legacyDrain');
+drain.arm();
+let stopping = false;
 
 const {
   L,
@@ -180,6 +183,21 @@ client.on('messageCreate', async message => {
   const commandName =
     args.shift().toLowerCase();
 
+  // Owner-only, in-memory control. No getUser or database writes.
+  if (commandName === 'maintenance') {
+    if (!isOwner(message.author.id)) return;
+    const action = args[0]?.toLowerCase();
+    if (action === 'drain') {
+      drain.close();
+      const result = await drain.drain({timeoutMs: 180000});
+      console.info('[LegacyDrain] witness', JSON.stringify(result));
+      return message.reply('Legacy drain: '+JSON.stringify(result)).catch(()=>{});
+    }
+    if (action === 'status') return message.reply('Legacy drain: '+JSON.stringify(drain.status())).catch(()=>{});
+    return message.reply('Use kmaintenance drain or kmaintenance status.').catch(()=>{});
+  }
+
+  return drain.run('command', async () => {
   const commandObj =
     commandMap.get(commandName);
 
@@ -317,7 +335,7 @@ client.on('messageCreate', async message => {
   // Recovery is in-memory only; do not acquire or release another command's dispatch lock.
   if (ownerRecovery) {
     try { await commandObj.execute(message, args, uid, commandName); }
-    catch (err) { console.error('[SKM admin] recovery error:', err?.code || err?.name); await reply(L(uid, '⚠️ လုပ်ဆောင်မှု မအောင်မြင်ပါ။', '⚠️ Recovery failed.')); }
+    catch (err) { drain.uncertain(); console.error('[SKM admin] recovery error:', err?.code || err?.name); await reply(L(uid, '⚠️ လုပ်ဆောင်မှု မအောင်မြင်ပါ။', '⚠️ Recovery failed.')); }
     return;
   }
 
@@ -372,6 +390,7 @@ client.on('messageCreate', async message => {
     );
 
   } catch (err) {
+    drain.uncertain();
     console.error(
       `Command Error (${commandName}):`,
       err
@@ -388,6 +407,7 @@ client.on('messageCreate', async message => {
   } finally {
     processingUsers.delete(uid);
   }
+  }, () => message.reply('Maintenance in progress; new commands are closed.').catch(()=>{}));
 });
 
 // ==========================================
@@ -395,7 +415,10 @@ client.on('messageCreate', async message => {
 // ==========================================
 
 client.on('interactionCreate', interaction => {
-  handleRulesInteraction(interaction).catch(err => console.error('[Authorization] interaction error:', err));
+  if (!interaction.isButton() || !interaction.customId.startsWith('keo_rules:')) return;
+  Promise.resolve(drain.run('interaction', () => handleRulesInteraction(interaction),
+    () => interaction.reply({content:'Maintenance in progress.',flags:64}).catch(()=>{})))
+    .catch(err => console.error('[Authorization] interaction error:', err));
 });
 
 client.on('error', err => {
@@ -408,6 +431,7 @@ client.on('error', err => {
 process.on(
   'unhandledRejection',
   err => {
+    drain.uncertain();
     console.error(
       'Unhandled Rejection:',
       err
@@ -419,9 +443,9 @@ process.on(
 // HEALTH CHECK
 // ==========================================
 
-http.createServer((req, res) => {
+const healthServer = http.createServer((req, res) => {
   const ready =
-    client.isReady() &&
+    !stopping && client.isReady() &&
     mongoose.connection.readyState === 1;
 
   res.writeHead(
@@ -459,9 +483,11 @@ async function start() {
     process.env.MONGO_URI,
     {
       serverSelectionTimeoutMS: 10000,
+      monitorCommands: true,
     }
   );
 
+  drain.monitor(mongoose.connection.getClient());
   await User.init();
   const LuckEvent = require('./models/LuckEvent');
   await LuckEvent.init();
@@ -473,7 +499,8 @@ async function start() {
   );
 }
 
-start().catch(err => {
+const connecting = drain.run('background', start);
+connecting.catch(err => {
   console.error(
     'Bot Startup Failed:',
     err
@@ -481,3 +508,29 @@ start().catch(err => {
 
   process.exit(1);
 });
+async function shutdown() {
+  if (stopping) return;
+  stopping = true;
+  drain.close();
+  // Do not cancel existing collectors: some legacy games settle on end.
+  // SIGTERM is a fallback; the owner must first obtain an explicit drain witness.
+  const result = await drain.drain({timeoutMs: 180000});
+  console.info('[LegacyDrain] shutdown witness', JSON.stringify(result));
+  if (!result.safe) {
+    process.exitCode = 1;
+    return; // no false success or forced disconnect with uncertain operations
+  }
+  for (const entry of cooldowns.values()) clearTimeout(entry.timeoutId);
+  cooldowns.clear();
+  healthServer.close();
+  await client.destroy();
+  await mongoose.disconnect();
+  console.info('[LegacyDrain] disconnected');
+}
+for (const sig of ['SIGTERM','SIGINT']) {
+  process.once(sig,()=>void shutdown().catch(()=>{
+    drain.uncertain();
+    console.error('[LegacyDrain] shutdown failed');
+    process.exitCode=1;
+  }));
+}
