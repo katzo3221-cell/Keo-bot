@@ -132,6 +132,7 @@ test('server event can restart on the same day, but never overlap within a guild
     '../../utils/helpers':{isOwner:()=>false},
     '../../utils/i18n':{L:(u,mm,en)=>en},
     '../../utils/gamblingState':{activeGambling,processingUsers:new Set()},
+    '../../utils/legacyDrain':require('../utils/legacyDrain'),
     '../../utils/quizBank':bank,
     '../../utils/quizStore':{init:async()=>{},gate:async()=>{throw Error('Event must not use daily gate');}}
   };
@@ -192,6 +193,7 @@ test('full server event posts final ranking without original command reference a
     '../../utils/helpers':{isOwner:()=>true},
     '../../utils/i18n':{L:(u,mm,en)=>en},
     '../../utils/gamblingState':{activeGambling,processingUsers:new Set()},
+    '../../utils/legacyDrain':require('../utils/legacyDrain'),
     '../../utils/quizBank':{...bank,pick:async()=>({text:'Question?',options:['A','B','C','D'],answer:0,level:bank.LEVELS[0],category:'general',source:'local'})},
     '../../utils/quizStore':{init:async()=>{},eligible:async()=>({}),reserve:async()=>true,answer:async()=>0,
       awardEvent:async(id,payouts)=>{awarded.push({id,payouts});return awarded.length===1?payouts:[];}}
