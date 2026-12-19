@@ -40,6 +40,10 @@ async function main(){
   checkOptions(w.options,validateUri(write,'prepare',profile),profile);
   checkOptions(r.options,validateUri(read,'preflight',profile),profile);
   await Promise.all([w.connect(),r.connect()]);
+  for(const [label,client] of [['writer',w],['reader',r]]){
+    const info=(await client.db('admin').command({connectionStatus:1,showPrivileges:true})).authInfo;
+    console.log('SYNTHETIC_ROLE_PRIVILEGES '+label+' '+JSON.stringify(info.authenticatedUserPrivileges));
+  }
   const db=await verifyIdentity(w,'prepare',profile.writer,profile);
   const ro=await verifyIdentity(r,'preflight',profile.reader,profile);
   await assert.rejects(verifyIdentity(r,'prepare',profile.writer,profile));
