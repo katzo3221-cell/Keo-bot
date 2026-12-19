@@ -8,11 +8,11 @@ permissions:
 jobs:
   offline:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 10
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: aba024570cd7cf39401b464d31cfcaaadb2a8762
+          ref: 496497f060ff08b30bff5cbb94bb3291f683f509
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -20,10 +20,48 @@ jobs:
       - name: Verify exact source and offline policy
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = aba024570cd7cf39401b464d31cfcaaadb2a8762
+          test "$(git rev-parse HEAD)" = 496497f060ff08b30bff5cbb94bb3291f683f509
           node --check qa/cutover/plan.cjs
           env -i PATH="$PATH" HOME="$HOME" node --test --test-reporter=tap qa/cutover/plan.test.cjs
           printf '{}\n' > "$RUNNER_TEMP/empty-evidence.json"
           status=0
           env -i PATH="$PATH" HOME="$HOME" node qa/cutover/plan.cjs prepare "$RUNNER_TEMP/empty-evidence.json" || status=$?
           test "$status" = 2
+      - name: Install pinned dependencies without credentials
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Start authenticated disposable replica
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture=keo-admin-scope-test
+          if docker inspect "$fixture" >/dev/null 2>&1; then exit 1; fi
+          docker run -d --name "$fixture" --label keo.admin.scope.qa=1 \
+            -p 127.0.0.1:27017:27017 \
+            -e MONGO_INITDB_ROOT_USERNAME=synthetic_root \
+            -e MONGO_INITDB_ROOT_PASSWORD=synthetic-local-root-only \
+            --entrypoint bash mongo:8.0.40 -c 'umask 077; openssl rand -base64 756 > /tmp/keo-key; chown mongodb:mongodb /tmp/keo-key; exec docker-entrypoint.sh mongod --replSet rs0 --bind_ip_all --keyFile /tmp/keo-key'
+          address='mongodb://synthetic_root:synthetic-local-root-only@127.0.0.1:27017/admin?directConnection=true'
+          for i in {1..60}; do
+            if docker exec "$fixture" mongosh --quiet "$address" --eval 'if(!db.adminCommand({ping:1}).ok)quit(1)' >/dev/null 2>&1; then
+              # Ensure the actual replica-set process is up, not the entrypoint init server.
+              if docker exec "$fixture" mongosh --quiet "$address" --eval 'if(!db.adminCommand({hello:1}).isreplicaset)quit(1)' >/dev/null 2>&1; then break; fi
+            fi
+            sleep 1
+          done
+          docker exec "$fixture" mongosh --quiet "$address" --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"localhost:27017"}]})'
+          for i in {1..45}; do
+            if docker exec "$fixture" mongosh --quiet "$address" --eval 'if(!db.hello().isWritablePrimary)quit(1)' >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec "$fixture" mongosh --quiet "$address" --eval 'const target=db.getSiblingDB("keo_admin_rehearsal");target.createUser({user:"synthetic_writer",pwd:"synthetic-local-writer-only",roles:[{role:"readWrite",db:target.getName()}]});target.createUser({user:"synthetic_reader",pwd:"synthetic-local-reader-only",roles:[{role:"read",db:target.getName()}]});'
+      - name: Rehearse restricted local admin CLI
+        run: env -i PATH="$PATH" HOME="$HOME" node qa/cutover/local-admin-scope.cjs
+      - name: Remove only disposable test replica
+        if: always()
+        run: |
+          set -euo pipefail
+          fixture=keo-admin-scope-test
+          if docker inspect "$fixture" >/dev/null 2>&1; then
+            test "$(docker inspect --format '{{index .Config.Labels "keo.admin.scope.qa"}}' "$fixture")" = 1
+            docker rm -fv "$fixture" >/dev/null
+          fi
