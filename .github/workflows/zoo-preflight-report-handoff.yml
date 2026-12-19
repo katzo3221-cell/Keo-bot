@@ -1,0 +1,94 @@
+name: Private encrypted preflight report handoff
+on:
+  push:
+    branches: [qa/production-preflight-d99e850]
+    paths: ['.github/workflows/zoo-preflight-report-handoff.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: zoo-preflight-report-handoff
+  cancel-in-progress: false
+jobs:
+  rewrap:
+    if: >-
+      github.run_attempt == 1 &&
+      github.event.before == '719553b460236489e2babd69a9a11adda88f873b' &&
+      github.event.head_commit.message == 'qa: rewrap existing encrypted preflight report for private review'
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    environment: zoo-production-preflight
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 719553b460236489e2babd69a9a11adda88f873b
+          persist-credentials: false
+      - name: Download and verify existing encrypted report only
+        shell: bash
+        env:
+          GH_TOKEN: ${{ github.token }}
+        run: |
+          set -euo pipefail
+          umask 077
+          test "$(git rev-parse HEAD)" = 719553b460236489e2babd69a9a11adda88f873b
+          test "$(git hash-object qa/production-preflight-report.cjs)" = f99624503302309d1ced63fe6f43411d2b0defd2
+          mkdir -m 700 "$RUNNER_TEMP/keo-review"
+          cd "$RUNNER_TEMP/keo-review"
+          curl --fail --silent --show-error --location \
+            -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/katzo3221-cell/Keo-bot/actions/artifacts/17283919852/zip -o original.zip
+          printf '%s  original.zip\n' 474b25f40ff42d4a20c81534bce0a8c7faa26668b966b1e32f94e926cefc6585 | sha256sum -c -
+          test "$(unzip -Z1 original.zip)" = report.enc
+          unzip -p original.zip report.enc > original.enc
+      - name: Re-encrypt in memory to ephemeral review public key
+        shell: bash
+        env:
+          ZOO_PREFLIGHT_REPORT_PASSPHRASE: ${{ secrets.ZOO_PREFLIGHT_REPORT_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          node <<'NODE'
+          const fs=require('node:fs');
+          const path=require('node:path');
+          const c=require('node:crypto');
+          const {transform}=require('./qa/production-preflight-report.cjs');
+          const dir=path.join(process.env.RUNNER_TEMP,'keo-review');
+          const pub=[
+            '-----BEGIN PUBLIC KEY-----',
+            'MIIBojANBgkqhkiG9w0BAQEFAAOCAY8AMIIBigKCAYEA3PW2pwVkQbj80zX0aRH9',
+            '60y1WqSVLnkohPq+EcgAJDiTL3+3M1T+q+WUbwQGA3dLkMvRhRAh5h/s+UIAR5E5',
+            'v1+Fy6+CdIJof1pWIXmZv+rId/PnRoJ7qD4bf+QJ6LsyO8kaIv1Nk4v5FV7lrYqW',
+            'Ssc3j9bhDlAF2HnxlQLNA5acmMs+N7Y1qMyxBLpP7GPJmyR9Byk13w3pq3R/X69V',
+            'Gf9tRPJZoCxZyPemmpiYh7r2iHw8cvqGCto2ByvZvyljRkQiXxepK005Q6GM/tn9',
+            '7q60VAcfXsGj5McJvXXNRY1HQilij1JARc8CmD9yUV5iAGhGpnYRTui3uwUSYCxu',
+            'WndAH971PX6cZ5FgmP7G8u4Gh99WIahfnJRorHsqQm6xhTfuOQG01pPQyEqPwYFY',
+            'BbYXIjY0lDA6Q0hNGdJq/2QasrsvJi53Kqbhdej+ug4xVpYUn/rDGj9Kao4It7ss',
+            'iEcHpjFNzWpt057UK4oYzwQoOfcPj/rCBAnsZvaVWsDTAgMBAAE=',
+            '-----END PUBLIC KEY-----',''
+          ].join('\n');
+          try {
+            const fingerprint=c.createHash('sha256').update(c.createPublicKey(pub).export({type:'spki',format:'der'})).digest('hex');
+            if(fingerprint!=='9a9ffb73c8ad11dee4ecb7077d16396f0b1fa7b9da4899bdfcfb908e5934331d') throw Error('key');
+            const original=fs.readFileSync(path.join(dir,'original.enc'));
+            const plain=transform('decrypt',original,process.env.ZOO_PREFLIGHT_REPORT_PASSPHRASE);
+            const key=c.randomBytes(32), iv=c.randomBytes(12);
+            const wrapped=c.publicEncrypt({key:pub,oaepHash:'sha256',padding:c.constants.RSA_PKCS1_OAEP_PADDING},key);
+            const cipher=c.createCipheriv('aes-256-gcm',key,iv);
+            cipher.setAAD(Buffer.from('KEOREVIEW01'));
+            const body=Buffer.concat([cipher.update(plain),cipher.final()]);
+            const envelope=JSON.stringify({format:'KEOREVIEW01',key:wrapped.toString('base64'),iv:iv.toString('base64'),tag:cipher.getAuthTag().toString('base64'),body:body.toString('base64')});
+            fs.writeFileSync(path.join(dir,'review.enc'),envelope,{mode:0o600,flag:'wx'});
+            plain.fill(0);key.fill(0);
+            console.log('Existing report re-encrypted without plaintext output.');
+          } catch {
+            console.error('Private report handoff failed.');
+            process.exitCode=1;
+          }
+          NODE
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        with:
+          name: encrypted-private-preflight-review
+          path: ${{ runner.temp }}/keo-review/review.enc
+          if-no-files-found: error
+          retention-days: 1
