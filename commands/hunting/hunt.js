@@ -1,3 +1,4 @@
+const { bridge: legacyDrain } = require('../../utils/legacyDrain');
 const {
   EmbedBuilder,
   ActionRowBuilder,
@@ -57,9 +58,9 @@ async function sendAmvChallenge(message, user) {
   );
 
   const promptMsg = await message.reply({ embeds: [amvEmbed], components: [row] });
-  const collector = promptMsg.createMessageComponentCollector({ time: 60000 });
+  const collector = legacyDrain.createCollector(promptMsg, { time: 60000 });
 
-  collector.on('collect', async (i) => {
+  legacyDrain.on(collector, 'collect', async (i) => {
     try {
       if (i.user.id !== message.author.id) {
         return i.reply({
@@ -109,7 +110,7 @@ async function sendAmvChallenge(message, user) {
     }
   });
 
-  collector.on('end', async (_, reason) => {
+  legacyDrain.on(collector, 'end', async (_, reason) => {
     if (reason === 'time') {
       const timeoutEmbed = new EmbedBuilder()
         .setColor('#95A5A6')
