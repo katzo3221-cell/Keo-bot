@@ -1,0 +1,154 @@
+name: Authorized isolated Keo backup restoration rehearsal
+on:
+  push:
+    branches: [qa/production-preflight-d99e850]
+    paths: ['.github/workflows/zoo-production-restore-rehearsal.yml']
+permissions:
+  contents: read
+  actions: read
+concurrency:
+  group: keo-isolated-restore-rehearsal
+  cancel-in-progress: false
+jobs:
+  restore:
+    if: >-
+      github.run_attempt == 1 &&
+      github.event.before == 'b242e7acb8d844ae99ebd0f1fcdce819775c2749' &&
+      github.event.head_commit.message == 'qa: authorize disposable production backup restore rehearsal'
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    environment: zoo-production-preflight
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: b242e7acb8d844ae99ebd0f1fcdce819775c2749
+          path: qa-harness
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: d99e850c62f19370808002e56fcad10ddd8cfc69
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - name: Verify exact sources and install pinned dependencies without secrets
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C qa-harness rev-parse HEAD)" = b242e7acb8d844ae99ebd0f1fcdce819775c2749
+          test "$(git -C qa-harness hash-object qa/production-restore-rehearsal.cjs)" = 2c50903e0900d671d84b12b7d0feccd6ce50db99
+          test "$(git -C qa-harness hash-object qa/production-preflight-report.cjs)" = f99624503302309d1ced63fe6f43411d2b0defd2
+          test "$(git -C candidate rev-parse HEAD)" = d99e850c62f19370808002e56fcad10ddd8cfc69
+          test "$(git -C candidate ls-remote origin refs/heads/integration/zoo-v2-production | cut -f1)" = d99e850c62f19370808002e56fcad10ddd8cfc69
+          test "$(git -C candidate ls-remote origin refs/heads/main | cut -f1)" = edae20c97594b56671b1b0b0835e567246f64ac5
+          node --check qa-harness/qa/production-restore-rehearsal.cjs
+          (cd candidate && npm ci --ignore-scripts --no-audit --no-fund)
+      - name: Download exact encrypted backup and verify ciphertext
+        env:
+          GH_TOKEN: ${{ github.token }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          mkdir -m 700 "$RUNNER_TEMP/keo-restore"
+          cd "$RUNNER_TEMP/keo-restore"
+          curl --fail --silent --show-error --location -H "Authorization: Bearer $GH_TOKEN" \
+            -H "Accept: application/vnd.github+json" \
+            https://api.github.com/repos/katzo3221-cell/Keo-bot/actions/artifacts/17286026980/zip -o original.zip
+          printf '%s  original.zip\n' 57f7145039ce8668ccd7a55ad76d487393910baa47f8e541fbae09ab5e84bcff | sha256sum -c -
+          test "$(unzip -Z1 original.zip | sort)" = "$(printf '%s\n' backup.enc backup.enc.sha256 | sort)"
+          unzip -p original.zip backup.enc > backup.enc
+          printf '%s  backup.enc\n' d89a80d65e62d2a4374be752c9223494f5366fabb8d3f38580115b9428c57832 | sha256sum -c -
+      - name: Decrypt only inside private runner directory
+        env:
+          ZOO_PREFLIGHT_REPORT_PASSPHRASE: ${{ secrets.ZOO_PREFLIGHT_REPORT_PASSPHRASE }}
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          dir="$RUNNER_TEMP/keo-restore"
+          node qa-harness/qa/production-preflight-report.cjs decrypt "$dir/backup.enc" "$dir/backup.tar.gz"
+          PRIVATE_DIR="$dir" python3 - <<'PY'
+          import os, tarfile, pathlib, re
+          root=pathlib.Path(os.environ['PRIVATE_DIR'])
+          with tarfile.open(root/'backup.tar.gz','r:gz') as tf:
+              seen=set()
+              total=0
+              for m in tf.getmembers():
+                  name=m.name.rstrip('/')
+                  if name=='dump' and m.isdir():
+                      continue
+                  if not m.isfile() or not re.fullmatch(r'dump/(?:[a-zA-Z0-9_-]+\.(?:bson|metadata\.json)|manifest\.json|catalog\.ejson)',name) or name in seen:
+                      raise SystemExit('Unexpected backup archive member')
+                  seen.add(name)
+                  total+=m.size
+                  if total>64*1024*1024:
+                      raise SystemExit('Archive size limit')
+              tf.extractall(root,filter='data')
+          print('Private archive extraction: PASS')
+          PY
+          rm -f "$dir/backup.tar.gz"
+          mkdir -m 700 "$dir/restore-input" "$dir/restore-input/test"
+          cp "$dir"/dump/*.bson "$dir"/dump/*.metadata.json "$dir/restore-input/test/"
+      - name: Create new disposable MongoDB 8.0 replica set
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture=keo-zoo-remediation-mongo
+          if docker inspect "$fixture" >/dev/null 2>&1; then echo 'Existing fixture refused'; exit 1; fi
+          address='mongodb://127.0.0.1:27017/admin?directConnection=true'
+          docker run -d --name "$fixture" --label keo.restore.rehearsal=17286026980 \
+            --ulimit nofile=16384:16384 -p 127.0.0.1:27017:27017 \
+            mongo:8.0.40 --replSet rs0 --bind_ip_all
+          for attempt in {1..45}; do
+            if docker exec "$fixture" mongosh --quiet "$address" --eval 'db.adminCommand({ping:1})' >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec "$fixture" mongosh --quiet "$address" --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"localhost:27017"}]})'
+          for attempt in {1..45}; do
+            if docker exec "$fixture" mongosh --quiet "$address" --eval 'if (!db.hello().isWritablePrimary) quit(1)' >/dev/null 2>&1; then
+              docker cp "$RUNNER_TEMP/keo-restore/restore-input" "$fixture:/tmp/keo-restore-input"
+              exit 0
+            fi
+            sleep 1
+          done
+          exit 1
+      - name: Restore exact BSON, migrate disposable copy and verify paused checkpoint
+        shell: bash
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" HOME="$HOME" node qa-harness/qa/production-restore-rehearsal.cjs candidate "$RUNNER_TEMP/keo-restore/dump"
+      - name: Targeted synthetic rollback regression on disposable replica only
+        working-directory: candidate
+        shell: bash
+        run: |
+          set -euo pipefail
+          umask 077
+          log="$RUNNER_TEMP/keo-restore/synthetic-test.log"
+          if env -i PATH="$PATH" HOME="$HOME" \
+            ZOO_TEST_MONGO_URI='mongodb://127.0.0.1:27017/zoo_v2_test?replicaSet=rs0&directConnection=true' \
+            ZOO_TEST_ROLLBACK_CONTAINER=keo-zoo-remediation-mongo \
+            node --test --test-isolation=process test/zoo.rollback.test.js >"$log" 2>&1; then
+            grep -E '^# (tests|pass|fail|cancelled|skipped|todo) [0-9]+$' "$log"
+            grep -qx '# pass 1' "$log"
+            grep -qx '# fail 0' "$log"
+            grep -qx '# skipped 0' "$log"
+            echo 'Synthetic settled-receipt and escrow rollback regression: PASS'
+          else
+            echo 'Synthetic rollback regression: FAIL'
+            grep -E '^# (tests|pass|fail|cancelled|skipped|todo) [0-9]+$' "$log" || true
+            exit 1
+          fi
+      - name: Remove only disposable fixture and private runner files
+        if: always()
+        shell: bash
+        run: |
+          set -euo pipefail
+          fixture=keo-zoo-remediation-mongo
+          if docker inspect "$fixture" >/dev/null 2>&1; then
+            test "$(docker inspect --format '{{index .Config.Labels "keo.restore.rehearsal"}}' "$fixture")" = 17286026980
+            docker rm -fv "$fixture" >/dev/null
+          fi
+          rm -rf "$RUNNER_TEMP/keo-restore"
+          echo 'Disposable restore cleanup: PASS'
