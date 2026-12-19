@@ -901,6 +901,8 @@ async function playSolo(
 
   } catch (err) {
 
+    legacyDrain.uncertain();
+
     logError(
       'Solo Settlement',
       err
@@ -1940,6 +1942,8 @@ async function playPvp(
           );
 
       } catch (err) {
+
+        legacyDrain.uncertain();
 
         logError(
           'PvP Settlement',
