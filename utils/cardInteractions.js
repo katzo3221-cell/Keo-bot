@@ -1,3 +1,4 @@
+const { bridge: legacyDrain } = require('./legacyDrain');
 const { L } = require('./i18n');
 const { unknownMessage } = require('./skmSessions');
 
@@ -8,7 +9,7 @@ const FLAGS = 64;
 
 function deadline(operation, ms, stage) {
   let timer;
-  const request = Promise.resolve().then(operation);
+  const request = Promise.resolve(legacyDrain.child('interaction', operation));
   const timeout = new Promise((_, reject) => {
     timer = setTimeout(() => {
       const err = new Error('Card request deadline exceeded');
@@ -69,7 +70,7 @@ function editBoard(msg, payload) {
 
 async function collectRound(session, msg, timeout, allowedUsers, actions, handler, payload) {
   if (session.phase !== 'playing') return 'cancelled';
-  const collector = msg.createMessageComponentCollector({ time: timeout });
+  const collector = legacyDrain.createCollector(msg, { time: timeout });
   session.collector = collector;
   const busy = new Set();
   const viewing = new Set();
@@ -79,7 +80,7 @@ async function collectRound(session, msg, timeout, allowedUsers, actions, handle
   let closing = false;
   let timer;
   const completed = new Promise(resolve => {
-    collector.on('end', (_, reason) => {
+    legacyDrain.on(collector, 'end', (_, reason) => {
       closing = true;
       clearTimeout(timer);
       if (session.collector === collector) session.collector = null;
@@ -88,14 +89,14 @@ async function collectRound(session, msg, timeout, allowedUsers, actions, handle
       if (['messageDelete', 'channelDelete', 'guildDelete', 'threadDelete', 'error'].includes(reason) ||
           (reason === 'time' && busy.size)) session.cancel(reason);
       if (session.phase !== 'playing') { resolve('cancelled'); return; }
-      void Promise.allSettled([...pending]).then(() => {
+      return Promise.allSettled([...pending]).then(() => {
         console.info('[CARD] round ended', { game: session.kind, reason });
         resolve(session.phase === 'playing' ? reason : 'cancelled');
       });
     });
   });
   timer = setTimeout(() => { if (!collector.ended) collector.stop('time'); }, timeout + 100);
-  collector.on('collect', i => {
+  legacyDrain.on(collector, 'collect', i => {
     const uid = i.user.id;
     const view = i.customId === 'skmpvp_view' || i.customId === 'bjpvp_view';
     const key = isPvp ? uid : 'shared';
@@ -130,6 +131,7 @@ async function collectRound(session, msg, timeout, allowedUsers, actions, handle
       pending.delete(task);
     });
     if (!view) pending.add(task);
+    return task;
   });
   try {
     await editBoard(msg, payload);
