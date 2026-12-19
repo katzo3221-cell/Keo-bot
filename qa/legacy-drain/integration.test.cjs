@@ -92,10 +92,12 @@ test('actual index owner gate blocks new commands and rules; shutdown drains exi
     isReady(){return this.ready;}
     async destroy(){destroyed=true;this.ready=false;}
   }
-  proc.env={OWNER_ID:'owner',MONGO_URI:'synthetic-not-a-uri',DISCORD_TOKEN:'synthetic'};
+  proc.env={OWNER_ID:'owner',MONGO_URI:'synthetic-not-a-uri',DISCORD_TOKEN:'synthetic',LEGACY_WRITER_TICKET:'synthetic-ticket'};
   proc.exit=code=>{throw Error('unexpected exit '+code);};
   const users={init:async()=>{},countDocuments:async()=>0};
-  const mongoose={connection:{readyState:1,getClient:()=>db},connect:async()=>{},disconnect:async()=>{disconnected=true;}};
+  const guardClient={db:()=>({}),close:async()=>{}};
+  const guard={claim:async()=>{},checkRunning:async()=>{},close:async()=>{},seal:async()=>{assert.equal(disconnected,true);}};
+  const mongoose={mongo:{MongoClient:class{async connect(){return guardClient;}}},connection:{readyState:1,getClient:()=>db},connect:async()=>{},disconnect:async()=>{disconnected=true;}};
   const commands=[{names:['test'],cooldown:1,execute:async()=>{executions++;await g.p;}}];
   const mocks={
     'dotenv':{config(){}}, 'fs':{readdirSync:()=>[{name:'mock.js',isDirectory:()=>false,isFile:()=>true}]},
@@ -105,7 +107,7 @@ test('actual index owner gate blocks new commands and rules; shutdown drains exi
     './utils/authorization':{AUTH_COMMANDS:[],isAuthorized:()=>true,sendRules:async()=>{},handleRulesInteraction:async()=>{ruleWrites++;}},
     './utils/helpers':{isOwner:id=>id==='owner'}, './utils/i18n':{L:(_a,_b,c)=>c,setLangCache(){}},
     './utils/gamblingState':{activeGambling:{has:()=>false},processingUsers:new Set()},
-    './utils/skmSessions':{registerDeletionHandlers(){}}, './utils/legacyDrain':{bridge:b},
+    './utils/skmSessions':{registerDeletionHandlers(){}}, './utils/legacyDrain':{bridge:b}, './utils/legacyWriterGuard':{createWriterGuard:()=>guard},
     './models/LuckEvent':{init:async()=>{},removeLegacyExpiryIndex:async()=>{}}
   };
   const req=p=>p.endsWith('/commands/mock.js')?commands:(Object.hasOwn(mocks,p)?mocks[p]:(()=>{throw Error('unexpected require '+p)})());
