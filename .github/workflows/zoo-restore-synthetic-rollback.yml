@@ -1,0 +1,71 @@
+name: Isolated synthetic rollback reporter verification
+on:
+  push:
+    branches: [qa/production-preflight-d99e850]
+    paths: ['.github/workflows/zoo-restore-synthetic-rollback.yml']
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    if: >-
+      github.run_attempt == 1 &&
+      github.event.before == 'ae068a512b2004252140ebd5b69f24ba624d5147' &&
+      github.event.head_commit.message == 'qa: verify synthetic rollback with explicit TAP reporter'
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: d99e850c62f19370808002e56fcad10ddd8cfc69
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - name: Verify candidate and install dependencies
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = d99e850c62f19370808002e56fcad10ddd8cfc69
+          npm ci --ignore-scripts --no-audit --no-fund
+      - name: Start fresh synthetic-only MongoDB replica
+        run: |
+          set -euo pipefail
+          fixture=keo-zoo-remediation-mongo
+          if docker inspect "$fixture" >/dev/null 2>&1; then exit 1; fi
+          address='mongodb://127.0.0.1:27017/admin?directConnection=true'
+          docker run -d --name "$fixture" --label keo.synthetic.rollback=1 \
+            --ulimit nofile=16384:16384 -p 127.0.0.1:27017:27017 \
+            mongo:8.0.40 --replSet rs0 --bind_ip_all
+          for attempt in {1..45}; do
+            if docker exec "$fixture" mongosh --quiet "$address" --eval 'db.adminCommand({ping:1})' >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec "$fixture" mongosh --quiet "$address" --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"localhost:27017"}]})'
+          for attempt in {1..45}; do
+            if docker exec "$fixture" mongosh --quiet "$address" --eval 'if (!db.hello().isWritablePrimary) quit(1)' >/dev/null 2>&1; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Verify synthetic rollback with explicit TAP output and exit status
+        run: |
+          set -euo pipefail
+          log="$RUNNER_TEMP/keo-synthetic-rollback.tap"
+          env -i PATH="$PATH" HOME="$HOME" \
+            ZOO_TEST_MONGO_URI='mongodb://127.0.0.1:27017/zoo_v2_test?replicaSet=rs0&directConnection=true' \
+            ZOO_TEST_ROLLBACK_CONTAINER=keo-zoo-remediation-mongo \
+            node --test --test-reporter=tap --test-isolation=process test/zoo.rollback.test.js | tee "$log"
+          grep -qx '# tests 1' "$log"
+          grep -qx '# pass 1' "$log"
+          grep -qx '# fail 0' "$log"
+          grep -qx '# skipped 0' "$log"
+          echo 'Synthetic settled-receipt and escrow rollback regression: PASS'
+      - name: Cleanup synthetic fixture
+        if: always()
+        run: |
+          set -euo pipefail
+          fixture=keo-zoo-remediation-mongo
+          if docker inspect "$fixture" >/dev/null 2>&1; then
+            test "$(docker inspect --format '{{index .Config.Labels "keo.synthetic.rollback"}}' "$fixture")" = 1
+            docker rm -fv "$fixture" >/dev/null
+          fi
+          rm -f "$RUNNER_TEMP/keo-synthetic-rollback.tap"
+          echo 'Synthetic fixture cleanup: PASS'
