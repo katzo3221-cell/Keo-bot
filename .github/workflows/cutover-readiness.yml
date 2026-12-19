@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 151ba736deb59986a24ccfc3163239063ceaaf77
+          ref: a0f6cccc1f489e1701772c69fda5a6ede04e22a4
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -20,8 +20,10 @@ jobs:
       - name: Verify exact source and offline policy
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 151ba736deb59986a24ccfc3163239063ceaaf77
+          test "$(git rev-parse HEAD)" = a0f6cccc1f489e1701772c69fda5a6ede04e22a4
           node --check qa/cutover/plan.cjs
+          bash -n qa/cutover/private-runner.sh
+          node --check qa/cutover/private-runner.cjs
           env -i PATH="$PATH" HOME="$HOME" node --test --test-reporter=tap qa/cutover/plan.test.cjs
           printf '{}\n' > "$RUNNER_TEMP/empty-evidence.json"
           status=0
