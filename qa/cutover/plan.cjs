@@ -4,7 +4,7 @@
 // to MongoDB. Passing it is not evidence authenticity or write authorization.
 const candidate='d99e850c62f19370808002e56fcad10ddd8cfc69';
 const legacy='edae20c97594b56671b1b0b0835e567246f64ac5';
-const bridge='a95e7490d4957e12038e63015ff947f3db3da49b';
+const bridge='ebfa9288b0b69d56679e6c8a657bbb6092e5f4fa';
 const service='srv-dbu20qsipgvc73afv2d0';
 const digest=x=>typeof x==='string'&&/^[a-f0-9]{64}$/.test(x);
 const ref=x=>typeof x==='string'&&x.trim().length>0;
@@ -26,9 +26,10 @@ function plan(e={},phase='preflight',env={}) {
   requireEvidence(e.candidate===candidate&&e.legacy===legacy&&e.bridge===bridge,'pinned-revisions');
   requireEvidence(e.service===service&&e.autoDeploy==='off'&&ref(e.renderEvidence),'verified-render-protection');
   requireEvidence(e.source?.cluster==='Keo'&&e.source?.database==='test'&&ref(e.source?.identityEvidence),'verified-source-target');
+  requireEvidence(e.inventory?.ownerSingleBotConfirmed===true&&e.inventory?.renderWorkspaceVerified===true&&e.inventory?.otherDatabaseWritersExcluded===true&&ref(e.inventory?.evidence),'writer-inventory');
   requireEvidence(e.initialHandover?.verified===true&&ref(e.initialHandover?.evidence),'initial-legacy-handover');
   requireEvidence(e.drain?.admissionClosed===true&&e.drain?.pending===0&&e.drain?.driverPending===0&&e.drain?.uncertain===0&&e.drain?.persistentRounds===0&&ref(e.drain?.evidence),'complete-drain-witness');
-  requireEvidence(e.writers?.allStopped===true&&e.writers?.restartPrevented===true&&ref(e.writers?.evidence),'all-writers-isolated');
+  requireEvidence(e.writers?.allStopped===true&&e.writers?.restartPrevented===true&&e.writers?.bridgeTicketSealed===true&&ref(e.writers?.evidence),'all-writers-isolated');
   requireEvidence(e.b0?.afterDrain===true&&e.b0?.restoreVerified===true&&digest(e.b0?.cipherSha256)&&digest(e.b0?.manifestSha256)&&ref(e.b0?.evidence),'fresh-final-B0');
   const n=phaseNames.indexOf(phase);
   if(n>=1) {
