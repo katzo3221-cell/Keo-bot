@@ -1,3 +1,4 @@
+const { bridge: legacyDrain } = require('../../utils/legacyDrain');
 const {
   EmbedBuilder,
   ActionRowBuilder,
@@ -660,7 +661,7 @@ module.exports = [
         // ======================================
 
         const collector =
-          gameMsg.createMessageComponentCollector({
+          legacyDrain.createCollector(gameMsg, {
             idle: IDLE_TIMEOUT,
             time: GAME_TIMEOUT,
           });
@@ -696,7 +697,7 @@ module.exports = [
         // BUTTON HANDLER
         // ======================================
 
-        collector.on('collect', interaction => {
+        legacyDrain.on(collector, 'collect', interaction => {
           const i = interaction;
 
           // ======================================
@@ -945,14 +946,14 @@ module.exports = [
           }).finally(() => {
             busy = false;
           });
+          return task;
         });
 
         // ======================================
         // GAME END / SETTLEMENT
         // ======================================
 
-        collector.on(
-          'end',
+        legacyDrain.on(collector, 'end',
           async (_, reason) => {
             closing = true;
 
