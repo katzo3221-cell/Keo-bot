@@ -17,6 +17,20 @@ const { isOwner } = require('./utils/helpers');
 const { bridge: drain } = require('./utils/legacyDrain');
 drain.arm();
 let stopping = false;
+let persistentRoundsVerified = false;
+async function drainWitness() {
+  const result = await drain.drain({timeoutMs: 180000});
+  persistentRoundsVerified = false;
+  if (!result.safe) return {...result, readyForStop:false};
+  try {
+    const pendingMines = await User.countDocuments({'minesRound.id': {$exists:true}});
+    persistentRoundsVerified = pendingMines === 0 && drain.status().safe;
+    return {...drain.status(), pendingMines, readyForStop:persistentRoundsVerified};
+  } catch {
+    drain.uncertain();
+    return {...drain.status(), readyForStop:false, reason:'persisted-round-census-failed'};
+  }
+}
 
 const {
   L,
@@ -189,19 +203,17 @@ client.on('messageCreate', async message => {
     const action = args[0]?.toLowerCase();
     if (action === 'drain') {
       drain.close();
-      const result = await drain.drain({timeoutMs: 180000});
+      const result = await drainWitness();
       console.info('[LegacyDrain] witness', JSON.stringify(result));
       return message.reply('Legacy drain: '+JSON.stringify(result)).catch(()=>{});
     }
-    if (action === 'status') return message.reply('Legacy drain: '+JSON.stringify(drain.status())).catch(()=>{});
+    if (action === 'status') { const s=drain.status(); return message.reply('Legacy drain: '+JSON.stringify({...s,readyForStop:s.safe&&persistentRoundsVerified})).catch(()=>{}); }
     return message.reply('Use kmaintenance drain or kmaintenance status.').catch(()=>{});
   }
 
-  return drain.run('command', async () => {
-  const commandObj =
-    commandMap.get(commandName);
-
+  const commandObj = commandMap.get(commandName);
   if (!commandObj) return;
+  return drain.run('command', async () => {
 
   const uid = message.author.id;
 
@@ -514,9 +526,9 @@ async function shutdown() {
   drain.close();
   // Do not cancel existing collectors: some legacy games settle on end.
   // SIGTERM is a fallback; the owner must first obtain an explicit drain witness.
-  const result = await drain.drain({timeoutMs: 180000});
+  const result = await drainWitness();
   console.info('[LegacyDrain] shutdown witness', JSON.stringify(result));
-  if (!result.safe) {
+  if (!result.readyForStop) {
     process.exitCode = 1;
     return; // no false success or forced disconnect with uncertain operations
   }
