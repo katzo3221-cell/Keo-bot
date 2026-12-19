@@ -1,3 +1,4 @@
+const { bridge: legacyDrain } = require('../../utils/legacyDrain');
 const { isAuthorized, authorizationRequired } = require('../../utils/authorization');
 const {
   EmbedBuilder,
@@ -892,20 +893,17 @@ module.exports = [
           // ==============================
 
           gameCollector =
-            challengeMsg
-              .createMessageComponentCollector({
+            legacyDrain.createCollector(challengeMsg, {
                 time: GAME_TIMEOUT,
               });
 
-          gameCollector.on(
-            'collect',
+          legacyDrain.on(gameCollector, 'collect',
             handleMove
           );
 
-          gameCollector.on(
-            'end',
+          legacyDrain.on(gameCollector, 'end',
             (_, reason) => {
-              void finishGame(reason);
+              return finishGame(reason);
             }
           );
 
@@ -1031,8 +1029,7 @@ module.exports = [
           });
 
         inviteCollector =
-          challengeMsg
-            .createMessageComponentCollector({
+          legacyDrain.createCollector(challengeMsg, {
               time: INVITE_TIMEOUT,
             });
 
@@ -1040,8 +1037,7 @@ module.exports = [
         // INVITATION BUTTONS
         // ==================================
 
-        inviteCollector.on(
-          'collect',
+        legacyDrain.on(inviteCollector, 'collect',
           async i => {
 
             if (phase !== 'invite') {
@@ -1121,8 +1117,7 @@ module.exports = [
         // INVITATION TIMEOUT
         // ==================================
 
-        inviteCollector.on(
-          'end',
+        legacyDrain.on(inviteCollector, 'end',
           async () => {
 
             if (phase !== 'invite') {
