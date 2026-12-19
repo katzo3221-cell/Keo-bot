@@ -651,6 +651,7 @@ module.exports = [
           });
 
         } catch (err) {
+          legacyDrain.uncertain();
           console.error(
             'RPS Settlement Error:',
             err
