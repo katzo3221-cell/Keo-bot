@@ -1,0 +1,42 @@
+name: Legacy drain bridge isolated integration
+on:
+  push:
+    branches: [qa/legacy-drain-edae20c]
+    paths: ['.github/workflows/legacy-drain-integration.yml']
+permissions:
+  contents: read
+jobs:
+  verify:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 10
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 3dcd810754175c7fad24f860790899cf13f0cccb
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - name: Verify pinned bridge source and install dependencies
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = 3dcd810754175c7fad24f860790899cf13f0cccb
+          test "$(git ls-remote origin refs/heads/main | cut -f1)" = edae20c97594b56671b1b0b0835e567246f64ac5
+          test "$(git ls-remote origin refs/heads/integration/zoo-v2-production | cut -f1)" = d99e850c62f19370808002e56fcad10ddd8cfc69
+          git ls-files -z '*.js' '*.cjs' | xargs -0 -r -n 1 node --check
+          npm ci --ignore-scripts --no-audit --no-fund
+      - name: Isolated bridge integration and controller regressions
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" HOME="$HOME" node --test --test-reporter=tap qa/legacy-drain/controller.test.cjs qa/legacy-drain/integration.test.cjs
+      - name: Existing legacy authorization Quiz and card regressions
+        run: |
+          set -euo pipefail
+          env -i PATH="$PATH" HOME="$HOME" node --test --test-reporter=tap --test-isolation=process test/authorization.test.js test/quiz.test.js test/skm*.test.js
+      - name: Reject uninstrumented component collector creation in runtime source
+        run: |
+          set -euo pipefail
+          if git grep -n -E '\.createMessageComponentCollector[[:space:]]*\(' -- commands utils ':!utils/legacyDrain.js'; then
+            echo 'Uninstrumented collector creation detected'; exit 1
+          fi
