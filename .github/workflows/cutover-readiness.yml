@@ -1,0 +1,29 @@
+name: Offline cutover readiness checks
+on:
+  push:
+    branches: [qa/cutover-readiness-d99e850]
+    paths: ['.github/workflows/cutover-readiness.yml']
+permissions:
+  contents: read
+jobs:
+  offline:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: aba024570cd7cf39401b464d31cfcaaadb2a8762
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - name: Verify exact source and offline policy
+        run: |
+          set -euo pipefail
+          test "$(git rev-parse HEAD)" = aba024570cd7cf39401b464d31cfcaaadb2a8762
+          node --check qa/cutover/plan.cjs
+          env -i PATH="$PATH" HOME="$HOME" node --test --test-reporter=tap qa/cutover/plan.test.cjs
+          printf '{}\n' > "$RUNNER_TEMP/empty-evidence.json"
+          status=0
+          env -i PATH="$PATH" HOME="$HOME" node qa/cutover/plan.cjs prepare "$RUNNER_TEMP/empty-evidence.json" || status=$?
+          test "$status" = 2
