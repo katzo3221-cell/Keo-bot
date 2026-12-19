@@ -9,7 +9,7 @@ const { createDrainController } = require('../qa/legacy-drain/controller.cjs');
 function createLegacyDrain({ controller = createDrainController(), report = () => {} } = {}) {
   const context = new AsyncLocalStorage(), collectors = new WeakMap();
   const driverPending = new Set(), attached = new WeakSet();
-  const writeNames = new Set(['insert','update','delete','findandmodify','bulkwrite','committransaction','aborttransaction','create','createindexes','drop','dropdatabase','dropindexes','collmod','renamecollection','mapreduce','aggregate']);
+  const writeNames = new Set(['insert','update','delete','findandmodify','bulkwrite','committransaction','aborttransaction','create','createindexes','drop','dropdatabase','dropindexes','collmod','renamecollection','mapreduce']);
   let armed = false, monitoring = false, driverGeneration = 0;
   function uncertain() { if (armed) controller.recordUncertainty(); }
   function execute(lease, fn) {
@@ -78,15 +78,16 @@ function createLegacyDrain({ controller = createDrainController(), report = () =
     const key = e => String(e.address)+'/'+String(e.connectionId)+'/'+e.requestId;
     const isWrite = e => writeNames.has(String(e.commandName).toLowerCase());
     client.on('commandStarted', e => {
-      if (!isWrite(e)) return;
+      const aggregateWrite = String(e.commandName).toLowerCase()==='aggregate' && e.command?.pipeline?.some(s=>s.$out || s.$merge);
+      if (!isWrite(e) && !aggregateWrite) return;
       driverGeneration++;
       const k=key(e);
       if (driverPending.has(k) || controller.snapshot().phase==='drained') uncertain();
       driverPending.add(k);
     });
     function done(e, failed) {
-      if (!isWrite(e)) return;
       const k=key(e);
+      if (!isWrite(e) && !driverPending.has(k)) return;
       if (!driverPending.delete(k)) uncertain();
       if (failed || e.reply?.writeConcernError || e.reply?.writeErrors?.length) uncertain();
       driverGeneration++;
