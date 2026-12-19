@@ -6,7 +6,7 @@ const {createInterface}=require('node:readline/promises');
 const {mongo:{MongoClient,BSON}}=require('mongoose');
 const policy=require('./private-policy.cjs');
 const {privatePath,readPrivate,loadBackup,snapshot,compareCollections}=require('./private-snapshot.cjs');
-const {verifyUsers,round}=require('./coin-conservation.cjs');
+const {verifyUsers,round,integer}=require('./coin-conservation.cjs');
 const {recoverMines}=require('./mines-recovery.cjs');
 const migration=require('../../utils/zoo/migration');
 const cutover=require('../../utils/zoo/cutover');
@@ -17,7 +17,7 @@ function checkedRevision(){
   const git=args=>execFileSync('git',['-C',root,...args],{encoding:'utf8',stdio:['ignore','pipe','pipe']}).trim();
   const revision=git(['rev-parse','HEAD']);
   requireOk(!git(['status','--porcelain','--untracked-files=all']),'dirty-runner-source');
-  requireOk(!git(['diff','--name-only',CANDIDATE,revision,'--','.',' :(exclude)qa/**'.trim(),':(exclude).github/**']),'candidate-source-drift');
+  requireOk(!git(['diff','--name-only',CANDIDATE,revision,'--','.',':(exclude)qa/**',':(exclude).github/**']),'candidate-source-drift');
   return revision;
 }
 function verifyProjection(before,after){
@@ -36,7 +36,7 @@ function validateBaseline(b0){
   for(const raw of b0.users){
     const projected=migration.migrateUser(plain(raw));
     requireOk(!projected.state.quarantine?.length&&!projected.unresolvedRepairs?.length,'migration-quarantine');
-    const r=round(raw);if(r)requireOk(Number.isSafeInteger(Number(raw.balance)+r.payout),'payout-overflow');
+    const r=round(raw);if(r)requireOk(Number.isSafeInteger(integer(raw.balance)+r.payout),'payout-overflow');
   }
 }
 async function paused(db,id){
@@ -160,6 +160,7 @@ async function main(){
   requireOk(reply==='APPROVE '+phase+' '+fingerprint,'operator-confirmation-required');
   policy.requireApproval(e,{phase,revision:checkedRevision()});
   requireOk(hash(readPrivate(approvalFile,64*1024))===fingerprint,'approval-file-changed');
+  requireOk(!fs.existsSync(path.join(dir,phase+'.result.json')),'phase-receipt-already-exists');
   const lock=path.join(dir,'runner.lock');
   const fd=fs.openSync(lock,'wx',0o600);
   fs.closeSync(fd);
