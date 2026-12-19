@@ -1,3 +1,4 @@
+const { bridge: legacyDrain } = require('../../utils/legacyDrain');
 const {
   EmbedBuilder,
   ActionRowBuilder,
@@ -71,9 +72,9 @@ module.exports = [
         components: [initial.row],
       });
 
-      const collector = menuMsg.createMessageComponentCollector({ time: 30000 });
+      const collector = legacyDrain.createCollector(menuMsg, { time: 30000 });
 
-      collector.on('collect', async (i) => {
+      legacyDrain.on(collector, 'collect', async (i) => {
         try {
           if (i.user.id !== message.author.id) {
             return i.reply({
@@ -102,7 +103,7 @@ module.exports = [
         }
       });
 
-      collector.on('end', async () => {
+      legacyDrain.on(collector, 'end', async () => {
         await menuMsg.edit({ components: [] }).catch(() => {});
       });
     },
