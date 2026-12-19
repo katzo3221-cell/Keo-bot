@@ -1,0 +1,36 @@
+name: Legacy drain preparation checks (no production access)
+on:
+  push:
+    branches: [qa/legacy-drain-edae20c]
+    paths: ['.github/workflows/legacy-drain-preparation.yml']
+permissions:
+  contents: read
+jobs:
+  qa:
+    if: github.run_attempt == 1
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 1eefd3302721e09920f253b9ed23efc757f1a2a3
+          path: harness
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: edae20c97594b56671b1b0b0835e567246f64ac5
+          path: legacy
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - name: Test isolated controller and inventory pinned legacy source
+        run: |
+          set -euo pipefail
+          test "$(git -C harness rev-parse HEAD)" = 1eefd3302721e09920f253b9ed23efc757f1a2a3
+          test "$(git -C legacy rev-parse HEAD)" = edae20c97594b56671b1b0b0835e567246f64ac5
+          test -z "$(git -C legacy status --porcelain)"
+          node --check harness/qa/legacy-drain/controller.cjs
+          node --check harness/qa/legacy-drain/inventory.cjs
+          env -i PATH="$PATH" HOME="$HOME" node --test --test-reporter=tap harness/qa/legacy-drain/controller.test.cjs
+          env -i PATH="$PATH" HOME="$HOME" node harness/qa/legacy-drain/inventory.cjs legacy
