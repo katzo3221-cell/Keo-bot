@@ -1130,6 +1130,7 @@ module.exports = [
               });
 
             } catch (err) {
+              legacyDrain.uncertain();
               console.error(
                 'Mines Settlement Error:',
                 err
