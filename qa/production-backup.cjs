@@ -72,12 +72,12 @@ async function main() {
     fs.writeFileSync(path.join(out,name),buf,{mode:0o600,flag:'wx'});
   }
   async function metadata() {
-    const collections = (await db.listCollections({}, {nameOnly:false}).toArray()).sort(sorted);
+    const collections = (await db.listCollections({}, {nameOnly:false,promoteValues:false}).toArray()).sort(sorted);
     const result = [];
     for (const info of collections) {
       requireCheck(info.type === 'collection' && /^[a-zA-Z0-9_-]+$/.test(info.name) &&
         !info.name.startsWith('system.'), 'unsupported-collection-type-or-name');
-      const indexes = (await db.collection(info.name).listIndexes().toArray()).sort(sorted);
+      const indexes = (await db.collection(info.name).listIndexes({promoteValues:false}).toArray()).sort(sorted);
       result.push({info,indexes});
     }
     return result;
