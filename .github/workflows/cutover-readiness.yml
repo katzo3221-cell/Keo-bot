@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 496497f060ff08b30bff5cbb94bb3291f683f509
+          ref: c093359f06d08d6cc9c84ee8682d4f03936a6cd2
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -20,7 +20,7 @@ jobs:
       - name: Verify exact source and offline policy
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = 496497f060ff08b30bff5cbb94bb3291f683f509
+          test "$(git rev-parse HEAD)" = c093359f06d08d6cc9c84ee8682d4f03936a6cd2
           node --check qa/cutover/plan.cjs
           env -i PATH="$PATH" HOME="$HOME" node --test --test-reporter=tap qa/cutover/plan.test.cjs
           printf '{}\n' > "$RUNNER_TEMP/empty-evidence.json"
@@ -29,6 +29,8 @@ jobs:
           test "$status" = 2
       - name: Install pinned dependencies without credentials
         run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Offline per-player coin and payout conservation tests
+        run: env -i PATH="$PATH" HOME="$HOME" node --test --test-reporter=tap qa/cutover/coin-conservation.test.cjs
       - name: Start authenticated disposable replica
         shell: bash
         run: |
