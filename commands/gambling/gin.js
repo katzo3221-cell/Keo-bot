@@ -1,3 +1,4 @@
+const { bridge: legacyDrain } = require('../../utils/legacyDrain');
 const {
   EmbedBuilder,
   ActionRowBuilder,
@@ -343,21 +344,21 @@ function attachResultInfoCollector(msg) {
   }
 
   const collector =
-    msg.createMessageComponentCollector({
+    legacyDrain.createCollector(msg, {
       time: INFO_TIMEOUT,
 
       filter: i =>
         i.customId === 'gin_next_info',
     });
 
-  collector.on('collect', i => {
+  legacyDrain.on(collector, 'collect', i => {
     void privateReply(
       i,
       getGinRulesText(i.user.id)
     );
   });
 
-  collector.on('end', () => {
+  legacyDrain.on(collector, 'end', () => {
     void safeEdit(msg, {
       components: [],
     });
@@ -415,7 +416,7 @@ async function waitForAnimal(
   payload
 ) {
   const collector =
-    pickMsg.createMessageComponentCollector({
+    legacyDrain.createCollector(pickMsg, {
       time: PICK_TIMEOUT,
     });
 
@@ -424,7 +425,7 @@ async function waitForAnimal(
   const selection =
     new Promise(resolve => {
 
-      collector.on('collect', i => {
+      legacyDrain.on(collector, 'collect', i => {
 
         // Information button
 
@@ -493,7 +494,7 @@ async function waitForAnimal(
 
         claimed = true;
 
-        void (async () => {
+        return (async () => {
 
           try {
             // Acknowledge Discord first
@@ -520,7 +521,7 @@ async function waitForAnimal(
         })();
       });
 
-      collector.on('end', () => {
+      legacyDrain.on(collector, 'end', () => {
         if (!claimed) {
           resolve(null);
         }
