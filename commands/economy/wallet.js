@@ -1,3 +1,4 @@
+const { bridge: legacyDrain } = require('../../utils/legacyDrain');
 const { isAuthorized, authorizationRequired } = require('../../utils/authorization');
 const { COLORS } = require('../../utils/ui');
 const {
@@ -486,7 +487,7 @@ module.exports = [
         });
 
       const collector =
-        promptMsg.createMessageComponentCollector({
+        legacyDrain.createCollector(promptMsg, {
           time: 30000,
         });
 
@@ -496,7 +497,7 @@ module.exports = [
       // TRANSFER INTERACTION
       // ====================================
 
-      collector.on('collect', async i => {
+      legacyDrain.on(collector, 'collect', async i => {
 
         if (
           i.user.id !== message.author.id
@@ -690,6 +691,7 @@ module.exports = [
           );
 
         } catch (err) {
+          legacyDrain.uncertain();
           console.error(
             'Give Error:',
             err
@@ -717,8 +719,7 @@ module.exports = [
       // TRANSFER TIMEOUT
       // ====================================
 
-      collector.on(
-        'end',
+      legacyDrain.on(collector, 'end',
         async (_, reason) => {
 
           if (
