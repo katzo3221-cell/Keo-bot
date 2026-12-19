@@ -1,3 +1,4 @@
+const { bridge: legacyDrain } = require('../../utils/legacyDrain');
 const { isAuthorized, authorizationRequired } = require('../../utils/authorization');
 const {
   EmbedBuilder,
@@ -179,10 +180,10 @@ module.exports = [
           components: [row],
         });
 
-        const collector = challengeMsg.createMessageComponentCollector({ time: 30000 });
+        const collector = legacyDrain.createCollector(challengeMsg, { time: 30000 });
         let handled = false;
 
-        collector.on('collect', async (i) => {
+        legacyDrain.on(collector, 'collect', async (i) => {
           let unlock = null;
           try {
             if (handled) {
@@ -329,7 +330,7 @@ module.exports = [
           } finally { if (unlock) unlock(); }
         });
 
-        collector.on('end', async (_, reason) => {
+        legacyDrain.on(collector, 'end', async (_, reason) => {
           if (reason === 'time' && !handled) {
             const timeoutEmbed = new EmbedBuilder()
               .setColor('#95A5A6')
