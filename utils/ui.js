@@ -1,3 +1,4 @@
+const { bridge: legacyDrain } = require('./legacyDrain');
 const { ActionRowBuilder, ButtonBuilder, ButtonStyle, StringSelectMenuBuilder, MessageFlags } = require('discord.js');
 const { L } = require('./i18n');
 const COLORS = Object.freeze({ purple: '#7C5CFF', economy: '#F1C40F', animals: '#2ECC71', gambling: '#E67E22', battle: '#E74C3C', marriage: '#FF8FAB' });
@@ -27,13 +28,13 @@ async function openMenu(message, viewer, initial, render, onSelect, options = {}
   const concurrent = menus.get(key);
   if (concurrent) concurrent.stop('replaced');
   if (menus.size >= MAX_MENUS) menus.values().next().value.stop('capacity');
-  const collector = msg.createMessageComponentCollector({ time: 120000, idle: 60000 });
+  const collector = legacyDrain.createCollector(msg, { time: 120000, idle: 60000 });
   menus.set(key, collector);
   let busy = false;
   let pending = Promise.resolve();
   let state = initial;
   const notice = (i, text) => i.reply({ content: text, flags: MessageFlags?.Ephemeral ?? 64 }).catch(() => {});
-  collector.on('collect', i => {
+  legacyDrain.on(collector, 'collect', i => {
     if (i.user.id !== uid) return void notice(i, L(viewer, '❌ Command ခေါ်သူသာ အသုံးပြုနိုင်ပါသည်။', '❌ Only the command sender can use this menu.'));
     if (collector.ended || busy) return void notice(i, L(viewer, '⏳ ခဏနေမှ ပြန်နှိပ်ပါ။', '⏳ Please try again shortly.'));
     busy = true;
@@ -52,10 +53,11 @@ async function openMenu(message, viewer, initial, render, onSelect, options = {}
         if (i.deferred || i.replied) await i.followUp({ content: L(viewer, '⚠️ Menu မပြောင်းနိုင်ပါ။', '⚠️ Could not change menu.'), flags: MessageFlags?.Ephemeral ?? 64 }).catch(() => {});
       } finally { busy = false; }
     })();
+    return pending;
   });
-  collector.on('end', () => {
+  legacyDrain.on(collector, 'end', () => {
     if (menus.get(key) === collector) menus.delete(key);
-    void pending.finally(() => msg.edit({ components: [] }).catch(() => {}));
+    return pending.finally(() => msg.edit({ components: [] }).catch(() => {}));
   });
   return msg;
 }
