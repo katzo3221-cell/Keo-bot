@@ -665,6 +665,7 @@ async function playSolo(
     );
 
   } catch (err) {
+    legacyDrain.uncertain();
     console.error(
       'Blackjack Solo Settlement:',
       err
@@ -1396,6 +1397,8 @@ async function playPvp(
         );
 
       } catch (err) {
+
+        legacyDrain.uncertain();
 
         console.error(
           'Blackjack PvP Settlement:',
