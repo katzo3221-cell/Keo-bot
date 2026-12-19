@@ -12,7 +12,7 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: c093359f06d08d6cc9c84ee8682d4f03936a6cd2
+          ref: 24934de72616ad24c1184b68be2401ef22607b1e
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
@@ -20,7 +20,7 @@ jobs:
       - name: Verify exact source and offline policy
         run: |
           set -euo pipefail
-          test "$(git rev-parse HEAD)" = c093359f06d08d6cc9c84ee8682d4f03936a6cd2
+          test "$(git rev-parse HEAD)" = 24934de72616ad24c1184b68be2401ef22607b1e
           node --check qa/cutover/plan.cjs
           env -i PATH="$PATH" HOME="$HOME" node --test --test-reporter=tap qa/cutover/plan.test.cjs
           printf '{}\n' > "$RUNNER_TEMP/empty-evidence.json"
@@ -31,6 +31,8 @@ jobs:
         run: npm ci --ignore-scripts --no-audit --no-fund
       - name: Offline per-player coin and payout conservation tests
         run: env -i PATH="$PATH" HOME="$HOME" node --test --test-reporter=tap qa/cutover/coin-conservation.test.cjs
+      - name: Private runner policy tests
+        run: env -i PATH="$PATH" HOME="$HOME" node --test --test-reporter=tap qa/cutover/private-policy.test.cjs
       - name: Start authenticated disposable replica
         shell: bash
         run: |
@@ -58,6 +60,11 @@ jobs:
           docker exec "$fixture" mongosh --quiet "$address" --eval 'const target=db.getSiblingDB("keo_admin_rehearsal");target.createUser({user:"synthetic_writer",pwd:"synthetic-local-writer-only",roles:[{role:"readWrite",db:target.getName()}]});target.createUser({user:"synthetic_reader",pwd:"synthetic-local-reader-only",roles:[{role:"read",db:target.getName()}]});'
       - name: Rehearse restricted local admin CLI
         run: env -i PATH="$PATH" HOME="$HOME" node qa/cutover/local-admin-scope.cjs
+      - name: Provision separate synthetic runner principals
+        run: |
+          docker exec keo-admin-scope-test mongosh --quiet 'mongodb://synthetic_root:synthetic-local-root-only@127.0.0.1:27017/admin?directConnection=true' --eval 'const d=db.getSiblingDB("keo_private_rehearsal");d.createUser({user:"synthetic_private_writer",pwd:"synthetic-private-writer-only",roles:[{role:"readWrite",db:d.getName()}]});d.createUser({user:"synthetic_private_reader",pwd:"synthetic-private-reader-only",roles:[{role:"read",db:d.getName()}]});'
+      - name: Rehearse all private runner phases locally
+        run: env -i PATH="$PATH" HOME="$HOME" node qa/cutover/private-runner-rehearsal.cjs
       - name: Remove only disposable test replica
         if: always()
         run: |
