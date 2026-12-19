@@ -5,7 +5,7 @@ Status: HOLD. This document and the offline plan checker confer no execution per
 ## Pinned source
 
 Legacy live: edae20c97594b56671b1b0b0835e567246f64ac5
-Bridge QA: a95e7490d4957e12038e63015ff947f3db3da49b
+Bridge QA: ebfa9288b0b69d56679e6c8a657bbb6092e5f4fa
 Zoo V2: d99e850c62f19370808002e56fcad10ddd8cfc69
 Render service: srv-dbu20qsipgvc73afv2d0 (Free, Auto Deploy off)
 Atlas source: Keo / test. Existing preflight principal is read-only.
@@ -29,10 +29,12 @@ If this evidence cannot be produced, remain on legacy, do not suspend or deploy,
 and escalate the unresolved safety requirement. No exception to zero committed
 data loss or duplicate rewards is implied.
 
-The current bridge starts open on restart. Before it can be used for a
-migration, a durable fail-closed startup/restart policy, including a legacy
-startup refusal when a cutover marker exists, must be independently reviewed
-and rehearsed. Existing 44 tests are not evidence of this future change.
+The revised bridge implements a one-use majority-acknowledged writer ticket;
+50/50 isolated tests passed in run 50450187427. It excludes cooperating bridge
+instances only. It cannot fence the currently running old process or the
+approved V2 candidate. Require an actual sealed ticket and independent writer
+exclusion before B0. Inventory confirmation does not establish terminal
+outcomes or rule out other database writers.
 Do not rely on a suspended Free service resuming the desired build.
 Exact-SHA manual deployment is supported by Render, but deployment on a
 suspended service may be rejected and resume can restart the previous build.
@@ -99,3 +101,12 @@ node qa/cutover/plan.cjs preflight evidence.json
 No credentials, connection or process execution. Exit 2 is blocked; exit 0
 only indicates required evidence fields are present, not authenticity, approval,
 or actual readiness. Synthetic evidence must never be reused for production.
+
+## Restricted role rehearsal
+
+qa/cutover/local-admin-scope.cjs is local-only and accepts no production URI.
+It exercises the pinned CLI with synthetic authenticated read and readWrite
+principals restricted to a disposable database, checks out-of-scope access
+rejection, and verifies prepare/apply/checkpoint/activate. This does not
+establish Atlas effective privileges or authorize provisioning. A trusted
+owner-controlled host and fresh target authentication must still be verified.
