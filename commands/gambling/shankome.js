@@ -1,3 +1,4 @@
+const { bridge: legacyDrain } = require('../../utils/legacyDrain');
 const { acknowledge, privateReply, editPrivate, editBoard, collectRound } = require('../../utils/cardInteractions');
 const { SkmSession, unknownMessage } = require('../../utils/skmSessions');
 const { isAuthorized, authorizationRequired } = require('../../utils/authorization');
@@ -2219,9 +2220,9 @@ module.exports = [
 
       const session = new SkmSession(uid, token, 'skm', user.lang);
       try {
-        const game = opponent
+        const game = legacyDrain.child('game', () => opponent
           ? playPvp(session, message, user, opponent, bet)
-          : playSolo(session, message, user, bet);
+          : playSolo(session, message, user, bet));
         return await Promise.race([game, session.cancelled]);
 
       } catch (err) {
