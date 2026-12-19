@@ -15,7 +15,7 @@ const prod=Object.freeze({db:'test',auth:'admin',set:'atlas-11o4ze-shard-0',
   hosts:['00','01','02'].map(n=>'ac-cnpnedi-shard-00-'+n+'.jckuhe6.mongodb.net:27017').sort(),
   reader:'keo_zoo_preflight_ro',writer:'keo_zoo_cutover_rw',tls:true});
 const READ=new Set(['changeStream','collStats','dbHash','dbStats','find','killCursors','listCollections','listIndexes','planCacheRead','listSearchIndexes']);
-const WRITE=new Set([...READ,'insert','update','remove','createCollection','createIndex','dropCollection','dropIndex','renameCollectionSameDB','convertToCapped','createSearchIndexes','dropSearchIndex','updateSearchIndex']);
+const WRITE=new Set([...READ,'insert','update','remove','createCollection','createIndex','dropCollection','dropIndex','renameCollectionSameDB','convertToCapped','createSearchIndexes','dropSearchIndex','updateSearchIndex','cleanupStructuredEncryptionData','compactStructuredEncryptionData']);
 function requireApproval(e,{phase,revision,now=Date.now()}){
   requireOk(PHASES.includes(phase)&&e?.phase===phase,'phase-mismatch');
   requireOk(e.candidate===CANDIDATE&&e.legacy===LEGACY&&REV.test(revision)&&e.runnerRevision===revision,'revision-mismatch');
