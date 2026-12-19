@@ -5,7 +5,7 @@ name: Authorized Zoo V2 production read-only preflight
 on:
   push:
     branches: [qa/production-preflight-d99e850]
-    paths: ['qa/production-preflight.request']
+    paths: ['qa/production-preflight.retry-2.request']
 
 permissions:
   contents: read
@@ -18,7 +18,7 @@ jobs:
   preflight:
     if: >-
       github.run_attempt == 1 &&
-      github.event.head_commit.message == 'qa: authorize production read-only preflight d99e850'
+      github.event.head_commit.message == 'qa: authorize production read-only preflight d99e850 retry-2'
     runs-on: ubuntu-latest
     timeout-minutes: 15
     environment: zoo-production-preflight
@@ -43,9 +43,9 @@ jobs:
           test "$(git rev-parse HEAD)" = "$GITHUB_SHA"
           test "$(git rev-parse HEAD^)" = "$BEFORE"
           test "$(git rev-list --count "$BEFORE..HEAD")" = 1
-          test "$(git diff --name-only "$BEFORE" HEAD)" = qa/production-preflight.request
-          test "$(git diff --diff-filter=A --name-only "$BEFORE" HEAD)" = qa/production-preflight.request
-          printf 'candidate=%s\nprepared=%s\n' "$APPROVED_COMMIT" "$BEFORE" | cmp - qa/production-preflight.request
+          test "$(git diff --name-only "$BEFORE" HEAD)" = qa/production-preflight.retry-2.request
+          test "$(git diff --diff-filter=A --name-only "$BEFORE" HEAD)" = qa/production-preflight.retry-2.request
+          printf 'candidate=%s\nprepared=%s\n' "$APPROVED_COMMIT" "$BEFORE" | cmp - qa/production-preflight.retry-2.request
           test -z "$(git status --porcelain)"
           test "$(git ls-remote origin refs/heads/integration/zoo-v2-production | cut -f1)" = "$APPROVED_COMMIT"
           test "$(git ls-remote origin refs/heads/main | cut -f1)" = "$APPROVED_MAIN"
@@ -87,8 +87,8 @@ jobs:
         shell: bash
         run: |
           set -euo pipefail
-          test -n "$ZOO_MIGRATION_URI"
-          test "${#ZOO_PREFLIGHT_REPORT_PASSPHRASE}" -ge 32
+          test -n "$ZOO_MIGRATION_URI" || { echo 'Missing migration URI secret'; exit 1; }
+          test "${#ZOO_PREFLIGHT_REPORT_PASSPHRASE}" -ge 32 || { echo 'Missing or insufficient report passphrase'; exit 1; }
           test "$ZOO_MIGRATION_URI" != "$ZOO_PREFLIGHT_REPORT_PASSPHRASE"
           umask 077
           mkdir -m 700 "$RUNNER_TEMP/keo-preflight"
