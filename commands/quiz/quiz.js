@@ -1,3 +1,4 @@
+const { bridge: legacyDrain } = require('../../utils/legacyDrain');
 'use strict';
 const {randomUUID}=require('node:crypto');
 const {PermissionsBitField}=require('discord.js');
@@ -30,15 +31,15 @@ const clean=s=>String(s).replace(/[\u0000-\u001f\u007f]/g,' ').replace(/([*_~|\\
 function collect(msg,ids,allowed,ms){
   const results=new Map();
   return new Promise(resolve=>{
-    const collector=msg.createMessageComponentCollector({time:ms,filter:i=>allowed.includes(i.customId)});
-    collector.on('collect',i=>{
+    const collector=legacyDrain.createCollector(msg, {time:ms,filter:i=>allowed.includes(i.customId)});
+    legacyDrain.on(collector, 'collect',i=>{
       if(!ids.includes(i.user.id)){void i.reply({content:'This quiz is not yours.',flags:64}).catch(()=>{});return;}
       if(results.has(i.user.id)){void i.reply({content:'Answer already locked.',flags:64}).catch(()=>{});return;}
       results.set(i.user.id,i.customId);
       void i.deferUpdate().catch(()=>{});
       if(results.size===ids.length)collector.stop('complete');
     });
-    collector.once('end',()=>resolve(results));
+    legacyDrain.once(collector, 'end',()=>resolve(results));
   });
 }
 async function chooseQuestion(ids,lang,category,level){
@@ -162,9 +163,9 @@ async function runEvent(message,user,id,tokens){
   const players=new Set([user.userId]), pending=new Set();
   const lobby=await safeReply(message,payload('🎉 Server Quiz','Join within 30s • up to 10 players • 10 questions • Free entry • One active event per server • One reward per player per Myanmar day',[row(button('join','Join',3))]));
   await new Promise(resolve=>{
-    const collector=lobby.createMessageComponentCollector({time:30000,filter:i=>i.customId==='join'&&!i.user.bot});
+    const collector=legacyDrain.createCollector(lobby, {time:30000,filter:i=>i.customId==='join'&&!i.user.bot});
     let ended=false;
-    collector.on('collect',i=>{
+    legacyDrain.on(collector, 'collect',i=>{
       const uid=i.user.id;
       if(players.has(uid)||tokens.has(uid)||tokens.size>=MAX_EVENT||processingUsers.has(uid)||activeGambling.has(uid)){
         void i.reply({content:'Already joined, busy, or lobby full.',flags:64}).catch(()=>{});return;
@@ -185,9 +186,9 @@ async function runEvent(message,user,id,tokens){
           await i.editReply('Unable to join.').catch(()=>{});
         }
       })();
-      pending.add(task);void task.finally(()=>pending.delete(task));
+      pending.add(task);return task.finally(()=>pending.delete(task));
     });
-    collector.once('end',async()=>{ended=true;await Promise.allSettled([...pending]);resolve();});
+    legacyDrain.once(collector, 'end',async()=>{ended=true;await Promise.allSettled([...pending]);resolve();});
   });
   await lobby.edit(payload('🎉 Server Quiz','Lobby closed • '+players.size+' players')).catch(()=>{});
   if(players.size<2)return tell(message,'🎉 Server Quiz','At least two players required.');
