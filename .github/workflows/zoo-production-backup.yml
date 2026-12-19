@@ -1,0 +1,153 @@
+name: Authorized encrypted Keo production live backup
+on:
+  push:
+    branches: [qa/production-preflight-d99e850]
+    paths: ['.github/workflows/zoo-production-backup.yml']
+permissions:
+  contents: read
+concurrency:
+  group: keo-production-read-only-backup
+  cancel-in-progress: false
+jobs:
+  backup:
+    if: >-
+      github.run_attempt == 1 &&
+      github.event.before == '5d85eedcb9ba152424b232f3f9fb394816f0fab0' &&
+      github.event.head_commit.message == 'qa: authorize encrypted live production backup'
+    runs-on: ubuntu-latest
+    timeout-minutes: 12
+    environment: zoo-production-preflight
+    env:
+      ZOO_MIGRATION_DB: test
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: 5d85eedcb9ba152424b232f3f9fb394816f0fab0
+          path: qa-harness
+          persist-credentials: false
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: d99e850c62f19370808002e56fcad10ddd8cfc69
+          path: candidate
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - name: Verify pinned backup code and release references
+        shell: bash
+        run: |
+          set -euo pipefail
+          test "$(git -C qa-harness rev-parse HEAD)" = 5d85eedcb9ba152424b232f3f9fb394816f0fab0
+          test "$(git -C qa-harness hash-object qa/production-backup.cjs)" = 4ce204b6781a58efb47ca28287d9986b8a469055
+          test "$(git -C qa-harness hash-object qa/production-preflight-report.cjs)" = f99624503302309d1ced63fe6f43411d2b0defd2
+          test "$(git -C candidate rev-parse HEAD)" = d99e850c62f19370808002e56fcad10ddd8cfc69
+          test "$(git -C candidate ls-remote origin refs/heads/integration/zoo-v2-production | cut -f1)" = d99e850c62f19370808002e56fcad10ddd8cfc69
+          test "$(git -C candidate ls-remote origin refs/heads/main | cut -f1)" = edae20c97594b56671b1b0b0835e567246f64ac5
+          node --check qa-harness/qa/production-backup.cjs
+          node --check qa-harness/qa/production-preflight-report.cjs
+          node <<'NODE'
+          const assert=require('node:assert/strict');
+          const {transform}=require('./qa-harness/qa/production-preflight-report.cjs');
+          const sample=Buffer.from('synthetic backup only');
+          const key='synthetic-passphrase-for-qa-test-only';
+          const enc=transform('encrypt',sample,key);
+          assert.deepEqual(transform('decrypt',enc,key),sample);
+          assert.throws(()=>transform('decrypt',enc,key+'wrong'));
+          enc[enc.length-1]^=1;
+          assert.throws(()=>transform('decrypt',enc,key));
+          console.log('Encryption round-trip and tamper checks passed.');
+          NODE
+      - name: Install pinned driver without secrets
+        working-directory: candidate
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Verify required secrets and create private temp directory
+        shell: bash
+        env:
+          ZOO_MIGRATION_URI: ${{ secrets.ZOO_MIGRATION_URI }}
+          ZOO_PREFLIGHT_REPORT_PASSPHRASE: ${{ secrets.ZOO_PREFLIGHT_REPORT_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          test -n "$ZOO_MIGRATION_URI"
+          test "${#ZOO_PREFLIGHT_REPORT_PASSPHRASE}" -ge 32
+          test "$ZOO_MIGRATION_URI" != "$ZOO_PREFLIGHT_REPORT_PASSPHRASE"
+          umask 077
+          mkdir -m 700 "$RUNNER_TEMP/keo-backup" "$RUNNER_TEMP/keo-backup/dump"
+      - name: Read-only raw BSON snapshot backup
+        shell: bash
+        env:
+          ZOO_MIGRATION_URI: ${{ secrets.ZOO_MIGRATION_URI }}
+        run: |
+          set -euo pipefail
+          umask 077
+          export BACKUP_DIR="$RUNNER_TEMP/keo-backup/dump"
+          node qa-harness/qa/production-backup.cjs candidate
+      - name: Encrypt and verify archive before upload
+        id: verify
+        shell: bash
+        env:
+          ZOO_PREFLIGHT_REPORT_PASSPHRASE: ${{ secrets.ZOO_PREFLIGHT_REPORT_PASSPHRASE }}
+        run: |
+          set -euo pipefail
+          umask 077
+          dir="$RUNNER_TEMP/keo-backup"
+          trap 'rm -rf "$dir/dump" "$dir/check" "$dir/backup.tar.gz" "$dir/roundtrip.tar.gz"' EXIT
+          tar -czf "$dir/backup.tar.gz" -C "$dir" dump
+          node qa-harness/qa/production-preflight-report.cjs encrypt "$dir/backup.tar.gz" "$dir/backup.enc"
+          node qa-harness/qa/production-preflight-report.cjs decrypt "$dir/backup.enc" "$dir/roundtrip.tar.gz"
+          cmp "$dir/backup.tar.gz" "$dir/roundtrip.tar.gz"
+          mkdir -m 700 "$dir/check"
+          tar -xzf "$dir/roundtrip.tar.gz" -C "$dir/check"
+          BACKUP_CHECK_DIR="$dir/check/dump" node <<'NODE'
+          const fs=require('node:fs'),path=require('node:path'),assert=require('node:assert/strict'),crypto=require('node:crypto');
+          const dir=process.env.BACKUP_CHECK_DIR, read=n=>fs.readFileSync(path.join(dir,n));
+          const hash=b=>crypto.createHash('sha256').update(b).digest('hex');
+          try {
+            const m=JSON.parse(read('manifest.json'));
+            assert.equal(m.status,'BACKUP_CREATED');
+            assert.equal(m.source,'Keo/test');
+            assert.equal(hash(read('catalog.ejson')),m.catalogSha256);
+            const expected=['manifest.json','catalog.ejson'];
+            let total=0;
+            for(const row of m.collections) {
+              assert.match(row.name,/^[a-zA-Z0-9_-]+$/);
+              const n=row.name+'.bson', p=row.name+'.metadata.json';
+              expected.push(n,p);
+              const data=read(n);
+              assert.equal(data.length,row.bytes);
+              assert.equal(hash(data),row.sha256);
+              assert.equal(hash(read(p)),row.metadataSha256);
+              let pos=0,count=0;
+              while(pos<data.length) {
+                assert.ok(pos+5<=data.length);
+                const len=data.readInt32LE(pos);
+                assert.ok(len>=5 && pos+len<=data.length && data[pos+len-1]===0);
+                pos+=len;count++;
+              }
+              assert.equal(count,row.count);total+=count;
+            }
+            assert.equal(total,m.totalDocuments);
+            assert.deepEqual(fs.readdirSync(dir).sort(),expected.sort());
+            console.log('Independent archive checks: PASS');
+          } catch {
+            console.error('Independent archive checks: FAIL');
+            process.exitCode=1;
+          }
+          NODE
+          cd "$dir"
+          sha256sum backup.enc > backup.enc.sha256
+          sha256sum -c backup.enc.sha256
+          echo 'Encrypted backup SHA-256:'
+          cat backup.enc.sha256
+      - uses: actions/upload-artifact@ea165f8d65b6e75b540449e92b4886f43607fa02
+        if: steps.verify.outcome == 'success'
+        with:
+          name: encrypted-keo-production-live-backup
+          path: |
+            ${{ runner.temp }}/keo-backup/backup.enc
+            ${{ runner.temp }}/keo-backup/backup.enc.sha256
+          if-no-files-found: error
+          retention-days: 3
+      - name: Remove all runner-local backup files
+        if: always()
+        shell: bash
+        run: rm -rf "$RUNNER_TEMP/keo-backup"
