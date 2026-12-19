@@ -50,6 +50,7 @@ function createDrainController({ id = randomUUID(), clock = Date.now } = {}) {
       return snapshot();
     },
     snapshot,
+    recordUncertainty() { failures++; if (phase === 'drained') phase = 'closing'; },
     async waitForDrain({ timeoutMs = 30000, pollMs = 20, signal } = {}) {
       if (phase === 'open') throw new Error('admission-not-closed');
       if (!Number.isFinite(timeoutMs) || timeoutMs < 0 || !Number.isFinite(pollMs) || pollMs <= 0)
