@@ -1,0 +1,19 @@
+name: Quiz TTL verifier
+on:
+  push:
+    branches: [qa/cutover-readiness-d99e850]
+    paths: ['qa/cutover/quiz-ttl.test.cjs','qa/cutover/private-snapshot.cjs','qa/cutover/private-runner.cjs','.github/workflows/quiz-ttl-verifier.yml']
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - run: npm ci --ignore-scripts --no-audit --no-fund
+      - run: node --test --test-reporter=tap qa/cutover/quiz-ttl.test.cjs qa/cutover/private-policy.test.cjs qa/cutover/coin-conservation.test.cjs
+      - run: node --check qa/cutover/private-runner.cjs
