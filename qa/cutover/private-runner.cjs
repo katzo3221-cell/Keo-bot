@@ -59,7 +59,7 @@ function runMigration(uri,dbName,apply){
 async function executePhase({db,uri,phase,e,b0,b1,checkpointFile}){
   validateBaseline(b0);
   const current=await snapshot(db);
-  const afterMarker={allowMarker:true,changedUsers:true};
+  const afterMarker={allowMarker:true,changedUsers:true,allowQuizExpiry:phase==='recover'||phase==='checkpoint'||phase==='activate'};
   if(phase==='preflight'||phase==='prepare'){
     compareCollections(b0,current);
     requireOk(!await cutover.control(db),'unexpected-existing-marker');
