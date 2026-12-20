@@ -58,12 +58,19 @@ function verify(source,restored){
     documents+=a.size;indexCount+=c.indexCount;
   }
   check(names.has('users')&&documents===m.totalDocuments&&bytes===m.totalBsonBytes,'manifest-totals');
-  check(fs.readdirSync(restored).sort().join('\n')===[...expected].sort().join('\n'),'unexpected-restored-files');
+  const files=fs.readdirSync(restored);
+  // Modern Database Tools add version-only prelude metadata to a directory
+  // dump. Permit exactly this extra file, never unexpected BSON or indexes.
+  if(files.includes('prelude.json')){
+    const prelude=JSON.parse(readPrivate(path.join(restored,'prelude.json'),4096));
+    check(prelude.ServerVersion==='8.0.40'&&prelude.ToolVersion==='100.20.1','restored-prelude-version');
+  }
+  check(files.filter(n=>n!=='prelude.json').sort().join('\n')===[...expected].sort().join('\n'),'unexpected-restored-files');
   check(fs.readdirSync(source).sort().join('\n')===[...expected,'manifest.json','catalog.ejson'].sort().join('\n'),'unexpected-source-files');
   return {collections:names.size,documents,indexes:indexCount,rawBsonExact:true,collectionOptions:true,indexSpecs:true};
 }
 module.exports={verify};
 if(require.main===module){
   try{console.log('KEO_RESTORE_VERIFIED '+JSON.stringify(verify(process.argv[2],process.argv[3])));}
-  catch(err){const safe=/^(?:manifest-policy|catalog-hash|catalog-count|collection-name|source-digest|backup-size|document-count|raw-document-mismatch|catalog-entry|source-metadata-mismatch|restored-collection-options|restored-indexes|manifest-totals|unexpected-restored-files|unexpected-source-files|truncated-bson|invalid-bson-length|missing-id|duplicate-id|private-path-required|private-owner-required|private-file-too-large)$/;console.error('KEO_RESTORE_BLOCKED: '+(safe.test(err?.message)?err.message:'unclassified-check'));process.exitCode=1;}
+  catch(err){const safe=/^(?:manifest-policy|catalog-hash|catalog-count|collection-name|source-digest|backup-size|document-count|raw-document-mismatch|catalog-entry|source-metadata-mismatch|restored-collection-options|restored-indexes|manifest-totals|restored-prelude-version|unexpected-restored-files|unexpected-source-files|truncated-bson|invalid-bson-length|missing-id|duplicate-id|private-path-required|private-owner-required|private-file-too-large)$/;console.error('KEO_RESTORE_BLOCKED: '+(safe.test(err?.message)?err.message:'unclassified-check'));process.exitCode=1;}
 }
