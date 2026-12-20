@@ -12,14 +12,14 @@ jobs:
     steps:
       - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
         with:
-          ref: 726501f6645f1b9fe0085156f78293c277854bc8
+          ref: 3ca45ef0d0fca8367d2fa980ffad8300cbedc1a9
           persist-credentials: false
       - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
         with:
           node-version: '24.24.0'
       - name: Verify pinned source and shell syntax
         run: |
-          test "$(git rev-parse HEAD)" = 726501f6645f1b9fe0085156f78293c277854bc8
+          test "$(git rev-parse HEAD)" = 3ca45ef0d0fca8367d2fa980ffad8300cbedc1a9
           bash -n qa/cutover/isolated-restore.sh
           bash -n qa/cutover/final-backup.sh
           bash -n qa/cutover/restore-tooling-rehearsal.sh
