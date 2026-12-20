@@ -65,5 +65,5 @@ function verify(source,restored){
 module.exports={verify};
 if(require.main===module){
   try{console.log('KEO_RESTORE_VERIFIED '+JSON.stringify(verify(process.argv[2],process.argv[3])));}
-  catch{console.error('KEO_RESTORE_BLOCKED: BSON or metadata verification failed');process.exitCode=1;}
+  catch(err){const safe=/^(?:manifest-policy|catalog-hash|catalog-count|collection-name|source-digest|backup-size|document-count|raw-document-mismatch|catalog-entry|source-metadata-mismatch|restored-collection-options|restored-indexes|manifest-totals|unexpected-restored-files|unexpected-source-files|truncated-bson|invalid-bson-length|missing-id|duplicate-id|private-path-required|private-owner-required|private-file-too-large)$/;console.error('KEO_RESTORE_BLOCKED: '+(safe.test(err?.message)?err.message:'unclassified-check'));process.exitCode=1;}
 }
