@@ -16,4 +16,8 @@ jobs:
           node-version: '24.24.0'
       - run: npm ci --ignore-scripts --no-audit --no-fund
       - run: node --test --test-reporter=tap qa/cutover/quiz-ttl.test.cjs qa/cutover/private-policy.test.cjs qa/cutover/coin-conservation.test.cjs
-      - run: node --check qa/cutover/private-runner.cjs
+      - run: |
+          node --check qa/cutover/private-runner.cjs
+          node --check qa/cutover/resume-b1.cjs
+          node --check qa/cutover/verify-b1.cjs
+          bash -n qa/cutover/final-backup.sh
