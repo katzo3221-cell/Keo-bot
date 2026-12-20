@@ -69,12 +69,14 @@ function audit(b0){
 module.exports={audit};
 if(require.main===module){
   try{
-    const work=process.argv[2],dir=path.join(work,'B0'),enc=path.join(work,'B0.enc');
-    const proof=JSON.parse(readPrivate(path.join(work,'B0.restore.json')));
-    check(proof.phase==='B0'&&proof.isolatedRestoreVerified===true&&proof.encryptionRoundtripVerified===true,'restore-proof-required');
+    const work=process.argv[2],phase=process.argv[3]??'B0';
+    check(['B0','R0'].includes(phase),'invalid-audit-phase');
+    const dir=path.join(work,phase),enc=path.join(work,phase+'.enc');
+    const proof=JSON.parse(readPrivate(path.join(work,phase+'.restore.json')));
+    check(proof.phase===phase&&proof.isolatedRestoreVerified===true&&proof.encryptionRoundtripVerified===true,'restore-proof-required');
     const b0=loadBackup(dir,proof.manifestSha256,proof.encryptedSha256,enc);
     const result={...audit(b0),auditB0ManifestSha256:proof.manifestSha256};
-    fs.writeFileSync(path.join(work,'B0.audit.json'),JSON.stringify(result,null,2)+'\n',{mode:0o600,flag:'wx'});
-    console.log('KEO_B0_AUDIT_PASS '+JSON.stringify(result));
+    fs.writeFileSync(path.join(work,phase+'.audit.json'),JSON.stringify(result,null,2)+'\n',{mode:0o600,flag:'wx'});
+    console.log('KEO_'+phase+'_AUDIT_PASS '+JSON.stringify(result));
   }catch{console.error('KEO_B0_AUDIT_BLOCKED: offline conservation review required');process.exitCode=1;}
 }
