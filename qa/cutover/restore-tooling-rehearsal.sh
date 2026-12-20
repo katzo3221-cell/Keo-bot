@@ -13,6 +13,7 @@ mkdir -m 700 "$tmp/synthetic" "$tmp/compare"
 node - "$tmp" <<'NODE'
 const fs=require('node:fs'),path=require('node:path');
 const assert=require('node:assert/strict');
+const {execFileSync}=require('node:child_process');
 const {mongo:{BSON}}=require('mongoose');
 const {hash,CANDIDATE}=require('./qa/cutover/private-policy.cjs');
 const {verify}=require('./qa/cutover/verify-restored-dump.cjs');
