@@ -1,0 +1,31 @@
+name: Fresh backup tooling rehearsal (synthetic only)
+on:
+  push:
+    branches: [qa/cutover-readiness-d99e850]
+    paths: ['.github/workflows/cutover-backup-tooling.yml']
+permissions:
+  contents: read
+jobs:
+  synthetic:
+    runs-on: ubuntu-latest
+    timeout-minutes: 8
+    steps:
+      - uses: actions/checkout@11bd71901bbe5b1630ceea73d27597364c9af683
+        with:
+          ref: a78f14be9cfc2f26ab16200554198c36f6c7bbb7
+          persist-credentials: false
+      - uses: actions/setup-node@49933ea5288caeca8642d1e84afbd3f7d6820020
+        with:
+          node-version: '24.24.0'
+      - name: Verify pinned source and shell syntax
+        run: |
+          test "$(git rev-parse HEAD)" = a78f14be9cfc2f26ab16200554198c36f6c7bbb7
+          bash -n qa/cutover/isolated-restore.sh
+          bash -n qa/cutover/final-backup.sh
+          bash -n qa/cutover/restore-tooling-rehearsal.sh
+      - name: Install dependencies without secrets
+        run: npm ci --ignore-scripts --no-audit --no-fund
+      - name: Pull fixture image
+        run: docker pull mongo:8.0.40
+      - name: Run isolated synthetic restore and negative test
+        run: env -i PATH="$PATH" HOME="$HOME" bash qa/cutover/restore-tooling-rehearsal.sh
