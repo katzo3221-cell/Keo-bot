@@ -54,5 +54,9 @@ const m=hash(fs.readFileSync(path.join(dir,'manifest.json'))),e=hash(fs.readFile
 loadBackup(dir,m,e,enc);
 const receipt={phase,manifestSha256:m,encryptedSha256:e,isolatedRestoreVerified:true,encryptionRoundtripVerified:true};
 fs.writeFileSync(path.join(work,phase+'.restore.json'),JSON.stringify(receipt,null,2)+'\n',{mode:0o600,flag:'wx'});
-console.log('KEO_FINAL_BACKUP_PASS '+JSON.stringify(receipt));
+console.log('KEO_BACKUP_RESTORE_RECEIPT '+JSON.stringify(receipt));
 NODE
+if [[ "$phase" = B0 ]]; then
+  node qa/cutover/offline-b0-audit.cjs "$work"
+fi
+echo "KEO_FINAL_BACKUP_PASS phase=$phase"
