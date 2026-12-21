@@ -1,0 +1,141 @@
+'use strict';
+const test = require('node:test');
+const assert = require('node:assert/strict');
+const { loadChannelRouting, checkChannelRouting, createNoticeLimiter } = require('../utils/channelRouting');
+
+const guildId = '111111111111111111';
+const names = ['hunting', 'collection', 'battle', 'marketplace', 'blackjack', 'slots', 'quiz', 'commands'];
+const channels = Object.fromEntries(names.map((key,i) => [key, String(200000000000000000n + BigInt(i))]));
+const env = {
+  KEO_OFFICIAL_ROUTING_ENABLED: '1',
+  KEO_OFFICIAL_GUILD_ID: guildId,
+  KEO_OFFICIAL_CHANNELS_JSON: JSON.stringify(channels),
+};
+const config = loadChannelRouting(env);
+const check = (cmd, id, cfg = config, guild = guildId) =>
+  checkChannelRouting(cfg, { guildId: guild, channelId: id }, { names: [cmd] }, false);
+
+for (const [group, aliases] of Object.entries({
+  hunting: 'h hunt', collection: 'z zoo zooid col collection dex pokedex',
+  battle: 'battle b team select', marketplace: 'sell sellall', blackjack: 'bj blackjack',
+  slots: 's slots', quiz: 'quiz', commands: 'skm shan help auth top lb unlockgame daily',
+})) {
+  test('correct destination and wrong-channel rejection for ' + group, () => {
+    for (const name of aliases.split(' ')) {
+      assert.equal(check(name, channels[group]), null);
+      assert.deepEqual(check(name, 'other'), { destination: channels[group] });
+    }
+  });
+}
+
+test('new aliases follow their registered command', () => {
+  assert.equal(checkChannelRouting(config, { guildId, channelId: channels.blackjack },
+    { names: ['newAlias', 'BJ'] }, false), null);
+});
+test('foreign guild, DM, disabled flag and verified owner recovery pass', () => {
+  assert.equal(check('h', 'other', config, '999999999999999999'), null);
+  assert.equal(check('h', 'other', config, null), null);
+  assert.equal(loadChannelRouting({}), null);
+  assert.equal(checkChannelRouting(config, { guildId }, { names: ['unlockgame'] }, true), null);
+});
+test('allow policy leaves only unmapped commands unrestricted', () => {
+  const cfg = loadChannelRouting({ ...env, KEO_OFFICIAL_DEFAULT_COMMAND_POLICY: 'allow' });
+  assert.equal(check('help', 'other', cfg), null);
+  assert.equal(check('h', 'other', cfg).destination, channels.hunting);
+});
+test('malformed settings never block other guilds or leak config into logs', () => {
+  const warnings = [];
+  const log = { warn: x => warnings.push(x) };
+  assert.equal(loadChannelRouting({ ...env, KEO_OFFICIAL_GUILD_ID: 'broken' }, log), null);
+  for (const value of ['{bad', '{}', 'null', '[]', JSON.stringify({ ...channels, slots: channels.quiz }),
+    JSON.stringify({ ...channels, quiz: guildId }), JSON.stringify({ ...channels, commands: 123 }),
+    JSON.stringify({ ...channels, extra: guildId }), JSON.stringify({ ...channels, quiz: '99999999999999999999' })]) {
+    const cfg = loadChannelRouting({ ...env, KEO_OFFICIAL_CHANNELS_JSON: value }, log);
+    assert.deepEqual(check('h', 'other', cfg), { unavailable: true });
+    assert.equal(check('h', 'other', cfg, 'different'), null);
+  }
+  assert.ok(warnings.length && warnings.every(x => !x.includes(guildId)));
+});
+test('notices are limited independently from game cooldowns', () => {
+  const allow = createNoticeLimiter();
+  assert.ok(allow('one', 1000));
+  assert.ok(!allow('one', 1001));
+  assert.ok(allow('two', 1001));
+  assert.ok(allow('one', 6000));
+});
+
+// Run the actual entrypoint with in-memory Discord, filesystem and database adapters.
+function dispatcher() {
+  const fs = require('node:fs');
+  const path = require('node:path');
+  const vm = require('node:vm');
+  const handlers = {};
+  const counts = { db: 0, users: 0, locks: 0, timers: 0, executed: 0 };
+  const calls = [];
+  const processingUsers = new Set();
+  const modules = {
+    dotenv: { config() {} },
+    fs: { readdirSync: () => [{ name: 'fixture.js', isDirectory: () => false, isFile: () => true }] },
+    path,
+    http: { createServer: () => ({ listen() {} }) },
+    mongoose: { connection: { get readyState() { counts.db++; return 1; } } },
+    'discord.js': {
+      Client: class { once() {} on(event, handler) { handlers[event] = handler; } },
+      GatewayIntentBits: {}, Partials: {},
+    },
+    './models/User': { getUser: async () => { counts.users++; return { lang: 'en' }; } },
+    './utils/authorization': { isAuthorized: () => true },
+    './utils/helpers': { isOwner: id => id === 'owner' },
+    './utils/i18n': { L: (_id, _mm, en) => en, setLangCache() {} },
+    './utils/gamblingState': { activeGambling: new Set(), processingUsers },
+    './utils/skmSessions': { registerDeletionHandlers() {} },
+    './utils/channelRouting': { checkChannelRouting, createNoticeLimiter, loadChannelRouting: () => loadChannelRouting(env) },
+    '/app/commands/fixture.js': [['hunt', 'h'], ['s', 'slots'], ['unlockgame'], ['help']].map(names =>
+      ({ names, execute: async () => { counts.executed++; } })),
+  };
+  processingUsers.add = function (id) { counts.locks++; return Set.prototype.add.call(this, id); };
+  // Do not run start() here. Only the message handler is under test.
+  const src = fs.readFileSync(path.join(__dirname, '../index.js'), 'utf8');
+  const start = src.lastIndexOf('\nstart().catch(');
+  assert.ok(start > 0);
+  vm.runInNewContext(src.slice(0, start), {
+    __dirname: '/app', require: id => { assert.ok(Object.hasOwn(modules, id), id); return modules[id]; },
+    process: { env, on() {} }, setTimeout: () => ++counts.timers, clearTimeout() {}, console,
+  });
+  return {
+    counts, calls,
+    send: (content, channelId, id = 'user', extra = {}) => handlers.messageCreate({
+      guildId, channelId, content, author: { id }, reply: async x => calls.push(x), ...extra,
+    }),
+  };
+}
+test('wrong channel stops before all game state, and immediate correct retry executes', async () => {
+  const d = dispatcher();
+  await d.send(' K H  ', channels.slots);
+  await d.send('khunt', channels.slots);
+  assert.deepEqual(d.counts, { db: 0, users: 0, locks: 0, timers: 0, executed: 0 });
+  assert.equal(d.calls.length, 1);
+  assert.ok(d.calls[0].content.includes('<#' + channels.hunting + '>'));
+  assert.equal(d.calls[0].allowedMentions.repliedUser, false);
+  await d.send('kh', channels.hunting);
+  assert.deepEqual(d.counts, { db: 1, users: 1, locks: 1, timers: 1, executed: 1 });
+});
+test('failed notice, unknown command and unrelated chat never execute', async () => {
+  const d = dispatcher();
+  await d.send('ks 100', channels.hunting, 'player', { reply: async () => { throw Error('No permission'); } });
+  await d.send('ksm', channels.slots);
+  await d.send('hello', channels.hunting);
+  assert.equal(d.counts.db, 0);
+  assert.equal(d.counts.executed, 0);
+  assert.equal(d.calls.length, 0);
+});
+test('only authenticated owner recovery bypasses routing', async () => {
+  const d = dispatcher();
+  await d.send('kunlockgame', channels.quiz);
+  assert.equal(d.counts.executed, 0);
+  await d.send('kunlockgame', channels.quiz, 'owner');
+  assert.equal(d.counts.executed, 1);
+  assert.equal(d.counts.db, 0);
+  await d.send('kh', channels.quiz, 'owner');
+  assert.equal(d.counts.executed, 1);
+});

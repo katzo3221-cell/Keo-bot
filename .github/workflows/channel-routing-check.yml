@@ -1,0 +1,22 @@
+name: Official channel routing tests
+on:
+  pull_request:
+    paths:
+      - 'index.js'
+      - 'utils/channelRouting.js'
+      - 'test/channelRouting.test.js'
+      - '.github/workflows/channel-routing-check.yml'
+permissions:
+  contents: read
+jobs:
+  routing:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24'
+      - run: node --check index.js && node --test test/channelRouting.test.js
