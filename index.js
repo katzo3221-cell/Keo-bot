@@ -67,7 +67,7 @@ const cooldowns = new Map();
 const { loadChannelRouting, checkChannelRouting, createNoticeLimiter } = require('./utils/channelRouting');
 const officialRouting = loadChannelRouting();
 const shouldSendRouteNotice = createNoticeLimiter();
-if (officialRouting?.channels) console.log('[OfficialRouting] Loaded 8 routes');
+if (officialRouting?.channels) console.log('[OfficialRouting] Channels loaded:', Object.values(officialRouting.channels).flat().length);
 const zooTimers = [];
 let stopping = false;
 let connecting;
@@ -232,11 +232,13 @@ client.on('messageCreate', async message => {
   const redirect = checkChannelRouting(officialRouting, message, commandObj, ownerRecovery);
   if (redirect) {
     if (!shouldSendRouteNotice(uid)) return;
+    const rooms = redirect.unavailable ? '' : (redirect.destinations || [redirect.destination])
+      .map(id => `<#${id}>`).join(' / ');
     const content = redirect.unavailable
       ? L(uid, 'Channel သတ်မှတ်ချက်တွေကို စစ်ဆေးနေပါတယ်။ Staff ကို ဆက်သွယ်ပါ။',
           'Command channels are unavailable. Please contact staff.')
-      : L(uid, `ဒီ command ကို <#${redirect.destination}> မှာ သုံးပါ။`,
-          `Please use this command in <#${redirect.destination}>.`);
+      : L(uid, `ဒီ command ကို ${rooms} မှာ သုံးပါ။`,
+          `Please use this command in ${rooms}.`);
     return reply({ content, allowedMentions: { parse: [], repliedUser: false } });
   }
 
@@ -609,3 +611,4 @@ for (const signal of ['SIGTERM', 'SIGINT']) {
     process.exitCode = 1;
   }));
 }
+

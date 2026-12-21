@@ -24,16 +24,33 @@ function loadChannelRouting(env = process.env, log = console) {
     log.warn('[OfficialRouting] Missing or invalid target guild. Routing disabled.');
     return null;
   }
+  // Keep the original map intact for a rollback to the single-channel build.
+  if (env.KEO_OFFICIAL_ROOMS_JSON) {
+    const base = { ...env, KEO_OFFICIAL_ROOMS_JSON: undefined };
+    const original = loadChannelRouting(base, log);
+    const expanded = loadChannelRouting({ ...base, KEO_OFFICIAL_CHANNELS_JSON: env.KEO_OFFICIAL_ROOMS_JSON }, log);
+    if (original?.channels && expanded?.channels && keys.every(key => {
+      const ids = expanded.channels[key];
+      return (Array.isArray(ids) ? ids[0] : ids) === original.channels[key];
+    })) return expanded;
+    log.warn('[OfficialRouting] Expansion rejected. Using original routes.');
+    return original;
+  }
   const policy = env.KEO_OFFICIAL_DEFAULT_COMMAND_POLICY ?? 'commands';
   try {
     const channels = JSON.parse(env.KEO_OFFICIAL_CHANNELS_JSON);
+    const list = id => Array.isArray(id) ? id : [id];
     if (!channels || typeof channels !== 'object' || Array.isArray(channels) ||
         Object.keys(channels).length !== keys.length ||
-        !keys.every(key => validId(channels[key]) && channels[key] !== guildId) ||
-        new Set(Object.values(channels)).size !== keys.length ||
+        !keys.every(key => {
+          const ids = list(channels[key]);
+          return ids.length >= 1 && ids.length <= 3 && ids.every(id => validId(id) && id !== guildId);
+        }) ||
         !['commands', 'allow'].includes(policy)) {
       throw new Error('Invalid routes');
     }
+    const ids = Object.values(channels).flat();
+    if (new Set(ids).size !== ids.length) throw new Error('Overlapping routes');
     return { guildId, channels, policy };
   } catch {
     log.warn('[OfficialRouting] Invalid routes. Target guild commands paused except owner recovery.');
@@ -56,7 +73,8 @@ function checkChannelRouting(config, message, command, ownerRecovery) {
   const group = commandGroup(command.names);
   if (!group && config.policy === 'allow') return null;
   const destination = config.channels[group || 'commands'];
-  return message.channelId === destination ? null : { destination };
+  if (!Array.isArray(destination)) return message.channelId === destination ? null : { destination };
+  return destination.includes(message.channelId) ? null : { destination: destination[0], destinations: destination };
 }
 
 // Limit repeated notices without touching game cooldowns or storing unbounded user IDs.
@@ -72,3 +90,4 @@ function createNoticeLimiter() {
 }
 
 module.exports = { loadChannelRouting, checkChannelRouting, createNoticeLimiter };
+

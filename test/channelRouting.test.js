@@ -144,3 +144,32 @@ test('only authenticated owner recovery bypasses routing', async () => {
   await d.send('kh', channels.quiz, 'owner');
   assert.equal(d.counts.executed, 1);
 });
+
+
+test('every route accepts three exact IDs, never another group or thread', () => {
+  const triples = Object.fromEntries(names.map((key,i) => [key, [channels[key],
+    String(300000000000000000n+BigInt(i)), String(400000000000000000n+BigInt(i))]]));
+  const routes = loadChannelRouting({...env, KEO_OFFICIAL_CHANNELS_JSON: JSON.stringify(triples)});
+  ['h','z','team','sell','bj','slots','quiz','help'].forEach((alias,i) => {
+    const ids = triples[names[i]];
+    for (const id of [...Object.values(triples).flat(),'thread']) {
+      const result = check(alias,id,routes);
+      if (ids.includes(id)) assert.equal(result,null);
+      else assert.deepEqual(result,{destination:ids[0],destinations:ids});
+    }
+  });
+});
+test('malformed channel lists are rejected', () => {
+  for (const hunting of [[],[channels.quiz],[channels.hunting,channels.hunting],
+    [guildId],[[channels.hunting]],['bad'],['1','2','3','4'].map(n=>n+'00000000000000000')]) {
+    assert.equal(loadChannelRouting({...env,KEO_OFFICIAL_CHANNELS_JSON: JSON.stringify({...channels,hunting})},{warn(){}}).channels,null);
+  }
+});
+test('optional expansion keeps original destinations for rollback', () => {
+  const second = '900000000000000001';
+  const load = hunting => loadChannelRouting({...env, KEO_OFFICIAL_ROOMS_JSON:JSON.stringify({...channels,hunting})},{warn(){}});
+  assert.equal(check('h',second,load([channels.hunting,second])),null);
+  assert.equal(check('h',second,load([second,channels.hunting])).destination,channels.hunting);
+  assert.equal(check('h',second,load([channels.hunting,channels.quiz])).destination,channels.hunting);
+  assert.equal(check('h',second).destination,channels.hunting);
+});
