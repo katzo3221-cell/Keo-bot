@@ -173,3 +173,16 @@ test('optional expansion keeps original destinations for rollback', () => {
   assert.equal(check('h',second,load([channels.hunting,channels.quiz])).destination,channels.hunting);
   assert.equal(check('h',second).destination,channels.hunting);
 });
+test('SKM rooms are optional and separate from slots, commands and blackjack', () => {
+  const rooms=['500000000000000001','500000000000000002','500000000000000003'];
+  const cfg = value => loadChannelRouting({...env, KEO_OFFICIAL_SKM_JSON:JSON.stringify(value)},{warn(){}});
+  for (const alias of ['skm','shan']) {
+    for (const id of rooms) assert.equal(check(alias,id,cfg(rooms)),null);
+    for (const id of Object.values(channels)) assert.deepEqual(check(alias,id,cfg(rooms)).destinations,rooms);
+    assert.equal(check(alias,rooms[0],cfg(rooms),'999999999999999999'),null);
+    for(const bad of [[...rooms,rooms[0]],[rooms[0],rooms[1],channels.slots],[rooms[0],rooms[1],rooms[1]]])
+      assert.equal(check(alias,channels.commands,cfg(bad)),null);
+  }
+  assert.equal(check('s',rooms[0],cfg(rooms)).destination,channels.slots);
+  assert.equal(check('bj',rooms[0],cfg(rooms)).destination,channels.blackjack);
+});

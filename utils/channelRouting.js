@@ -24,6 +24,20 @@ function loadChannelRouting(env = process.env, log = console) {
     log.warn('[OfficialRouting] Missing or invalid target guild. Routing disabled.');
     return null;
   }
+  if (env.KEO_OFFICIAL_SKM_JSON) {
+    const config = loadChannelRouting({ ...env, KEO_OFFICIAL_SKM_JSON: undefined }, log);
+    if (!config?.channels) return config;
+    try {
+      const rooms = JSON.parse(env.KEO_OFFICIAL_SKM_JSON);
+      const reserved = new Set([guildId, ...Object.values(config.channels).flat()]);
+      if (!Array.isArray(rooms) || rooms.length !== 3 || new Set(rooms).size !== 3 ||
+          rooms.some(id => !validId(id) || reserved.has(id))) throw new Error();
+      config.channels.skm = rooms;
+    } catch {
+      log.warn('[OfficialRouting] SKM rooms rejected. Keeping previous routing.');
+    }
+    return config;
+  }
   // Keep the original map intact for a rollback to the single-channel build.
   if (env.KEO_OFFICIAL_ROOMS_JSON) {
     const base = { ...env, KEO_OFFICIAL_ROOMS_JSON: undefined };
@@ -70,7 +84,8 @@ function commandGroup(names) {
 function checkChannelRouting(config, message, command, ownerRecovery) {
   if (!config || message.guildId !== config.guildId || ownerRecovery) return null;
   if (!config.channels) return { unavailable: true };
-  const group = commandGroup(command.names);
+  const group = config.channels.skm && command.names.some(n => ['skm','shan'].includes(n.toLowerCase()))
+    ? 'skm' : commandGroup(command.names);
   if (!group && config.policy === 'allow') return null;
   const destination = config.channels[group || 'commands'];
   if (!Array.isArray(destination)) return message.channelId === destination ? null : { destination };
