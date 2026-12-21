@@ -45,6 +45,9 @@ const client = new Client({
 require('./utils/skmSessions').registerDeletionHandlers(client);
 
 const cooldowns = new Map();
+const { loadChannelRouting, checkChannelRouting, createNoticeLimiter } = require('./utils/channelRouting');
+const officialRouting = loadChannelRouting();
+const shouldSendRouteNotice = createNoticeLimiter();
 
 const DURING_GAME = new Set([
   'cash',
@@ -190,11 +193,21 @@ client.on('messageCreate', async message => {
   const reply = text =>
     message.reply(text).catch(() => {});
 
+  const ownerRecovery = commandName === 'unlockgame' && isOwner(uid);
+  const redirect = checkChannelRouting(officialRouting, message, commandObj, ownerRecovery);
+  if (redirect) {
+    if (!shouldSendRouteNotice(uid)) return;
+    const content = redirect.unavailable
+      ? L(uid, 'Channel သတ်မှတ်ချက်တွေကို စစ်ဆေးနေပါတယ်။ Staff ကို ဆက်သွယ်ပါ။',
+          'Command channels are unavailable. Please contact staff.')
+      : L(uid, `ဒီ command ကို <#${redirect.destination}> မှာ သုံးပါ။`,
+          `Please use this command in <#${redirect.destination}>.`);
+    return reply({ content, allowedMentions: { parse: [], repliedUser: false } });
+  }
+
   // ========================================
   // DATABASE CHECK
   // ========================================
-
-  const ownerRecovery = commandName === 'unlockgame' && isOwner(uid);
 
   if (
     !ownerRecovery && mongoose.connection.readyState !== 1
