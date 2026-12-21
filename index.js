@@ -64,6 +64,10 @@ const client = new Client({
 const cardSessions = require('./utils/skmSessions');
 cardSessions.registerDeletionHandlers(client);
 const cooldowns = new Map();
+const { loadChannelRouting, checkChannelRouting, createNoticeLimiter } = require('./utils/channelRouting');
+const officialRouting = loadChannelRouting();
+const shouldSendRouteNotice = createNoticeLimiter();
+if (officialRouting?.channels) console.log('[OfficialRouting] Loaded 8 routes');
 const zooTimers = [];
 let stopping = false;
 let connecting;
@@ -223,6 +227,17 @@ client.on('messageCreate', async message => {
   if (stopping) {
     commandStatus('shutdown');
     return reply(L(uid, 'စနစ် ခဏပိတ်နေပါသည်။', 'The bot is shutting down. Please retry shortly.'));
+  }
+
+  const redirect = checkChannelRouting(officialRouting, message, commandObj, ownerRecovery);
+  if (redirect) {
+    if (!shouldSendRouteNotice(uid)) return;
+    const content = redirect.unavailable
+      ? L(uid, 'Channel သတ်မှတ်ချက်တွေကို စစ်ဆေးနေပါတယ်။ Staff ကို ဆက်သွယ်ပါ။',
+          'Command channels are unavailable. Please contact staff.')
+      : L(uid, `ဒီ command ကို <#${redirect.destination}> မှာ သုံးပါ။`,
+          `Please use this command in <#${redirect.destination}>.`);
+    return reply({ content, allowedMentions: { parse: [], repliedUser: false } });
   }
 
   // ========================================
