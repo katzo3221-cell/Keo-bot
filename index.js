@@ -358,7 +358,7 @@ client.on('messageCreate', async message => {
     }
 
     if (!isAuthorized(user) && !AUTH_COMMANDS.includes(commandName)) {
-      return await sendRules(message, user);
+      return await sendRules(message);
     }
 
     // Database ဖတ်နေစဉ် Game Lock
@@ -408,7 +408,12 @@ client.on('messageCreate', async message => {
 // ==========================================
 
 client.on('interactionCreate', interaction => {
-  handleRulesInteraction(interaction).catch(err => console.error('[Authorization] interaction error:', err));
+  handleRulesInteraction(interaction).catch(err => {
+    // Discord errors can contain webhook URLs with interaction tokens.
+    console.error('[Authorization] Discord response failed', {
+      code: typeof err?.code === 'number' ? err.code : undefined,
+    });
+  });
 });
 
 client.on('error', err => {
