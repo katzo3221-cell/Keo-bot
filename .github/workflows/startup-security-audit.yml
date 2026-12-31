@@ -1,0 +1,24 @@
+name: Startup candidate security audit
+on:
+  push:
+    branches: [qa/startup-security-20261231]
+permissions:
+  contents: read
+jobs:
+  audit:
+    runs-on: ubuntu-latest
+    timeout-minutes: 5
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9f2a947e87975b9a5da60c3a3e3dbcc80c1a826b
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+      - name: Audit pinned production dependency graph
+        run: |
+          test "$(git rev-parse HEAD)" = 9f2a947e87975b9a5da60c3a3e3dbcc80c1a826b
+          npm audit --omit=dev --json > audit.json || status=$?
+          node -e 'const a=require("./audit.json"); if(a.error || !a.metadata || !a.vulnerabilities) process.exit(2); console.log(JSON.stringify({metadata:a.metadata.vulnerabilities,vulnerabilities:a.vulnerabilities},null,2))'
+          exit "${status:-0}"
