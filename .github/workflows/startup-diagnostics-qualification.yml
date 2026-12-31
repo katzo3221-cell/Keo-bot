@@ -11,7 +11,8 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 6ad667c4bc822d3050f367883f2fe95afa582e67
+          ref: 9f2a947e87975b9a5da60c3a3e3dbcc80c1a826b
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -19,7 +20,7 @@ jobs:
           cache: npm
       - name: Verify exact candidate and install
         run: |
-          test "$(git rev-parse HEAD)" = 6ad667c4bc822d3050f367883f2fe95afa582e67
+          test "$(git rev-parse HEAD)" = 9f2a947e87975b9a5da60c3a3e3dbcc80c1a826b
           npm ci
           git diff --exit-code
       - name: Syntax and targeted diagnostics
@@ -42,6 +43,23 @@ jobs:
             sleep 1
           done
           exit 1
+      - name: Reproduce daily boss race on baseline and candidate
+        env:
+          ZOO_TEST_MONGO_URI: mongodb://127.0.0.1:27017/zoo_v2_test?replicaSet=rs0&directConnection=true
+        run: |
+          set -euo pipefail
+          baseline="$RUNNER_TEMP/keo-boss-baseline"
+          git worktree add --detach "$baseline" b0598a46a49c5cddf8a0c814236e20af6d10d428
+          trap 'git worktree remove --force "$baseline"' EXIT
+          # Apply only the strengthened test to the unchanged baseline runtime.
+          cp test/zoo.final.mongo.test.js "$baseline/test/zoo.final.mongo.test.js"
+          (cd "$baseline" && npm ci)
+          for target in "$baseline" "$GITHUB_WORKSPACE"; do
+            for repeat in 1 2 3; do
+              echo "DAILY_BOSS_RACE $(git -C "$target" rev-parse HEAD) repetition=$repeat"
+              (cd "$target" && node --test --test-name-pattern='daily boss (locks|unordered)' test/zoo.final.mongo.test.js)
+            done
+          done
       - name: Full Node regression suite against disposable DB
         env:
           QUIZ_TEST_MONGO_URI: mongodb://127.0.0.1:27017/quiz_ci?replicaSet=rs0&directConnection=true
