@@ -1,0 +1,57 @@
+name: Startup diagnostics qualification
+on:
+  push:
+    branches: [qa/startup-diagnostics-20261231]
+permissions:
+  contents: read
+jobs:
+  qualify:
+    runs-on: ubuntu-latest
+    timeout-minutes: 15
+    steps:
+      - uses: actions/checkout@v4
+        with:
+          ref: 9c3f81db61eeebcad33b03a60b4a21d44381d2fb
+          persist-credentials: false
+      - uses: actions/setup-node@v4
+        with:
+          node-version: '24.24.0'
+          cache: npm
+      - name: Verify exact candidate and install
+        run: |
+          test "$(git rev-parse HEAD)" = 9c3f81db61eeebcad33b03a60b4a21d44381d2fb
+          npm ci
+          git diff --exit-code
+      - name: Syntax and targeted diagnostics
+        run: |
+          git ls-files -z '*.js' '*.cjs' | xargs -0 -r -n 1 node --check
+          node --test test/startupTrace.test.js
+      - name: Start disposable MongoDB replica
+        run: |
+          set -euo pipefail
+          fixture=keo-zoo-remediation-mongo
+          address='mongodb://127.0.0.1:27017/admin?directConnection=true'
+          docker run -d --name "$fixture" --ulimit nofile=16384:16384 -p 127.0.0.1:27017:27017 mongo:7.0 --replSet rs0 --bind_ip_all
+          for attempt in {1..30}; do
+            if docker exec "$fixture" mongosh --quiet "$address" --eval 'db.adminCommand({ping:1})' >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec "$fixture" mongosh --quiet "$address" --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"localhost:27017"}]})'
+          for attempt in {1..30}; do
+            if docker exec "$fixture" mongosh --quiet "$address" --eval 'if (!db.hello().isWritablePrimary) quit(1)' >/dev/null 2>&1; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Full Node regression suite against disposable DB
+        env:
+          QUIZ_TEST_MONGO_URI: mongodb://127.0.0.1:27017/quiz_ci?replicaSet=rs0&directConnection=true
+          ZOO_TEST_MONGO_URI: mongodb://127.0.0.1:27017/zoo_v2_test?replicaSet=rs0&directConnection=true
+          ZOO_TEST_ROLLBACK_CONTAINER: keo-zoo-remediation-mongo
+        run: npm test -- --test-isolation=process
+      - name: Python qualification tests
+        run: |
+          python3 -B test/zoo.kernel_qualification_test.py
+          python3 -B test/zoo.full_acceptance_test.py
+      - name: Clean up disposable database
+        if: always()
+        run: docker rm -fv keo-zoo-remediation-mongo || true
