@@ -11,7 +11,7 @@ jobs:
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 9c3f81db61eeebcad33b03a60b4a21d44381d2fb
+          ref: 6ad667c4bc822d3050f367883f2fe95afa582e67
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
@@ -19,13 +19,13 @@ jobs:
           cache: npm
       - name: Verify exact candidate and install
         run: |
-          test "$(git rev-parse HEAD)" = 9c3f81db61eeebcad33b03a60b4a21d44381d2fb
+          test "$(git rev-parse HEAD)" = 6ad667c4bc822d3050f367883f2fe95afa582e67
           npm ci
           git diff --exit-code
       - name: Syntax and targeted diagnostics
         run: |
           git ls-files -z '*.js' '*.cjs' | xargs -0 -r -n 1 node --check
-          node --test test/startupTrace.test.js
+          node --test test/startupTrace.test.js test/channelRouting.test.js
       - name: Start disposable MongoDB replica
         run: |
           set -euo pipefail
