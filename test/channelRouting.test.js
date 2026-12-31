@@ -75,6 +75,7 @@ function dispatcher() {
   const processingUsers = new Set();
   const modules = {
     dotenv: { config() {} },
+    './utils/startupTrace': require('../utils/startupTrace'),
     './utils/zoo/telemetry': { commandTelemetry: {} },
     './utils/zoo/memory': { memoryPressure: () => 'normal' },
     './utils/zoo/migration': { enabled: () => true },
