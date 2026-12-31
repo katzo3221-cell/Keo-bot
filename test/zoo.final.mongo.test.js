@@ -71,8 +71,13 @@ verify('daily boss locks team, settles a single capped reward under racing attem
     .find(seed => simulate(battleInput, opponent, { seed }).winner === 0);
   assert.ok(candidate);
   const first = action('daily', at, candidate);
-  const attempts = await Promise.allSettled([boss.fightBoss(first, 'daily'), boss.fightBoss(first, 'daily'),
-    ...Array.from({ length: 3 }, () => boss.fightBoss(action('daily', at, candidate), 'daily'))]);
+  // Reserve one attempt with two simultaneous deliveries of the same operation.
+  // The database does not promise FIFO ordering among distinct concurrent requests.
+  const duplicate = await Promise.allSettled([boss.fightBoss(first, 'daily'), boss.fightBoss(first, 'daily')]);
+  const attempts = [...duplicate, ...await Promise.allSettled(
+    Array.from({ length: 3 }, () => boss.fightBoss(action('daily', at, candidate), 'daily')))];
+  assert.deepEqual(attempts.filter(result => result.status === 'rejected').map(result => result.reason.code),
+    ['boss-attempt-limit']);
   assert.equal(winners(attempts).length, 4);
   assert.deepEqual(attempts[0].value, attempts[1].value);
   const stored = await BossPlayer.findById(`daily:${day}:daily`).lean();
@@ -87,6 +92,60 @@ verify('daily boss locks team, settles a single capped reward under racing attem
   const claims = await Promise.allSettled(['hunts', 'pve', 'boss'].map(task => unique.claimTask(action('daily'), task)));
   assert.equal(winners(claims).length, 2);
   assert.equal((await read('daily')).zooV2.shards, 20);
+});
+
+verify('daily boss unordered race preserves three distinct attempts and one reward', async t => {
+  const owner = 'daily-unordered-race';
+  const day = unique.myanmarDay(at);
+  await player(owner, {}, { battleDay: { date: day, coins: 29980, exp: 4970, crates: 4, opponents: {} },
+    shardTasks: { day, rules: 2, hunts: 50, pve: 5, boss: 0, claims: [], awarded: 0 } });
+  const opponent = { boss: bossStats(battleInput, 'daily') };
+  const candidate = Array.from({ length: 300 }, (_, index) => `daily:${index}`)
+    .find(seed => simulate(battleInput, opponent, { seed }).winner === 0);
+  assert.ok(candidate);
+  const first = action(owner, at, candidate);
+  const actions = [first, first, ...Array.from({ length: 3 }, () => action(owner, at, candidate))];
+  const attempts = await Promise.allSettled(actions.map(input => boss.fightBoss(input, 'daily')));
+  t.diagnostic('Unordered outcomes: ' + JSON.stringify(attempts.map(result =>
+    result.status === 'fulfilled' ? { status: result.status, attempts: result.value.attempts } :
+      { status: result.status, code: result.reason?.code })));
+  // Either both duplicate deliveries win the same slot, or both lose to the
+  // three distinct competitors. Both schedules must preserve the same ledger.
+  assert.equal(attempts[0].status, attempts[1].status);
+  if (attempts[0].status === 'fulfilled') {
+    assert.deepEqual(attempts[0].value, attempts[1].value);
+    assert.equal(winners(attempts).length, 4);
+  } else {
+    assert.equal(winners(attempts).length, 3);
+  }
+  const accepted = new Map();
+  for (const [index, result] of attempts.entries()) {
+    if (result.status === 'fulfilled') accepted.set(actions[index].id, { input: actions[index], value: result.value });
+    else assert.equal(result.reason?.code, 'boss-attempt-limit');
+  }
+  assert.equal(accepted.size, 3);
+  const stored = await BossPlayer.findById(`daily:${day}:${owner}`).lean();
+  assert.equal(stored.attempts, 3);
+  assert.equal(stored.cleared, true);
+  assert.equal(stored.snapshot.effective.length, 3);
+  const receipts = await mongoose.connection.db.collection('animal_transactions')
+    .find({ actor: owner, kind: 'boss-daily' }).toArray();
+  assert.equal(receipts.length, 3);
+  assert.deepEqual(receipts.map(row => row._id).sort(), [...accepted.keys()].sort());
+  assert.equal(receipts.reduce((sum, row) => sum + row.mintedCoins, 0), 20);
+  assert.equal(receipts.filter(row => row.mintedCoins === 20).length, 1);
+  for (const { input, value } of accepted.values()) assert.deepEqual(await boss.fightBoss(input, 'daily'), value);
+  await assert.rejects(boss.fightBoss(action(owner, at, candidate), 'daily'), { code: 'boss-attempt-limit' });
+  const account = await read(owner);
+  assert.equal(account.balance, 10020);
+  assert.equal(account.battleExp, 30);
+  assert.equal(account.boxes, 1);
+  assert.deepEqual(account.zooV2.battleDay, { date: day, coins: 30000, exp: 5000, crates: 5 });
+  assert.equal((await BossPlayer.findById(`daily:${day}:${owner}`).lean()).attempts, 3);
+  assert.equal(await mongoose.connection.db.collection('animal_transactions').countDocuments({ actor: owner, kind: 'boss-daily' }), 3);
+  const claims = await Promise.allSettled(['hunts', 'pve', 'boss'].map(task => unique.claimTask(action(owner), task)));
+  assert.equal(winners(claims).length, 2);
+  assert.equal((await read(owner)).zooV2.shards, 20);
 });
 
 verify('weekly boss counts separate days, allows attempts after defeat, and settles both outcomes once', async () => {
