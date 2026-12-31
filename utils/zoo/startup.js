@@ -1,5 +1,6 @@
 'use strict';
 
+const { traceStartup } = require('../startupTrace');
 const Operation = require('../../models/ZooOperation');
 const Offer = require('../../models/ZooOffer');
 const { UniqueSeason, UniqueInstance, UniqueHistory, UniqueEvent, UniqueEventPlayer } = require('../../models/ZooUnique');
@@ -12,7 +13,7 @@ const { recoverExpired } = require('./trading');
 
 function initZoo() {
   return Promise.all([Operation, Offer, UniqueSeason, UniqueInstance, UniqueHistory, UniqueEvent, UniqueEventPlayer, BattleRecord, BattleReplay, BattleChallenge, RankedProfile, RankedQueue, BossEvent, BossContribution, BossPlayer, ZooTournament, TournamentEntry]
-    .map(model => model.init()));
+    .map(model => traceStartup(`zoo.model.${model.modelName}`, () => model.init())));
 }
 
 function startRecovery() {
