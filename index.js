@@ -11,6 +11,7 @@ const {
   Partials,
 } = require('discord.js');
 
+const { traceStartup } = require('./utils/startupTrace');
 const { commandTelemetry } = require('./utils/zoo/telemetry');
 const { memoryPressure } = require('./utils/zoo/memory');
 const zooCutover = require('./utils/zoo/cutover');
@@ -555,15 +556,13 @@ async function start() {
 
   if (zooV2Enabled()) {
     const { initZoo, startRecovery, startRankedWorker, startFinalWorkers } = require('./utils/zoo/startup');
-    await initZoo();
+    await traceStartup('zoo.init', () => initZoo());
     if (stopping) return;
     zooTimers.push(startRecovery(), startRankedWorker(), startFinalWorkers());
   }
 
   if (stopping) return;
-  await client.login(
-    process.env.DISCORD_TOKEN
-  );
+  await traceStartup('discord.login', () => client.login(process.env.DISCORD_TOKEN));
 }
 
 connecting = start().catch(err => {
