@@ -1,38 +1,81 @@
-name: Generate minimal security lockfile
+name: Patched startup security and full qualification
 on:
   push:
     branches: [qa/startup-security-20261231]
 permissions:
   contents: read
 jobs:
-  resolve:
+  qualify:
     runs-on: ubuntu-latest
-    timeout-minutes: 5
+    timeout-minutes: 15
     steps:
       - uses: actions/checkout@v4
         with:
-          ref: 9f2a947e87975b9a5da60c3a3e3dbcc80c1a826b
+          ref: dd83207d10b257b31989cbb022ac91c7146d71a4
+          fetch-depth: 0
           persist-credentials: false
       - uses: actions/setup-node@v4
         with:
           node-version: '24.24.0'
-      - name: Resolve exact patched packages
+          cache: npm
+      - name: Verify exact candidate and install
         run: |
-          set -euo pipefail
-          test "$(git rev-parse HEAD)" = 9f2a947e87975b9a5da60c3a3e3dbcc80c1a826b
-          cp package-lock.json "$RUNNER_TEMP/old-lock.json"
-          npm pkg set 'dependencies.mongoose=9.13.5' 'overrides.ws=8.23.4'
-          npm install --package-lock-only --ignore-scripts --no-audit --no-fund
-          node - "$RUNNER_TEMP/old-lock.json" <<'NODE'
-          const fs = require('node:fs');
-          const before = JSON.parse(fs.readFileSync(process.argv[2]));
-          const after = require('./package-lock.json');
-          const changed = {};
-          for (const key of new Set([...Object.keys(before.packages), ...Object.keys(after.packages)])) {
-            if (JSON.stringify(before.packages[key]) !== JSON.stringify(after.packages[key])) changed[key] = after.packages[key] ?? null;
-          }
-          console.log('LOCK_PATCH_JSON ' + JSON.stringify({manifest: require('./package.json'), changed, top: Object.fromEntries(Object.entries(after).filter(([key]) => key !== 'packages'))}));
-          NODE
-          npm ci --ignore-scripts --no-audit --no-fund
+          test "$(git rev-parse HEAD)" = dd83207d10b257b31989cbb022ac91c7146d71a4
+          npm ci
+          git diff --exit-code
+      - name: Verify patched dependency versions and security audit
+        run: |
+          node -e 'const a=require("mongoose/package.json"); const b=require("ws/package.json"); if(a.version!=="9.13.5"||b.version!=="8.23.4") process.exit(1); console.log("PATCHED_VERSIONS",a.version,b.version)'
           npm ls mongoose ws
           npm audit --omit=dev --json
+          git diff --exit-code
+      - name: Syntax and targeted diagnostics
+        run: |
+          git ls-files -z '*.js' '*.cjs' | xargs -0 -r -n 1 node --check
+          node --test test/startupTrace.test.js test/channelRouting.test.js
+      - name: Start disposable MongoDB replica
+        run: |
+          set -euo pipefail
+          fixture=keo-zoo-remediation-mongo
+          address='mongodb://127.0.0.1:27017/admin?directConnection=true'
+          docker run -d --name "$fixture" --ulimit nofile=16384:16384 -p 127.0.0.1:27017:27017 mongo:7.0 --replSet rs0 --bind_ip_all
+          for attempt in {1..30}; do
+            if docker exec "$fixture" mongosh --quiet "$address" --eval 'db.adminCommand({ping:1})' >/dev/null 2>&1; then break; fi
+            sleep 1
+          done
+          docker exec "$fixture" mongosh --quiet "$address" --eval 'rs.initiate({_id:"rs0",members:[{_id:0,host:"localhost:27017"}]})'
+          for attempt in {1..30}; do
+            if docker exec "$fixture" mongosh --quiet "$address" --eval 'if (!db.hello().isWritablePrimary) quit(1)' >/dev/null 2>&1; then exit 0; fi
+            sleep 1
+          done
+          exit 1
+      - name: Reproduce daily boss race on baseline and candidate
+        env:
+          ZOO_TEST_MONGO_URI: mongodb://127.0.0.1:27017/zoo_v2_test?replicaSet=rs0&directConnection=true
+        run: |
+          set -euo pipefail
+          baseline="$RUNNER_TEMP/keo-boss-baseline"
+          git worktree add --detach "$baseline" b0598a46a49c5cddf8a0c814236e20af6d10d428
+          trap 'git worktree remove --force "$baseline"' EXIT
+          # Apply only the strengthened test to the unchanged baseline runtime.
+          cp test/zoo.final.mongo.test.js "$baseline/test/zoo.final.mongo.test.js"
+          (cd "$baseline" && npm ci)
+          for target in "$baseline" "$GITHUB_WORKSPACE"; do
+            for repeat in 1 2 3; do
+              echo "DAILY_BOSS_RACE $(git -C "$target" rev-parse HEAD) repetition=$repeat"
+              (cd "$target" && node --test --test-name-pattern='daily boss (locks|unordered)' test/zoo.final.mongo.test.js)
+            done
+          done
+      - name: Full Node regression suite against disposable DB
+        env:
+          QUIZ_TEST_MONGO_URI: mongodb://127.0.0.1:27017/quiz_ci?replicaSet=rs0&directConnection=true
+          ZOO_TEST_MONGO_URI: mongodb://127.0.0.1:27017/zoo_v2_test?replicaSet=rs0&directConnection=true
+          ZOO_TEST_ROLLBACK_CONTAINER: keo-zoo-remediation-mongo
+        run: npm test -- --test-isolation=process
+      - name: Python qualification tests
+        run: |
+          python3 -B test/zoo.kernel_qualification_test.py
+          python3 -B test/zoo.full_acceptance_test.py
+      - name: Clean up disposable database
+        if: always()
+        run: docker rm -fv keo-zoo-remediation-mongo || true
